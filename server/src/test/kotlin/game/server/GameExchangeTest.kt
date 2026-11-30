@@ -1,0 +1,72 @@
+package game.server
+
+import game.shared.GameProtocol
+import java.util.concurrent.atomic.AtomicLong
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
+
+class GameExchangeTest {
+    private val clock = AtomicLong(1_000_000_000L)
+    private val world = GameWorld().also { it.setClockForTest(clock::get) }
+    private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
+
+    @Test
+    fun `two clients share the server player list after a move`() {
+        val first = snapshot(exchange("JOIN"))
+        val second = snapshot(exchange("JOIN"))
+        assertNotEquals(first.selfId, second.selfId)
+        assertEquals(listOf(first.selfId, second.selfId), second.players.map { it.id })
+        assertEquals(0f, second.players.first { it.id == first.selfId }.x)
+        assertEquals(2.5f, second.players.first { it.id == second.selfId }.x)
+
+        clock.addAndGet(100_000_000L)
+        val movedBody = exchange(GameProtocol.moveRequest(first.selfId, 1, 0, 0))
+        val moved = snapshot(movedBody)
+        val mover = moved.players.first { it.id == first.selfId }
+        assertTrue(mover.z < -0.2f) { "Expected forward motion, z=${mover.z}" }
+        assertEquals(2.5f, moved.players.first { it.id == second.selfId }.x, 0.001f)
+
+        val seenByOther = exchange(GameProtocol.moveRequest(second.selfId, 0, 0, 0))
+        assertEquals(playerLines(movedBody), playerLines(seenByOther))
+    }
+
+    @Test
+    fun `unknown player and malformed command are rejected`() {
+        exchange("JOIN")
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("MOVE 99 1 0 0"))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HELLO"))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("MOVE 1 2 0 0"))
+            .andExpect(status().isBadRequest)
+    }
+
+    @Test
+    fun `leave removes the player from later snapshots`() {
+        val joined = snapshot(exchange("JOIN"))
+        val body = exchange(GameProtocol.leaveRequest(joined.selfId))
+        assertEquals("OK", body)
+        mvc.perform(
+            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.moveRequest(joined.selfId, 0, 0, 0)),
+        ).andExpect(status().isBadRequest)
+        val other = snapshot(exchange("JOIN"))
+        assertTrue(other.players.none { it.id == joined.selfId })
+    }
+
+    private fun exchange(message: String): String =
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(message))
+            .andExpect(status().isOk)
+            .andReturn()
+            .response
+            .contentAsString
+
+    private fun snapshot(body: String) = GameProtocol.parseSnapshot(body)
+
+    private fun playerLines(body: String) = body.trim().lines().drop(1)
+}

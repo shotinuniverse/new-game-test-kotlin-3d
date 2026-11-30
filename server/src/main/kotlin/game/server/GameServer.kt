@@ -1,5 +1,6 @@
 package game.server
 
+import game.shared.ClientCommand
 import game.shared.GameProtocol
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication
@@ -17,16 +18,28 @@ fun main(args: Array<String>) {
 }
 
 @RestController
-class GameController {
+class GameController(private val world: GameWorld) {
     @PostMapping(
         path = [GameProtocol.PATH],
         consumes = [MediaType.TEXT_PLAIN_VALUE],
         produces = [MediaType.TEXT_PLAIN_VALUE],
     )
-    fun greet(@RequestBody message: String): ResponseEntity<String> {
-        if (message != GameProtocol.HELLO) {
-            return ResponseEntity.badRequest().body("Expected ${GameProtocol.HELLO}")
+    fun command(@RequestBody message: String): ResponseEntity<String> {
+        val request = GameProtocol.parseRequest(message)
+            ?: return ResponseEntity.badRequest().body("Bad command")
+        return when (request) {
+            ClientCommand.Join -> ResponseEntity.ok(GameProtocol.encodeSnapshot(world.join()))
+            is ClientCommand.Move -> {
+                val snapshot = world.move(request.playerId, request.forward, request.strafe, request.turn)
+                    ?: return ResponseEntity.badRequest().body("Unknown player")
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
+            is ClientCommand.Leave -> {
+                if (!world.leave(request.playerId)) {
+                    return ResponseEntity.badRequest().body("Unknown player")
+                }
+                ResponseEntity.ok("OK")
+            }
         }
-        return ResponseEntity.ok(GameProtocol.WELCOME)
     }
 }
