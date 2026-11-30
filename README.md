@@ -14,6 +14,22 @@
 $env:JAVA_HOME = (Resolve-Path '.local/jdk-21.0.13.1+2').Path
 ```
 
+Перед запуском сервера задай подключение к PostgreSQL. По умолчанию используются
+база `game` на `127.0.0.1:5432` и роль `postgres`. Пароль передаётся через
+`GAME_DB_PASSWORD`. Его можно ввести в PowerShell скрытым запросом:
+
+```powershell
+$dbCredential = Get-Credential -UserName postgres -Message 'PostgreSQL game'
+$env:GAME_DB_USER = $dbCredential.UserName
+$env:GAME_DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
+```
+
+Для другого сервера задай `GAME_DB_URL` в формате
+`jdbc:postgresql://host:5432/game`. Flyway при запуске применяет миграции из
+`server/src/main/resources/db/migration`. Первая миграция создаёт `users` с пятью
+обязательными полями `VARCHAR(100)`. Первичный ключ — `username`.
+Для создания таблицы роли нужны права DDL.
+
 Из корня проекта запусти сервер в одном терминале:
 
 ```powershell
@@ -39,3 +55,21 @@ Received: WELCOME
 `--args=http://127.0.0.1:8081/game`.
 
 На Linux используй `sh ./gradlew` вместо `.\gradlew.bat`.
+
+`UserRepository` работает через JDBC и параметризованные SQL-запросы.
+`create(User)` возвращает созданную запись, `get(username)` возвращает запись
+или `null`, `update(User)` обновляет поля по неизменяемому `username`,
+`delete(username)` удаляет запись. Два последних метода возвращают признак
+найденной записи. Повторный `username` отклоняется первичным ключом БД.
+Поле `password` пока хранится строкой согласно задаче прототипа.
+
+Для проверки CRUD на локальной базе с заданным паролем выполни:
+
+```powershell
+$env:GAME_DB_INTEGRATION_TEST = 'true'
+.\gradlew.bat :server:test
+```
+
+Тест создаёт пользователя со случайным именем, получает его, обновляет и удаляет.
+Тестовая транзакция откатывается. При отсутствии `GAME_DB_INTEGRATION_TEST=true`
+этот интеграционный тест пропускается.
