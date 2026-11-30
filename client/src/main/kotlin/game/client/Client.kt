@@ -8,7 +8,12 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 fun main(args: Array<String>) {
-    val endpoint = URI.create(args.firstOrNull() ?: "http://127.0.0.1:8080${GameProtocol.PATH}")
+    if (args.firstOrNull() != "--connect") {
+        require(args.isEmpty()) { "Usage: client [--connect [URL]]" }
+        GameWindow().run()
+        return
+    }
+    val endpoint = URI.create(args.getOrNull(1) ?: "http://127.0.0.1:8080${GameProtocol.PATH}")
     val request = HttpRequest.newBuilder(endpoint)
         .timeout(Duration.ofSeconds(5))
         .header("Content-Type", "text/plain; charset=UTF-8")
