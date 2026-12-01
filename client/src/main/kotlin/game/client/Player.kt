@@ -7,12 +7,11 @@ class Player {
 
     companion object {
         const val PLAYER_WIDTH = 0.4f
-        const val PLAYER_HEIGHT = 1.0f
         const val GRAVITY = -20f
         const val JUMP_FORCE = 8.0f
         const val MOVE_SPEED = 6f
+        const val SPRINT_MULTIPLIER = 1.8f
         const val INTERACTION_RANGE = 3f
-        const val CYLINDER_SLICES = 16
     }
 
     var position = Vector3f(0f, 0f, 0f)
@@ -20,12 +19,17 @@ class Player {
     var yaw = 0f
     var pitch = 0f
     var onGround: Boolean = false
+    var isCrouching = false
+    private var animTime = 0f
+    private var _lastInput = PlayerInput()
 
-    fun eyeHeight() = position.y + PLAYER_HEIGHT - 0.2f
+    fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
     fun isOnGround() = onGround
 
     fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>) {
+        _lastInput = input
         val interactableBoxes = interactables.map { it.collisionBox }
+        val modelBB = ModelRenderer.getBoundingBox()
         val allSolids: List<CollisionBox> = Chunk.solidChunks.toList() + interactableBoxes
 
         val forward = if (input.forward) 1f else 0f - if (input.backward) 1f else 0f
@@ -35,30 +39,44 @@ class Player {
         val cosYaw = kotlin.math.cos(yaw)
         val cosPitch = kotlin.math.cos(pitch)
 
-        val moveX = (sinYaw * forward * cosPitch - cosYaw * sideways) * MOVE_SPEED * dt
-        val moveZ = (-cosYaw * forward * cosPitch - sinYaw * sideways) * MOVE_SPEED * dt
+        // Бег: умножаем скорость если зажата Shift
+        val speed = if (input.sprint) MOVE_SPEED * SPRINT_MULTIPLIER else MOVE_SPEED
 
+        // Присед: зажата C
+        isCrouching = isCrouching // управляется извне через player.isCrouching
+        val crouchSpeedMultiplier = if (isCrouching) 0.4f else 1f
+
+        val moveX = (sinYaw * forward * cosPitch - cosYaw * sideways) * speed * crouchSpeedMultiplier * dt
+        val moveZ = (-cosYaw * forward * cosPitch - sinYaw * sideways) * speed * crouchSpeedMultiplier * dt
+
+        // X-скольжение: bounding box vs interactable объекты (ground игнорируем)
         val testX = position.x + moveX
         var canMoveX = true
-        for (solid in allSolids) {
-            if (boxCollides(testX, position.y, position.z, solid)) {
+        for (solid in interactableBoxes) {
+            if (bbCollides(testX, position.y, position.z, modelBB, solid)) {
                 canMoveX = false
                 break
             }
         }
         if (canMoveX) position.x = testX
 
+        // Z-скольжение
         val testZ = position.z + moveZ
         var canMoveZ = true
-        for (solid in allSolids) {
-            if (boxCollides(position.x, position.y, testZ, solid)) {
+        for (solid in interactableBoxes) {
+            if (bbCollides(position.x, position.y, testZ, modelBB, solid)) {
                 canMoveZ = false
                 break
             }
         }
         if (canMoveZ) position.z = testZ
 
-        val prevY = position.y
+        // Y-коллизия (гравитация + прыжок)
+        val modelBBMinY = modelBB.minY
+        val modelBBMaxY = modelBB.maxY
+        val prevMinY = position.y + modelBBMinY
+        val prevMaxY = position.y + modelBBMaxY
+
         velocity.y += GRAVITY * dt
 
         if (input.jump && onGround) {
@@ -66,31 +84,33 @@ class Player {
             onGround = false
         }
 
-        val newPosY = position.y + velocity.y * dt
+        // Всегда двигаем по Y
+        position.y += velocity.y * dt
+
+        val newMinY = position.y + modelBBMinY
+        val newMaxY = position.y + modelBBMaxY
         onGround = false
 
         if (velocity.y <= 0f) {
+            // Падение: проверяем, что нижняя часть тела пересекает поверхность сверху
             for (solid in allSolids) {
                 val topY = solid.maxY
-                if (prevY >= topY && newPosY <= topY) {
-                    position.y = topY
-                    velocity.y = 0f
-                    onGround = true
-                    break
-                }
-                if (newPosY < topY && newPosY + PLAYER_HEIGHT > solid.minY) {
-                    position.y = topY
-                    velocity.y = 0f
-                    onGround = true
-                    break
+                if (bbXZOverlaps(position.x, position.z, solid, modelBB)) {
+                    if (newMinY <= topY && prevMinY >= topY - 0.05f) {
+                        position.y = topY - modelBBMinY
+                        velocity.y = 0f
+                        onGround = true
+                        break
+                    }
                 }
             }
         } else {
+            // Прыжок вверх: проверяем удар головой
             for (solid in allSolids) {
                 val topY = solid.maxY
-                if (prevY + PLAYER_HEIGHT <= topY && newPosY + PLAYER_HEIGHT >= topY) {
-                    if (boxCollidesXZ(position.x, position.z, solid)) {
-                        position.y = topY - PLAYER_HEIGHT
+                if (bbXZOverlaps(position.x, position.z, solid, modelBB)) {
+                    if (newMaxY >= topY && prevMaxY <= topY + 0.05f) {
+                        position.y = topY - modelBBMaxY
                         velocity.y = 0f
                         break
                     }
@@ -98,6 +118,7 @@ class Player {
             }
         }
 
+        // Фоллбэк: если упал слишком низко — респавн
         if (position.y < -50f) {
             position.y = 10f
             position.x = 0f
@@ -105,19 +126,57 @@ class Player {
             velocity.y = 0f
             onGround = false
         }
+
+        // Обновляем анимационный таймер
+        val hasMovement = input.forward || input.backward || (input.left xor input.right)
+        if (hasMovement && !isCrouching) {
+            animTime += dt * if (input.sprint) 14f else 8f
+        }
     }
 
-    private fun boxCollides(px: Float, py: Float, pz: Float, box: CollisionBox): Boolean {
-        val halfW = PLAYER_WIDTH
-        return (px - halfW < box.maxX) && (px + halfW > box.minX) &&
-            (py < box.maxY) && (py + PLAYER_HEIGHT > box.minY) &&
-            (pz - halfW < box.maxZ) && (pz + halfW > box.minZ)
+    fun getAnimationParams(): Animator.AnimationParams {
+        val state = when {
+            !onGround && velocity.y > 0f -> Animator.State.JUMP
+            isCrouching && (_lastInput.forward || _lastInput.backward || (_lastInput.left xor _lastInput.right)) -> Animator.State.CROUCH_WALK
+            isCrouching -> Animator.State.CROUCH
+            else -> Animator.State.IDLE
+        }
+        return Animator.AnimationParams(
+            state = state,
+            time = animTime,
+            speed = 1f,
+            isCrouching = isCrouching,
+            isJumping = state == Animator.State.JUMP
+        )
     }
 
-    private fun boxCollidesXZ(px: Float, pz: Float, box: CollisionBox): Boolean {
-        val halfW = PLAYER_WIDTH
-        return (px - halfW < box.maxX) && (px + halfW > box.minX) &&
-            (pz - halfW < box.maxZ) && (pz + halfW > box.minZ)
+    /**
+     * Проверяет пересечение bounding box персонажа (со смещением px,py,pz) с solid box.
+     * Используется для X/Z скольжения — ground игнорируется.
+     */
+    private fun bbCollides(px: Float, py: Float, pz: Float, modelBB: CollisionBox, solid: CollisionBox): Boolean {
+        val minX = modelBB.minX + px
+        val maxX = modelBB.maxX + px
+        val minY = modelBB.minY + py
+        val maxY = modelBB.maxY + py
+        val minZ = modelBB.minZ + pz
+        val maxZ = modelBB.maxZ + pz
+        return minX < solid.maxX && maxX > solid.minX &&
+            minY < solid.maxY && maxY > solid.minY &&
+            minZ < solid.maxZ && maxZ > solid.minZ
+    }
+
+    /**
+     * Проверяет, что bounding box персонажа пересекает solid по XZ (без Y).
+     * Используется для определения, стоит ли персонаж на поверхности.
+     */
+    private fun bbXZOverlaps(px: Float, pz: Float, solid: CollisionBox, modelBB: CollisionBox): Boolean {
+        val minX = modelBB.minX + px
+        val maxX = modelBB.maxX + px
+        val minZ = modelBB.minZ + pz
+        val maxZ = modelBB.maxZ + pz
+        return minX < solid.maxX && maxX > solid.minX &&
+            minZ < solid.maxZ && maxZ > solid.minZ
     }
 
     fun getNearbyInteractable(interactables: List<InteractableObject>): InteractableObject? {
@@ -139,9 +198,6 @@ class Player {
         val x = position.x
         val y = position.y
         val z = position.z
-        val h = PLAYER_HEIGHT
-        val r = PLAYER_WIDTH
-        val slices = CYLINDER_SLICES
 
         glPushMatrix()
         glTranslatef(x, y, z)
@@ -149,62 +205,8 @@ class Player {
         val yawDeg = -yaw * 180f / kotlin.math.PI.toFloat()
         glRotatef(yawDeg, 0f, 1f, 0f)
 
-        glBegin(GL_TRIANGLE_STRIP)
-        glColor3f(0.2f, 0.6f, 1.0f)
-        for (i in 0..slices) {
-            val angle = (i / slices.toFloat()) * 2f * kotlin.math.PI.toFloat()
-            val cx = kotlin.math.cos(angle) * r
-            val cz = kotlin.math.sin(angle) * r
-            glVertex3f(cx, 0f, cz)
-            glVertex3f(cx, h, cz)
-        }
-        glEnd()
+        Animator.drawAnimated(getAnimationParams())
 
-        glBegin(GL_TRIANGLE_FAN)
-        glColor3f(0.15f, 0.45f, 0.8f)
-        glVertex3f(0f, 0f, 0f)
-        for (i in slices downTo 0) {
-            val angle = (i / slices.toFloat()) * 2f * kotlin.math.PI.toFloat()
-            val cx = kotlin.math.cos(angle) * r
-            val cz = kotlin.math.sin(angle) * r
-            glVertex3f(cx, 0f, cz)
-        }
-        glEnd()
-
-        glBegin(GL_TRIANGLE_FAN)
-        glColor3f(0.25f, 0.65f, 1.1f)
-        glVertex3f(0f, h, 0f)
-        for (i in 0..slices) {
-            val angle = (i / slices.toFloat()) * 2f * kotlin.math.PI.toFloat()
-            val cx = kotlin.math.cos(angle) * r
-            val cz = kotlin.math.sin(angle) * r
-            glVertex3f(cx, h, cz)
-        }
-        glEnd()
-
-        glPushMatrix()
-        glTranslatef(0f, h * 0.6f, -(r + 0.01f))
-        glColor3f(1f, 1f, 1f)
-        glBegin(GL_QUADS)
-        glVertex3f(-0.08f, -0.06f, 0f)
-        glVertex3f(0.08f, -0.06f, 0f)
-        glVertex3f(0.08f, 0.06f, 0f)
-        glVertex3f(-0.08f, 0.06f, 0f)
-        glEnd()
-
-        glColor3f(0f, 0f, 0f)
-        glBegin(GL_QUADS)
-        glVertex3f(-0.04f, -0.02f, 0.001f)
-        glVertex3f(0.0f, -0.02f, 0.001f)
-        glVertex3f(0.0f, 0.02f, 0.001f)
-        glVertex3f(-0.04f, 0.02f, 0.001f)
-        glVertex3f(0.02f, -0.02f, 0.001f)
-        glVertex3f(0.06f, -0.02f, 0.001f)
-        glVertex3f(0.06f, 0.02f, 0.001f)
-        glVertex3f(0.02f, 0.02f, 0.001f)
-        glEnd()
-
-        glPopMatrix()
         glPopMatrix()
     }
 }

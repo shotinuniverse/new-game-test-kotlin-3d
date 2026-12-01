@@ -6,5 +6,6 @@ data class PlayerInput(
     val left: Boolean = false,
     val right: Boolean = false,
     val jump: Boolean = false,
+    val sprint: Boolean = false,
     val interact: Boolean = false
 )

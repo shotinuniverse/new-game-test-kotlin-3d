@@ -15,6 +15,7 @@ class GameWindow {
     private val interactables = mutableListOf<InteractableObject>()
     private var displayMessage: String? = null
     private var messageTimer = 0f
+    private var isCrouching = false
 
     fun run() {
         check(glfwInit()) { "Could not initialize GLFW" }
@@ -53,6 +54,11 @@ class GameWindow {
                         GLFW_KEY_A -> input = input.copy(right = true)
                         GLFW_KEY_D -> input = input.copy(left = true)
                         GLFW_KEY_SPACE -> input = input.copy(jump = true)
+                        GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT -> input = input.copy(sprint = true)
+                        GLFW_KEY_C -> {
+                            isCrouching = true
+                            player.isCrouching = true
+                        }
                         GLFW_KEY_E -> {
                             val nearby = player.getNearbyInteractable(interactables)
                             if (nearby != null) {
@@ -69,6 +75,11 @@ class GameWindow {
                         GLFW_KEY_A -> input = input.copy(right = false)
                         GLFW_KEY_D -> input = input.copy(left = false)
                         GLFW_KEY_SPACE -> input = input.copy(jump = false)
+                        GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT -> input = input.copy(sprint = false)
+                        GLFW_KEY_C -> {
+                            isCrouching = false
+                            player.isCrouching = false
+                        }
                     }
                 }
                 if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
@@ -191,7 +202,7 @@ class GameWindow {
         val hudY = 30
         drawText(20, hudY, 20, "Позиция: ${player.position.x.toInt()}, ${player.position.y.toInt()}, ${player.position.z.toInt()}", 0.7f, 0.7f, 0.9f)
         drawText(20, hudY + 25, 20, "На земле: ${player.isOnGround()}", 0.7f, 0.7f, 0.9f)
-        drawText(20, hudY + 50, 16, "WASD - движение | Пробел - прыжок | E - взаимодействие | Мышь - камера | Колёсико - высота", 0.5f, 0.5f, 0.7f)
+        drawText(20, hudY + 50, 16, "WASD - движение | Shift - бег | Ctrl - присед | Пробел - прыжок | E - взаимодействие | Мышь - камера | Колёсико - высота", 0.5f, 0.5f, 0.7f)
 
         glEnable(GL_DEPTH_TEST)
         glMatrixMode(GL_PROJECTION); glPopMatrix()

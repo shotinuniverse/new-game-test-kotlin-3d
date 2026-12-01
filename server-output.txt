@@ -1,0 +1,80 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.3/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :server:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :shared:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :shared:compileKotlin UP-TO-DATE
+> Task :shared:compileJava NO-SOURCE
+> Task :shared:processResources NO-SOURCE
+> Task :shared:classes UP-TO-DATE
+> Task :shared:jar UP-TO-DATE
+> Task :server:processResources UP-TO-DATE
+
+> Task :server:compileKotlin
+w: file:///D:/game/new-game-test-kotlin-3d/server/src/main/kotlin/game/server/GameWorld.kt:34:25 Java type mismatch: inferred type is 'Player?', but 'Player' was expected.
+
+> Task :server:compileJava NO-SOURCE
+> Task :server:classes UP-TO-DATE
+> Task :server:resolveMainClassName
+
+> Task :server:bootRun
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::               (v3.5.16)
+
+2026-12-01T02:33:53.428+03:00  INFO 25596 --- [           main] game.server.GameServerKt                 : Starting GameServerKt using Java 21.0.13.1 with PID 25596 (D:\game\new-game-test-kotlin-3d\server\build\classes\kotlin\main started by никита in D:\game\new-game-test-kotlin-3d\server)
+2026-12-01T02:33:53.430+03:00  INFO 25596 --- [           main] game.server.GameServerKt                 : No active profile set, falling back to 1 default profile: "default"
+2026-12-01T02:33:54.034+03:00  INFO 25596 --- [           main] .s.d.r.c.RepositoryConfigurationDelegate : Bootstrapping Spring Data JPA repositories in DEFAULT mode.
+2026-12-01T02:33:54.103+03:00  INFO 25596 --- [           main] .s.d.r.c.RepositoryConfigurationDelegate : Finished Spring Data repository scanning in 60 ms. Found 7 JPA repository interfaces.
+2026-12-01T02:33:54.520+03:00  INFO 25596 --- [           main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat initialized with port 8080 (http)
+2026-12-01T02:33:54.536+03:00  INFO 25596 --- [           main] o.apache.catalina.core.StandardService   : Starting service [Tomcat]
+2026-12-01T02:33:54.537+03:00  INFO 25596 --- [           main] o.apache.catalina.core.StandardEngine    : Starting Servlet engine: [Apache Tomcat/10.1.55]
+2026-12-01T02:33:54.603+03:00  INFO 25596 --- [           main] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring embedded WebApplicationContext
+2026-12-01T02:33:54.604+03:00  INFO 25596 --- [           main] w.s.c.ServletWebServerApplicationContext : Root WebApplicationContext: initialization completed in 1130 ms
+2026-12-01T02:33:54.824+03:00  INFO 25596 --- [           main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Starting...
+2026-12-01T02:33:54.992+03:00  INFO 25596 --- [           main] com.zaxxer.hikari.pool.HikariPool        : HikariPool-1 - Added connection conn0: url=jdbc:h2:mem:game_db user=SA
+2026-12-01T02:33:54.993+03:00  INFO 25596 --- [           main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Start completed.
+2026-12-01T02:33:55.040+03:00  INFO 25596 --- [           main] org.flywaydb.core.FlywayExecutor         : Database: jdbc:h2:mem:game_db (H2 2.3)
+2026-12-01T02:33:55.067+03:00  INFO 25596 --- [           main] o.f.c.i.s.JdbcTableSchemaHistory         : Schema history table "PUBLIC"."flyway_schema_history" does not exist yet
+2026-12-01T02:33:55.070+03:00  INFO 25596 --- [           main] o.f.core.internal.command.DbValidate     : Successfully validated 2 migrations (execution time 00:00.013s)
+2026-12-01T02:33:55.074+03:00  INFO 25596 --- [           main] org.flywaydb.core.Flyway                 : All configured schemas are empty; baseline operation skipped. A baseline or migration script with a lower version than the baseline version may execute if available. Check the Schemas parameter if this is not intended.
+2026-12-01T02:33:55.075+03:00  INFO 25596 --- [           main] o.f.c.i.s.JdbcTableSchemaHistory         : Creating Schema History table "PUBLIC"."flyway_schema_history" ...
+2026-12-01T02:33:55.102+03:00  INFO 25596 --- [           main] o.f.core.internal.command.DbMigrate      : Current version of schema "PUBLIC": << Empty Schema >>
+2026-12-01T02:33:55.106+03:00  INFO 25596 --- [           main] o.f.core.internal.command.DbMigrate      : Migrating schema "PUBLIC" to version "1 - create users"
+2026-12-01T02:33:55.118+03:00  INFO 25596 --- [           main] o.f.core.internal.command.DbMigrate      : Migrating schema "PUBLIC" to version "2 - create game tables"
+2026-12-01T02:33:55.143+03:00  INFO 25596 --- [           main] o.f.core.internal.command.DbMigrate      : Successfully applied 2 migrations to schema "PUBLIC", now at version v2 (execution time 00:00.020s)
+2026-12-01T02:33:55.220+03:00  INFO 25596 --- [           main] o.hibernate.jpa.internal.util.LogHelper  : HHH000204: Processing PersistenceUnitInfo [name: default]
+2026-12-01T02:33:55.268+03:00  INFO 25596 --- [           main] org.hibernate.Version                    : HHH000412: Hibernate ORM core version 6.6.53.Final
+2026-12-01T02:33:55.299+03:00  INFO 25596 --- [           main] o.h.c.internal.RegionFactoryInitiator    : HHH000026: Second-level cache disabled
+2026-12-01T02:33:55.532+03:00  INFO 25596 --- [           main] o.s.o.j.p.SpringPersistenceUnitInfo      : No LoadTimeWeaver setup: ignoring JPA class transformer
+2026-12-01T02:33:55.573+03:00  WARN 25596 --- [           main] org.hibernate.orm.deprecation            : HHH90000025: H2Dialect does not need to be specified explicitly using 'hibernate.dialect' (remove the property setting and it will be selected by default)
+2026-12-01T02:33:55.585+03:00  INFO 25596 --- [           main] org.hibernate.orm.connections.pooling    : HHH10001005: Database info:
+	Database JDBC URL [Connecting through datasource 'HikariDataSource (HikariPool-1)']
+	Database driver: undefined/unknown
+	Database version: 2.3.232
+	Autocommit mode: undefined/unknown
+	Isolation level: undefined/unknown
+	Minimum pool size: undefined/unknown
+	Maximum pool size: undefined/unknown
+2026-12-01T02:33:56.013+03:00  INFO 25596 --- [           main] o.h.m.i.EntityInstantiatorPojoStandard   : HHH000182: No default (no-argument) constructor for class: game.server.entities.Player (class must be instantiated by Interceptor)
+2026-12-01T02:33:56.041+03:00  INFO 25596 --- [           main] o.h.m.i.EntityInstantiatorPojoStandard   : HHH000182: No default (no-argument) constructor for class: game.server.entities.Item (class must be instantiated by Interceptor)
+2026-12-01T02:33:56.043+03:00  INFO 25596 --- [           main] o.h.m.i.EntityInstantiatorPojoStandard   : HHH000182: No default (no-argument) constructor for class: game.server.entities.MovementLog (class must be instantiated by Interceptor)
+2026-12-01T02:33:56.044+03:00  INFO 25596 --- [           main] o.h.m.i.EntityInstantiatorPojoStandard   : HHH000182: No default (no-argument) constructor for class: game.server.entities.PlayerSkill (class must be instantiated by Interceptor)
+2026-12-01T02:33:56.045+03:00  INFO 25596 --- [           main] o.h.m.i.EntityInstantiatorPojoStandard   : HHH000182: No default (no-argument) constructor for class: game.server.entities.Inventory (class must be instantiated by Interceptor)
+2026-12-01T02:33:56.046+03:00  INFO 25596 --- [           main] o.h.m.i.EntityInstantiatorPojoStandard   : HHH000182: No default (no-argument) constructor for class: game.server.entities.Skill (class must be instantiated by Interceptor)
+2026-12-01T02:33:56.047+03:00  INFO 25596 --- [           main] o.h.m.i.EntityInstantiatorPojoStandard   : HHH000182: No default (no-argument) constructor for class: game.server.entities.Battle (class must be instantiated by Interceptor)
+2026-12-01T02:33:56.192+03:00  INFO 25596 --- [           main] o.h.e.t.j.p.i.JtaPlatformInitiator       : HHH000489: No JTA platform available (set 'hibernate.transaction.jta.platform' to enable JTA platform integration)
+2026-12-01T02:33:56.212+03:00  INFO 25596 --- [           main] j.LocalContainerEntityManagerFactoryBean : Initialized JPA EntityManagerFactory for persistence unit 'default'
+2026-12-01T02:33:56.951+03:00  INFO 25596 --- [           main] o.s.d.j.r.query.QueryEnhancerFactory     : Hibernate is in classpath; If applicable, HQL parser will be used.
+2026-12-01T02:33:57.362+03:00  WARN 25596 --- [           main] JpaBaseConfiguration$JpaWebConfiguration : spring.jpa.open-in-view is enabled by default. Therefore, database queries may be performed during view rendering. Explicitly configure spring.jpa.open-in-view to disable this warning
+2026-12-01T02:33:57.673+03:00  INFO 25596 --- [           main] o.s.b.a.h2.H2ConsoleAutoConfiguration    : H2 console available at '/h2-console'. Database available at 'jdbc:h2:mem:game_db'
+2026-12-01T02:33:57.732+03:00  INFO 25596 --- [           main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat started on port 8080 (http) with context path '/'
+2026-12-01T02:33:57.739+03:00  INFO 25596 --- [           main] game.server.GameServerKt                 : Started GameServerKt in 4.752 seconds (process running for 5.129)
+2026-12-01T02:36:24.021+03:00  INFO 25596 --- [nio-8080-exec-3] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring DispatcherServlet 'dispatcherServlet'
+2026-12-01T02:36:24.023+03:00  INFO 25596 --- [nio-8080-exec-3] o.s.web.servlet.DispatcherServlet        : Initializing Servlet 'dispatcherServlet'
+2026-12-01T02:36:24.023+03:00  INFO 25596 --- [nio-8080-exec-3] o.s.web.servlet.DispatcherServlet        : Completed initialization in 0 ms
