@@ -2,6 +2,7 @@ package game.client
 
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
+import kotlin.math.sin
 
 class Player {
 
@@ -24,6 +25,7 @@ class Player {
     var isCrouching = false
     private var animTime = 0f
     private var _lastInput = PlayerInput()
+    private val model = MinecraftModel()
 
     fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
     fun isOnGround() = onGround
@@ -45,37 +47,37 @@ class Player {
         val speed = if (input.sprint) MOVE_SPEED * SPRINT_MULTIPLIER else MOVE_SPEED
 
         // Присед: зажата C
-        isCrouching = isCrouching // управляется извне через player.isCrouching
-        val crouchSpeedMultiplier = if (isCrouching) 0.4f else 1f
+        val crouchSpeedMultiplier = if (this.isCrouching) 0.4f else 1f
 
         val moveX = (sinYaw * forward * cosPitch - cosYaw * sideways) * speed * crouchSpeedMultiplier * dt
         val moveZ = (-cosYaw * forward * cosPitch - sinYaw * sideways) * speed * crouchSpeedMultiplier * dt
 
-        // X-скольжение: bounding box vs interactable объекты (ground игнорируем)
+        // --- X-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
         val testX = position.x + moveX
         var canMoveX = true
-        for (solid in interactableBoxes) {
-            if (bbCollides(testX, position.y, position.z, modelBB, solid)) {
+        for (solid in allSolids) {
+            if (bbCollides3D(testX, position.y, position.z, modelBB, solid)) {
                 canMoveX = false
                 break
             }
         }
         if (canMoveX) position.x = testX
 
-        // Z-скольжение
+        // --- Z-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
         val testZ = position.z + moveZ
         var canMoveZ = true
-        for (solid in interactableBoxes) {
-            if (bbCollides(position.x, position.y, testZ, modelBB, solid)) {
+        for (solid in allSolids) {
+            if (bbCollides3D(position.x, position.y, testZ, modelBB, solid)) {
                 canMoveZ = false
                 break
             }
         }
         if (canMoveZ) position.z = testZ
 
-        // Y-коллизия (гравитация + прыжок)
+        // --- Y-коллизия (гравитация + прыжок + запрыгивание) ---
         val modelBBMinY = modelBB.minY
         val modelBBMaxY = modelBB.maxY
+        val prevPosY = position.y
         val prevMinY = position.y + modelBBMinY
         val prevMaxY = position.y + modelBBMaxY
 
@@ -86,7 +88,7 @@ class Player {
             onGround = false
         }
 
-        // Всегда двигаем по Y
+        // Применяем вертикальное движение
         position.y += velocity.y * dt
 
         val newMinY = position.y + modelBBMinY
@@ -94,11 +96,20 @@ class Player {
         onGround = false
 
         if (velocity.y <= 0f) {
-            // Падение: проверяем, что нижняя часть тела пересекает поверхность сверху
+            // === ПАДЕНИЕ ВНИЗ: проверяем ВСЕ solids (ground + interactable) ===
             for (solid in allSolids) {
                 val topY = solid.maxY
+                // Проверяем XZ overlap — стоим ли мы над этим блоком
                 if (bbXZOverlaps(position.x, position.z, solid, modelBB)) {
-                    if (newMinY <= topY && prevMinY >= topY - 0.05f) {
+                    // Если наш низ прошёл сквозь верх блока — ставим на него
+                    if (newMinY <= topY && prevMinY > topY - 0.01f) {
+                        position.y = topY - modelBBMinY
+                        velocity.y = 0f
+                        onGround = true
+                        break
+                    }
+                    // Также проверяем: если мы всё ещё над блоком и ниже его верха
+                    if (newMinY <= topY) {
                         position.y = topY - modelBBMinY
                         velocity.y = 0f
                         onGround = true
@@ -107,15 +118,59 @@ class Player {
                 }
             }
         } else {
-            // Прыжок вверх: проверяем удар головой
+            // === ДВИЖЕНИЕ ВВЕРХ: запрыгивание на кубы ===
+            // Проверяем все solids — если упираемся головой, скользим вдоль стены
+            var hitCeiling = false
+            var ceilingY: Float? = null
+
             for (solid in allSolids) {
-                val topY = solid.maxY
-                if (bbXZOverlaps(position.x, position.z, solid, modelBB)) {
-                    if (newMaxY >= topY && prevMaxY <= topY + 0.05f) {
-                        position.y = topY - modelBBMaxY
-                        velocity.y = 0f
-                        break
+                if (bbCollides3D(position.x, position.y, position.z, modelBB, solid)) {
+                    // Полное 3D пересечение — уперлись в потолок/крышу блока
+                    // Определяем, сверху ли это
+                    val solidCenterY = solid.centerY()
+                    val playerCenterY = position.y + modelBB.centerY()
+                    if (solidCenterY > playerCenterY) {
+                        // Это блок сверху — запрыгивание
+                        hitCeiling = true
+                        if (ceilingY == null || solid.maxY > ceilingY!!) {
+                            ceilingY = solid.maxY
+                        }
                     }
+                }
+            }
+
+            if (hitCeiling && ceilingY != null) {
+                // Попытка запрыгнуть: если голова уперлась, проверяем можно ли подняться
+                val climbHeight = ceilingY!!
+                // Позиция ног на вершине блока
+                val requiredY = climbHeight - modelBBMinY
+
+                // Если блок не слишком высокий для запрыгивания (<= 2 единицы от текущей позиции)
+                if (climbHeight - prevMinY <= 2.0f) {
+                    // Проверяем, не пересекается ли новая позиция с другими блоками
+                    var canClimb = true
+                    for (solid in allSolids) {
+                        // Пропускаем блок, на который запрыгиваем
+                        if (solid.maxY == ceilingY) continue
+                        if (bbCollides3D(position.x, requiredY, position.z, modelBB, solid)) {
+                            canClimb = false
+                            break
+                        }
+                    }
+                    if (canClimb) {
+                        // Запрыгиваем!
+                        position.y = requiredY
+                        velocity.y = 0f
+                        onGround = true
+                    } else {
+                        // Не удалось запрыгнуть — откат
+                        position.y = prevPosY
+                        velocity.y = 0f
+                    }
+                } else {
+                    // Блок слишком высокий — останавливаемся
+                    position.y = prevPosY
+                    velocity.y = 0f
                 }
             }
         }
@@ -131,41 +186,14 @@ class Player {
 
         // Обновляем анимационный таймер
         val hasMovement = input.forward || input.backward || (input.left xor input.right)
-        if (hasMovement && !isCrouching) {
+        if (hasMovement && !this.isCrouching) {
             animTime += dt * if (input.sprint) 14f else 8f
+        } else if (this.isCrouching && hasMovement) {
+            animTime += dt * 5f
+        } else if (!this.isCrouching && !hasMovement) {
+            // Idle анимация всегда идёт
+            animTime += dt * 1f
         }
-    }
-
-    fun getAnimationParams(): Animator.AnimationParams {
-        val state = when {
-            !onGround && velocity.y > 0f -> Animator.State.JUMP
-            isCrouching && (_lastInput.forward || _lastInput.backward || (_lastInput.left xor _lastInput.right)) -> Animator.State.CROUCH_WALK
-            isCrouching -> Animator.State.CROUCH
-            else -> Animator.State.IDLE
-        }
-        return Animator.AnimationParams(
-            state = state,
-            time = animTime,
-            speed = 1f,
-            isCrouching = isCrouching,
-            isJumping = state == Animator.State.JUMP
-        )
-    }
-
-    /**
-     * Проверяет пересечение bounding box персонажа (со смещением px,py,pz) с solid box.
-     * Используется для X/Z скольжения — ground игнорируется.
-     */
-    private fun bbCollides(px: Float, py: Float, pz: Float, modelBB: CollisionBox, solid: CollisionBox): Boolean {
-        val minX = modelBB.minX + px
-        val maxX = modelBB.maxX + px
-        val minY = modelBB.minY + py
-        val maxY = modelBB.maxY + py
-        val minZ = modelBB.minZ + pz
-        val maxZ = modelBB.maxZ + pz
-        return minX < solid.maxX && maxX > solid.minX &&
-            minY < solid.maxY && maxY > solid.minY &&
-            minZ < solid.maxZ && maxZ > solid.minZ
     }
 
     /**
@@ -178,6 +206,22 @@ class Player {
         val minZ = modelBB.minZ + pz
         val maxZ = modelBB.maxZ + pz
         return minX < solid.maxX && maxX > solid.minX &&
+            minZ < solid.maxZ && maxZ > solid.minZ
+    }
+
+    /**
+     * Полная 3D коллизия — проверяет пересечение по X, Y и Z.
+     * Используется для X/Z скольжения чтобы не проходить сквозь стены.
+     */
+    private fun bbCollides3D(px: Float, py: Float, pz: Float, modelBB: CollisionBox, solid: CollisionBox): Boolean {
+        val minX = modelBB.minX + px
+        val maxX = modelBB.maxX + px
+        val minY = modelBB.minY + py
+        val maxY = modelBB.maxY + py
+        val minZ = modelBB.minZ + pz
+        val maxZ = modelBB.maxZ + pz
+        return minX < solid.maxX && maxX > solid.minX &&
+            minY < solid.maxY && maxY > solid.minY &&
             minZ < solid.maxZ && maxZ > solid.minZ
     }
 
@@ -207,8 +251,60 @@ class Player {
         val yawDeg = -yaw * 180f / kotlin.math.PI.toFloat()
         glRotatef(yawDeg, 0f, 1f, 0f)
 
-        Animator.drawAnimated(getAnimationParams())
+        // Анимация Minecraft модели
+        updateMinecraftAnimation()
+        model.draw()
 
         glPopMatrix()
+    }
+
+    private fun updateMinecraftAnimation() {
+        val hasMovement = _lastInput.forward || _lastInput.backward || (_lastInput.left xor _lastInput.right)
+        val isSprinting = _lastInput.sprint && hasMovement
+        val isJumping = !onGround && velocity.y > 0f
+        val isFalling = !onGround && velocity.y < 0f
+
+        model.reset()
+
+        when {
+            isJumping -> {
+                model.leftArmRotX = -1.5f
+                model.rightArmRotX = -1.5f
+                model.leftLegRotX = -0.5f
+                model.rightLegRotX = -0.5f
+            }
+            isFalling -> {
+                model.leftArmRotX = -0.5f + sin(System.currentTimeMillis().toFloat() * 0.01f) * 0.3f
+                model.rightArmRotX = -0.5f - sin(System.currentTimeMillis().toFloat() * 0.01f) * 0.3f
+            }
+            this.isCrouching && hasMovement -> {
+                model.leftArmRotX = -0.4f - sin(animTime * 5f) * 0.2f
+                model.rightArmRotX = -0.4f + sin(animTime * 5f) * 0.2f
+                model.leftLegRotX = -0.4f + sin(animTime * 5f) * 0.15f
+                model.rightLegRotX = -0.4f - sin(animTime * 5f) * 0.15f
+            }
+            this.isCrouching -> {
+                model.leftArmRotX = -0.4f
+                model.rightArmRotX = -0.4f
+                model.leftLegRotX = -0.5f
+                model.rightLegRotX = -0.5f
+            }
+            isSprinting -> {
+                model.leftArmRotX = -sin(animTime * 14f) * 1.2f - 0.5f
+                model.rightArmRotX = sin(animTime * 14f) * 1.2f - 0.5f
+                model.leftLegRotX = sin(animTime * 14f) * 0.8f
+                model.rightLegRotX = -sin(animTime * 14f) * 0.8f
+            }
+            hasMovement -> {
+                model.leftArmRotX = -sin(animTime * 8f) * 0.5f
+                model.rightArmRotX = sin(animTime * 8f) * 0.5f
+                model.leftLegRotX = sin(animTime * 8f) * 0.5f
+                model.rightLegRotX = -sin(animTime * 8f) * 0.5f
+            }
+            else -> {
+                model.leftArmRotX = sin(animTime * 1.5f) * 0.02f
+                model.rightArmRotX = -sin(animTime * 1.5f) * 0.02f
+            }
+        }
     }
 }
