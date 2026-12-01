@@ -1,6 +1,7 @@
 package game.client
 
 import org.joml.Matrix4f
+import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.*
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.GL11.*
@@ -8,8 +9,13 @@ import org.lwjgl.system.MemoryStack
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** A small, independent rendering loop. All GLFW and OpenGL work stays on this thread. */
 class GameWindow {
+    private val player = Player()
+    private var input = PlayerInput()
+    private val interactables = mutableListOf<InteractableObject>()
+    private var displayMessage: String? = null
+    private var messageTimer = 0f
+
     fun run() {
         check(glfwInit()) { "Could not initialize GLFW" }
         var window = 0L
@@ -24,23 +30,88 @@ class GameWindow {
             glEnable(GL_DEPTH_TEST)
             glClearColor(0.08f, 0.11f, 0.16f, 1f)
 
-            var x = 0f
-            var z = 5f
-            var yaw = 0f
+            Chunk.createGround()
+
+            interactables.add(
+                InteractableObject(Vector3f(3f, 0f, -3f), 1.5f, 1.5f, 1.5f, "Тестовый куб")
+            )
+            interactables.add(
+                InteractableObject(Vector3f(-4f, 1.5f, -5f), 1.0f, 1.0f, 1.0f, "Маленький куб")
+            )
+            interactables.add(
+                InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
+            )
+
             var previous = glfwGetTime()
+            glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
+
+            glfwSetKeyCallback(window) { _, key, _, action, _ ->
+                if (action == GLFW_PRESS || action == GLFW_REPEAT) {
+                    when (key) {
+                        GLFW_KEY_W -> input = input.copy(forward = true)
+                        GLFW_KEY_S -> input = input.copy(backward = true)
+                        GLFW_KEY_A -> input = input.copy(left = true)
+                        GLFW_KEY_D -> input = input.copy(right = true)
+                        GLFW_KEY_SPACE -> input = input.copy(jump = true)
+                        GLFW_KEY_E -> {
+                            val nearby = player.getNearbyInteractable(interactables)
+                            if (nearby != null) {
+                                nearby.interact()
+                                displayMessage = "Взаимодействие с: ${nearby.name}"
+                                messageTimer = 3f
+                            }
+                        }
+                    }
+                } else if (action == GLFW_RELEASE) {
+                    when (key) {
+                        GLFW_KEY_W -> input = input.copy(forward = false)
+                        GLFW_KEY_S -> input = input.copy(backward = false)
+                        GLFW_KEY_A -> input = input.copy(left = false)
+                        GLFW_KEY_D -> input = input.copy(right = false)
+                        GLFW_KEY_SPACE -> input = input.copy(jump = false)
+                    }
+                }
+                if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+                    glfwSetWindowShouldClose(window, true)
+                }
+            }
+
+            var prevMouseX: Float? = null
+            var prevMouseY: Float? = null
+            glfwSetCursorPosCallback(window) { _, xpos, ypos ->
+                val px = prevMouseX
+                if (px != null) {
+                    val dx = xpos.toFloat() - px
+                    val dy = ypos.toFloat() - prevMouseY!!
+                    player.yaw -= dx * 0.003f
+                    player.pitch -= dy * 0.003f
+                    player.pitch = player.pitch.coerceIn(-1.57f, 1.57f)
+                }
+                prevMouseX = xpos.toFloat()
+                prevMouseY = ypos.toFloat()
+            }
+
+            var cameraHeightOffset = 2.5f
+            glfwSetScrollCallback(window) { _, _, yoffset ->
+                cameraHeightOffset -= yoffset.toFloat() * 0.3f
+                cameraHeightOffset = cameraHeightOffset.coerceIn(0.5f, 8f)
+            }
+
             while (!glfwWindowShouldClose(window)) {
                 val now = glfwGetTime()
                 val dt = (now - previous).toFloat().coerceAtMost(0.1f)
                 previous = now
-                if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) glfwSetWindowShouldClose(window, true)
-                if (glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS) yaw += 1.5f * dt
-                if (glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS) yaw -= 1.5f * dt
-                val forward = (if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) 1 else 0) -
-                    (if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) 1 else 0)
-                val sideways = (if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS) 1 else 0) -
-                    (if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) 1 else 0)
-                x += (sin(yaw) * forward + cos(yaw) * sideways) * 3f * dt
-                z += (-cos(yaw) * forward + sin(yaw) * sideways) * 3f * dt
+
+                player.update(dt, input, interactables)
+
+                if (messageTimer > 0f) {
+                    messageTimer -= dt
+                    if (messageTimer <= 0f) displayMessage = null
+                }
+
+                val camX = player.position.x - sin(player.yaw) * 4f
+                val camY = player.eyeHeight() + cameraHeightOffset
+                val camZ = player.position.z + cos(player.yaw) * 4f
 
                 MemoryStack.stackPush().use { stack ->
                     val width = stack.mallocInt(1)
@@ -49,16 +120,36 @@ class GameWindow {
                     if (width[0] > 0 && height[0] > 0) {
                         glViewport(0, 0, width[0], height[0])
                         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
+
                         val matrix = stack.mallocFloat(16)
                         glMatrixMode(GL_PROJECTION)
-                        glLoadMatrixf(Matrix4f().perspective(Math.toRadians(60.0).toFloat(),
-                            width[0].toFloat() / height[0], 0.1f, 100f).get(matrix))
+                        glLoadMatrixf(
+                            Matrix4f().perspective(65f, width[0].toFloat() / height[0], 0.1f, 200f)
+                                .scale(1f, -1f, 1f).get(matrix)
+                        )
+
                         glMatrixMode(GL_MODELVIEW)
-                        glLoadMatrixf(Matrix4f().rotateY(-yaw).translate(-x, -1.5f, -z).get(matrix))
+                        val viewMatrix = Matrix4f()
+                        viewMatrix.lookAt(
+                            Vector3f(camX, camY, camZ),
+                            Vector3f(player.position.x, player.eyeHeight(), player.position.z),
+                            Vector3f(0f, 1f, 0f)
+                        )
+                        glLoadMatrixf(viewMatrix.get(matrix))
+
                         drawScene()
                         glfwSwapBuffers(window)
                     }
                 }
+
+                val w = MemoryStack.stackPush().use { stack ->
+                    val w = stack.mallocInt(1)
+                    val h = stack.mallocInt(1)
+                    glfwGetFramebufferSize(window, w, h)
+                    if (w[0] > 0 && h[0] > 0) Triple(w[0], h[0], true) else null
+                }
+                if (w != null) drawUI(w.first, w.second)
+
                 glfwPollEvents()
             }
         } finally {
@@ -68,31 +159,47 @@ class GameWindow {
     }
 
     private fun drawScene() {
-        // The floor provides a visual reference for the perspective and camera movement.
-        glBegin(GL_QUADS)
-        glColor3f(0.25f, 0.32f, 0.28f)
-        glVertex3f(-8f, -1f, -8f); glVertex3f(-8f, -1f, 8f)
-        glVertex3f(8f, -1f, 8f); glVertex3f(8f, -1f, -8f)
-        glEnd()
+        Chunk.drawAll()
+        for (obj in interactables) obj.draw(player.position)
+        player.draw()
 
-        glBegin(GL_QUADS)
-        face(0.9f, 0.3f, 0.25f, floatArrayOf(-1f,-1f,1f, 1f,-1f,1f, 1f,1f,1f, -1f,1f,1f))
-        face(0.3f, 0.6f, 0.9f, floatArrayOf(1f,-1f,-1f, -1f,-1f,-1f, -1f,1f,-1f, 1f,1f,-1f))
-        face(0.3f, 0.8f, 0.45f, floatArrayOf(-1f,-1f,-1f, -1f,-1f,1f, -1f,1f,1f, -1f,1f,-1f))
-        face(0.9f, 0.7f, 0.25f, floatArrayOf(1f,-1f,1f, 1f,-1f,-1f, 1f,1f,-1f, 1f,1f,1f))
-        face(0.7f, 0.4f, 0.9f, floatArrayOf(-1f,1f,1f, 1f,1f,1f, 1f,1f,-1f, -1f,1f,-1f))
-        face(0.4f, 0.4f, 0.4f, floatArrayOf(-1f,-1f,-1f, 1f,-1f,-1f, 1f,-1f,1f, -1f,-1f,1f))
-        glEnd()
-
-        glBegin(GL_TRIANGLES)
-        glColor3f(1f, 0.3f, 0.3f); glVertex3f(-3f, -0.8f, 0f)
-        glColor3f(0.3f, 1f, 0.3f); glVertex3f(-1.5f, -0.8f, 0f)
-        glColor3f(0.3f, 0.5f, 1f); glVertex3f(-2.25f, 0.8f, 0f)
+        glBegin(GL_LINES)
+        glColor3f(1f, 1f, 0f)
+        val lookX = player.position.x + sin(player.yaw) * 2f
+        val lookZ = player.position.z - cos(player.yaw) * 2f
+        glVertex3f(player.position.x, player.eyeHeight(), player.position.z)
+        glVertex3f(lookX, player.eyeHeight(), lookZ)
         glEnd()
     }
 
-    private fun face(r: Float, g: Float, b: Float, vertices: FloatArray) {
-        glColor3f(r, g, b)
-        for (i in vertices.indices step 3) glVertex3f(vertices[i], vertices[i + 1], vertices[i + 2])
+    private fun drawUI(windowWidth: Int, windowHeight: Int) {
+        glMatrixMode(GL_PROJECTION)
+        glPushMatrix(); glLoadIdentity()
+        glMatrixMode(GL_MODELVIEW)
+        glPushMatrix(); glLoadIdentity()
+        glDisable(GL_DEPTH_TEST)
+
+        if (displayMessage != null) {
+            drawCenteredText(displayMessage!!, windowHeight / 2, 48, 1f, 1f, 0.2f)
+        }
+
+        val nearby = player.getNearbyInteractable(interactables)
+        if (nearby != null && displayMessage == null) {
+            val pulse = (kotlin.math.sin(glfwGetTime().toFloat() * 4f) * 0.3f + 0.7f)
+            drawCenteredText("Нажмите E: ${nearby.name}", windowHeight - 80, 32, 1f, 1f, pulse)
+        }
+
+        val hudY = 30
+        drawText(20, hudY, 20, "Позиция: ${player.position.x.toInt()}, ${player.position.y.toInt()}, ${player.position.z.toInt()}", 0.7f, 0.7f, 0.9f)
+        drawText(20, hudY + 25, 20, "На земле: ${player.isOnGround()}", 0.7f, 0.7f, 0.9f)
+        drawText(20, hudY + 50, 16, "WASD - движение | Пробел - прыжок | E - взаимодействие | Мышь - камера | Колёсико - высота", 0.5f, 0.5f, 0.7f)
+
+        glEnable(GL_DEPTH_TEST)
+        glMatrixMode(GL_PROJECTION); glPopMatrix()
+        glMatrixMode(GL_MODELVIEW); glPopMatrix()
+        glViewport(0, 0, windowWidth, windowHeight)
     }
+
+    private fun drawText(x: Int, y: Int, fontSize: Int, text: String, r: Float, g: Float, b: Float) {}
+    private fun drawCenteredText(text: String, y: Int, fontSize: Int, r: Float, g: Float, b: Float) {}
 }

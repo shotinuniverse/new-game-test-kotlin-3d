@@ -1,0 +1,44 @@
+package game.server.repositories
+
+import game.server.entities.*
+import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Query
+import org.springframework.data.repository.query.Param
+import org.springframework.stereotype.Repository
+import java.time.ZonedDateTime
+
+@Repository
+interface ItemRepository : JpaRepository<Item, Long>
+
+@Repository
+interface InventoryRepository : JpaRepository<Inventory, Long> {
+    fun findByPlayerId(playerId: Long): List<Inventory>
+    fun findByPlayerIdAndSlot(playerId: Long, slot: Int): List<Inventory>
+}
+
+@Repository
+interface SkillRepository : JpaRepository<Skill, Long>
+
+@Repository
+interface PlayerSkillRepository : JpaRepository<PlayerSkill, Long> {
+    fun findByPlayerId(playerId: Long): List<PlayerSkill>
+    fun findByPlayerIdAndSkillId(playerId: Long, skillId: Long): PlayerSkill?
+}
+
+@Repository
+interface BattleRepository : JpaRepository<Battle, Long> {
+    fun findByAttackerIdOrderByCreatedAtDesc(playerId: Long): List<Battle>
+    fun findByDefenderIdOrderByCreatedAtDesc(playerId: Long): List<Battle>
+    @Query("SELECT COUNT(b) FROM Battle b WHERE b.attackerId = :id AND b.result = 'win'")
+    fun countWins(@Param("id") playerId: Long): Long
+    @Query("SELECT COUNT(b) FROM Battle b WHERE b.attackerId = :id AND b.result = 'loss'")
+    fun countLosses(@Param("id") playerId: Long): Long
+}
+
+@Repository
+interface MovementLogRepository : JpaRepository<MovementLog, Long> {
+    @Query("SELECT m FROM MovementLog m WHERE m.playerId = :playerId ORDER BY m.createdAt DESC")
+    fun findByPlayerIdOrderByCreatedAtDesc(@Param("playerId") playerId: Long, limit: Int): List<MovementLog>
+    @Query("DELETE FROM MovementLog WHERE createdAt < :dateTime")
+    fun deleteByCreatedAtBefore(@Param("dateTime") dateTime: ZonedDateTime): Int
+}

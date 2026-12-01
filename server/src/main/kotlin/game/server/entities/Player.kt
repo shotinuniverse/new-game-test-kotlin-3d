@@ -1,0 +1,17 @@
+package game.server.entities
+
+import jakarta.persistence.*
+import java.time.ZonedDateTime
+
+@Entity
+@Table(name = "players")
+data class Player(
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    val id: Long = 0,
+    @Column(unique = true, nullable = false) val username: String,
+    @Column(nullable = false) val passwordHash: String,
+    @Column(name = "display_name", nullable = false) val displayName: String,
+    @Column val email: String? = null,
+    @Column(name = "created_at", updatable = false) val createdAt: ZonedDateTime = ZonedDateTime.now(),
+    @Column(name = "last_login") var lastLogin: ZonedDateTime? = null
+)
