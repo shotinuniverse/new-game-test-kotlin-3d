@@ -50,8 +50,8 @@ class GameWindow {
                     when (key) {
                         GLFW_KEY_W -> input = input.copy(forward = true)
                         GLFW_KEY_S -> input = input.copy(backward = true)
-                        GLFW_KEY_A -> input = input.copy(left = true)
-                        GLFW_KEY_D -> input = input.copy(right = true)
+                        GLFW_KEY_A -> input = input.copy(right = true)
+                        GLFW_KEY_D -> input = input.copy(left = true)
                         GLFW_KEY_SPACE -> input = input.copy(jump = true)
                         GLFW_KEY_E -> {
                             val nearby = player.getNearbyInteractable(interactables)
@@ -66,8 +66,8 @@ class GameWindow {
                     when (key) {
                         GLFW_KEY_W -> input = input.copy(forward = false)
                         GLFW_KEY_S -> input = input.copy(backward = false)
-                        GLFW_KEY_A -> input = input.copy(left = false)
-                        GLFW_KEY_D -> input = input.copy(right = false)
+                        GLFW_KEY_A -> input = input.copy(right = false)
+                        GLFW_KEY_D -> input = input.copy(left = false)
                         GLFW_KEY_SPACE -> input = input.copy(jump = false)
                     }
                 }
@@ -83,7 +83,7 @@ class GameWindow {
                 if (px != null) {
                     val dx = xpos.toFloat() - px
                     val dy = ypos.toFloat() - prevMouseY!!
-                    player.yaw -= dx * 0.003f
+                    player.yaw += dx * 0.003f
                     player.pitch -= dy * 0.003f
                     player.pitch = player.pitch.coerceIn(-1.57f, 1.57f)
                 }
@@ -124,8 +124,7 @@ class GameWindow {
                         val matrix = stack.mallocFloat(16)
                         glMatrixMode(GL_PROJECTION)
                         glLoadMatrixf(
-                            Matrix4f().perspective(65f, width[0].toFloat() / height[0], 0.1f, 200f)
-                                .scale(1f, -1f, 1f).get(matrix)
+                            Matrix4f().perspective(65f, width[0].toFloat() / height[0], 0.1f, 200f).get(matrix)
                         )
 
                         glMatrixMode(GL_MODELVIEW)
