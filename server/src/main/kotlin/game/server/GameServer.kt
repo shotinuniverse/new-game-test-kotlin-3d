@@ -48,6 +48,11 @@ class GameController(private val world: GameWorld) {
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
+            is ClientCommand.Pose -> {
+                val snapshot = world.setPose(request.playerId, request.x, request.y, request.z, request.yaw)
+                    ?: return ResponseEntity.badRequest().body("Unknown player")
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
             is ClientCommand.Leave -> {
                 if (!world.leave(request.playerId)) {
                     return ResponseEntity.badRequest().body("Unknown player")

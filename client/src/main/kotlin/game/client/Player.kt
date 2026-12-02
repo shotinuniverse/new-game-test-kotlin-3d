@@ -26,9 +26,19 @@ class Player {
     private var animTime = 0f
     private var _lastInput = PlayerInput()
     private val model = MinecraftModel()
+    private var jumpQueued = false
 
     fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
     fun isOnGround() = onGround
+
+    /**
+     * Запоминает нажатие прыжка до следующего [update]. Нужно, когда нажатие и
+     * отпускание пришли между кадрами (низкий FPS): удержание в [PlayerInput]
+     * уже false, а прыжок всё равно должен сработать.
+     */
+    fun queueJump() {
+        jumpQueued = true
+    }
 
     fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>) {
         _lastInput = input
@@ -85,7 +95,10 @@ class Player {
 
         velocity.y += GRAVITY * dt
 
-        if (input.jump && onGround) {
+        // Прыжок по удержанию (input.jump) или по запомненному короткому нажатию
+        val wantsJump = input.jump || jumpQueued
+        jumpQueued = false
+        if (wantsJump && onGround) {
             velocity.y = JUMP_FORCE
             onGround = false
         }

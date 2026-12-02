@@ -27,6 +27,7 @@ sealed class ClientCommand {
         val password: String,
     ) : ClientCommand()
     data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
+    data class Pose(val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float) : ClientCommand()
     data class Leave(val playerId: Long) : ClientCommand()
 }
 
@@ -48,6 +49,10 @@ object GameProtocol {
         return "MOVE $playerId $forward $strafe $turn"
     }
 
+    /** Итоговое положение игрока: его физику считает клиент (коллизии, прыжок), сервер её запоминает. */
+    fun poseRequest(playerId: Long, x: Float, y: Float, z: Float, yaw: Float): String =
+        "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}"
+
     fun leaveRequest(playerId: Long): String = "LEAVE $playerId"
 
     fun parseRequest(message: String): ClientCommand? {
@@ -57,6 +62,7 @@ object GameProtocol {
             "REGISTER" -> parseRegister(parts)
             "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
+            "POSE" -> parsePose(parts)
             "LEAVE" -> {
                 if (parts.size != 2) return null
                 ClientCommand.Leave(parts[1].toLongOrNull() ?: return null)
@@ -119,7 +125,21 @@ object GameProtocol {
         )
     }
 
+    private fun parsePose(parts: List<String>): ClientCommand.Pose? {
+        if (parts.size != 6) return null
+        return ClientCommand.Pose(
+            playerId = parts[1].toLongOrNull() ?: return null,
+            x = coordinate(parts[2]) ?: return null,
+            y = coordinate(parts[3]) ?: return null,
+            z = coordinate(parts[4]) ?: return null,
+            yaw = coordinate(parts[5]) ?: return null,
+        )
+    }
+
     private fun axis(token: String): Int? = token.toIntOrNull()?.takeIf { it in -1..1 }
+
+    // NaN и Infinity строкой парсятся, но позицией быть не могут
+    private fun coordinate(token: String): Float? = token.toFloatOrNull()?.takeIf { it.isFinite() }
 
     private fun format(value: Float): String = String.format(Locale.US, "%.4f", value)
 }
