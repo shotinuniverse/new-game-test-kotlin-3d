@@ -1,6 +1,10 @@
 package game.server
 
+import game.server.entities.Player
+import game.server.repositories.MovementLogRepository
+import game.server.repositories.PlayerRepository
 import game.shared.GameProtocol
+import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -13,7 +17,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
 
 class GameExchangeTest {
     private val clock = AtomicLong(1_000_000_000L)
-    private val world = GameWorld().also { it.setClockForTest(clock::get) }
+    private val nextPlayerId = AtomicLong()
+    private val world = GameWorld(playerRepo(), movementLogRepo()).also { it.setClockForTest(clock::get) }
     private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
 
     @Test
@@ -34,6 +39,30 @@ class GameExchangeTest {
 
         val seenByOther = exchange(GameProtocol.moveRequest(second.selfId, 0, 0, 0))
         assertEquals(playerLines(movedBody), playerLines(seenByOther))
+    }
+
+    @Test
+    fun `pose is stored and seen by other players`() {
+        val joined = snapshot(exchange("JOIN"))
+        val other = snapshot(exchange("JOIN")).selfId
+
+        val posed = snapshot(exchange(GameProtocol.poseRequest(joined.selfId, 1.5f, 0.75f, -2.25f, 1.25f)))
+        val me = posed.players.first { it.id == joined.selfId }
+        assertEquals(1.5f, me.x, 0.001f)
+        assertEquals(0.75f, me.y, 0.001f)
+        assertEquals(-2.25f, me.z, 0.001f)
+        assertEquals(1.25f, me.yaw, 0.001f)
+
+        clock.addAndGet(100_000_000L)
+        val seenByOther = snapshot(exchange(GameProtocol.moveRequest(other, 0, 0, 0)))
+        assertEquals(me, seenByOther.players.first { it.id == joined.selfId })
+
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("POSE 99 1 0 0 0"))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("POSE 1 a 0 0 0"))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("POSE 1 NaN 0 0 0"))
+            .andExpect(status().isBadRequest)
     }
 
     @Test
@@ -69,4 +98,24 @@ class GameExchangeTest {
     private fun snapshot(body: String) = GameProtocol.parseSnapshot(body)
 
     private fun playerLines(body: String) = body.trim().lines().drop(1)
+
+    // Мир без базы: JOIN выдаёт id из счётчика, записи о движении никуда не уходят
+    private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
+        when (method) {
+            "save" -> (args!![0] as Player).copy(id = nextPlayerId.incrementAndGet())
+            "existsByUsername" -> false
+            else -> error("$method is not stubbed")
+        }
+    }
+
+    private fun movementLogRepo(): MovementLogRepository = stub(MovementLogRepository::class.java) { method, args ->
+        when (method) {
+            "save" -> args!![0]
+            else -> error("$method is not stubbed")
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> stub(type: Class<T>, answer: (String, Array<Any?>?) -> Any?): T =
+        Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args -> answer(method.name, args) } as T
 }

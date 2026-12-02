@@ -10,10 +10,16 @@ import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** HTTP session with the game server. OpenGL code reads [snapshot] and never calls the network directly. */
+/**
+ * HTTP session with the game server. OpenGL code reads [snapshot] and never calls the network directly.
+ *
+ * Физику своего персонажа (коллизии, прыжок) считает клиент; серверу он только
+ * отправляет итоговое положение через [setPose]. Положение своего персонажа
+ * серверными снимками не затирается — иначе локальная физика не работает.
+ */
 class ServerLink(private val endpoint: URI) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
-    private val intent = AtomicReference(MoveIntent(0, 0, 0))
+    private val pose = AtomicReference<Pose?>(null)
     private val running = AtomicBoolean(false)
     private var syncThread: Thread? = null
     private var reportedSyncError = false
@@ -36,8 +42,14 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
-    fun setIntent(forward: Int, strafe: Int, turn: Int) {
-        intent.set(MoveIntent(forward, strafe, turn))
+    fun reportPose(x: Float, y: Float, z: Float, yaw: Float): WorldSnapshot {
+        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw))
+        return GameProtocol.parseSnapshot(body).also { snapshot = it }
+    }
+
+    /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
+    fun setPose(x: Float, y: Float, z: Float, yaw: Float) {
+        pose.set(Pose(x, y, z, yaw))
     }
 
     fun startSync() {
@@ -61,14 +73,18 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     private fun syncLoop() {
         try {
             while (running.get()) {
-                val step = intent.get()
-                try {
-                    move(step.forward, step.strafe, step.turn)
-                    reportedSyncError = false
-                } catch (error: Exception) {
-                    if (running.get() && !reportedSyncError) {
-                        System.err.println("Sync failed: ${error.message}")
-                        reportedSyncError = true
+                val current = pose.get()
+                // Шлём только когда положение изменилось: стоя на месте сеть и базу не дёргаем
+                if (current != null && current != lastSentPose) {
+                    try {
+                        reportPose(current.x, current.y, current.z, current.yaw)
+                        lastSentPose = current
+                        reportedSyncError = false
+                    } catch (error: Exception) {
+                        if (running.get() && !reportedSyncError) {
+                            System.err.println("Sync failed: ${error.message}")
+                            reportedSyncError = true
+                        }
                     }
                 }
                 try {
@@ -106,5 +122,8 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         return response.body()
     }
 
-    private data class MoveIntent(val forward: Int, val strafe: Int, val turn: Int)
+    // Читает и пишет только поток syncLoop
+    private var lastSentPose: Pose? = null
+
+    private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float)
 }

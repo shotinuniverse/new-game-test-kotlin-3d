@@ -27,6 +27,11 @@ dependencies {
         runtimeOnly("org.lwjgl:$it::$natives")
     }
     implementation("org.joml:joml:1.10.8")
+    testImplementation(kotlin("test"))
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 application {

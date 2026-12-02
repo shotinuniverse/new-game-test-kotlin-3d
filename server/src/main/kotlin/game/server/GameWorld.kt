@@ -22,10 +22,11 @@ class GameWorld(
 
     @Transactional
     fun login(username: String): Player? {
-        val player = playerRepo.findByUsername(username)
-        player?.lastLogin = java.time.ZonedDateTime.now()
-        playerRepo.save(player)
-        return player
+        // Ранний возврат: save(null) бросает исключение, а контроллер
+        // ожидает null -> 400 "Invalid credentials"
+        val player = playerRepo.findByUsername(username) ?: return null
+        player.lastLogin = java.time.ZonedDateTime.now()
+        return playerRepo.save(player)
     }
 
     @Transactional
@@ -75,6 +76,27 @@ class GameWorld(
         val yaw = player.yaw
         player.x = (player.x + (sin(yaw) * forward + cos(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
         player.z = (player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
+
+        movementLogRepo.save(MovementLog(
+            playerId = playerId,
+            x = player.x, y = player.y, z = player.z, yaw = player.yaw
+        ))
+
+        return snapshot(playerId)
+    }
+
+    /**
+     * Запоминает положение игрока, посчитанное его клиентом (коллизии и прыжок
+     * живут в клиенте). Сервер только ограничивает координаты пределами мира.
+     */
+    @Transactional
+    fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float): WorldSnapshot? {
+        val player = players[playerId] ?: return null
+        player.updatedAt = clock()
+        player.x = x.coerceIn(-LIMIT, LIMIT)
+        player.y = y.coerceIn(-LIMIT, LIMIT)
+        player.z = z.coerceIn(-LIMIT, LIMIT)
+        player.yaw = yaw
 
         movementLogRepo.save(MovementLog(
             playerId = playerId,
