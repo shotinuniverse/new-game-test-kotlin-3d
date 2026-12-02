@@ -17,6 +17,15 @@ data class WorldSnapshot(
 
 sealed class ClientCommand {
     data object Join : ClientCommand()
+    data class Register(
+        val username: String,
+        val password: String,
+        val displayName: String,
+    ) : ClientCommand()
+    data class Login(
+        val username: String,
+        val password: String,
+    ) : ClientCommand()
     data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
     data class Leave(val playerId: Long) : ClientCommand()
 }
@@ -25,6 +34,12 @@ object GameProtocol {
     const val PATH = "/game"
 
     fun joinRequest(): String = "JOIN"
+
+    fun registerRequest(username: String, password: String, displayName: String): String =
+        "REGISTER $username $displayName"
+
+    fun loginRequest(username: String, password: String): String =
+        "LOGIN $username $password"
 
     fun moveRequest(playerId: Long, forward: Int, strafe: Int, turn: Int): String {
         require(forward in -1..1 && strafe in -1..1 && turn in -1..1) {
@@ -39,6 +54,8 @@ object GameProtocol {
         val parts = message.trim().split(' ')
         return when (parts.firstOrNull()) {
             "JOIN" -> if (parts.size == 1) ClientCommand.Join else null
+            "REGISTER" -> parseRegister(parts)
+            "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
             "LEAVE" -> {
                 if (parts.size != 2) return null
@@ -46,6 +63,16 @@ object GameProtocol {
             }
             else -> null
         }
+    }
+
+    private fun parseRegister(parts: List<String>): ClientCommand.Register? {
+        if (parts.size != 3) return null
+        return ClientCommand.Register(parts[1], "", parts[2])
+    }
+
+    private fun parseLogin(parts: List<String>): ClientCommand.Login? {
+        if (parts.size != 3) return null
+        return ClientCommand.Login(parts[1], parts[2])
     }
 
     fun encodeSnapshot(snapshot: WorldSnapshot): String = buildString {

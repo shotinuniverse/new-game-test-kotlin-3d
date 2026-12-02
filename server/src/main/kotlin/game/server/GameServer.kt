@@ -28,7 +28,21 @@ class GameController(private val world: GameWorld) {
         val request = GameProtocol.parseRequest(message)
             ?: return ResponseEntity.badRequest().body("Bad command")
         return when (request) {
-            ClientCommand.Join -> ResponseEntity.ok(GameProtocol.encodeSnapshot(world.join()))
+            ClientCommand.Join -> {
+                val snapshot = world.join(0L)
+                    ?: return ResponseEntity.badRequest().body("No players yet")
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
+            is ClientCommand.Register -> {
+                val player = world.register(request.username, "hashed_${request.password}", request.displayName)
+                    ?: return ResponseEntity.badRequest().body("Username taken")
+                ResponseEntity.ok("REGISTERED ${player.id}")
+            }
+            is ClientCommand.Login -> {
+                val player = world.login(request.username)
+                    ?: return ResponseEntity.badRequest().body("Invalid credentials")
+                ResponseEntity.ok("LOGGED ${player.id}")
+            }
             is ClientCommand.Move -> {
                 val snapshot = world.move(request.playerId, request.forward, request.strafe, request.turn)
                     ?: return ResponseEntity.badRequest().body("Unknown player")

@@ -1,32 +1,72 @@
 package game.server
 
+import game.server.entities.MovementLog
+import game.server.repositories.MovementLogRepository
+import game.server.repositories.PlayerRepository
+import game.server.entities.Player
 import game.shared.PlayerSnapshot
 import game.shared.WorldSnapshot
 import kotlin.math.cos
 import kotlin.math.sin
 import org.springframework.stereotype.Component
+import org.springframework.transaction.annotation.Transactional
 
 @Component
-class GameWorld {
+class GameWorld(
+    private val playerRepo: PlayerRepository,
+    private val movementLogRepo: MovementLogRepository,
+) {
     private val players = LinkedHashMap<Long, SimPlayer>()
     private var nextId = 1L
     private var clock: () -> Long = System::nanoTime
 
-    fun join(): WorldSnapshot = synchronized(players) {
-        val id = nextId++
+    @Transactional
+    fun login(username: String): Player? {
+        val player = playerRepo.findByUsername(username)
+        player?.lastLogin = java.time.ZonedDateTime.now()
+        playerRepo.save(player)
+        return player
+    }
+
+    @Transactional
+    fun register(username: String, passwordHash: String, displayName: String): Player? {
+        if (playerRepo.existsByUsername(username)) return null
+        val player = Player(
+            username = username,
+            passwordHash = passwordHash,
+            displayName = displayName,
+        )
+        return playerRepo.save(player)
+    }
+
+    @Transactional
+    fun join(playerId: Long): WorldSnapshot? {
+        val actualPlayerId = if (playerId == 0L) {
+            val player = Player(
+                username = "player_${nextId}",
+                passwordHash = "",
+                displayName = "Player $nextId",
+            )
+            playerRepo.save(player).id
+        } else {
+            playerRepo.findById(playerId).orElse(null)?.id ?: return null
+        }
+
         val index = players.size
-        players[id] = SimPlayer(
-            id = id,
+        val player = SimPlayer(
+            id = actualPlayerId,
             x = (index % 5) * SPAWN_SPACING,
             y = 0f,
             z = (index / 5) * SPAWN_SPACING,
             yaw = 0f,
             updatedAt = clock(),
         )
-        snapshot(id)
+        players[actualPlayerId] = player
+        return snapshot(actualPlayerId)
     }
 
-    fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? = synchronized(players) {
+    @Transactional
+    fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
         val player = players[playerId] ?: return null
         val now = clock()
         val dt = ((now - player.updatedAt) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT)
@@ -35,11 +75,19 @@ class GameWorld {
         val yaw = player.yaw
         player.x = (player.x + (sin(yaw) * forward + cos(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
         player.z = (player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
-        snapshot(playerId)
+
+        movementLogRepo.save(MovementLog(
+            playerId = playerId,
+            x = player.x, y = player.y, z = player.z, yaw = player.yaw
+        ))
+
+        return snapshot(playerId)
     }
 
-    fun leave(playerId: Long): Boolean = synchronized(players) {
+    @Transactional
+    fun leave(playerId: Long): Boolean {
         players.remove(playerId) != null
+        return true
     }
 
     internal fun setClockForTest(clock: () -> Long) {

@@ -2,6 +2,7 @@ package game.client
 
 import game.shared.GameProtocol
 import java.net.URI
+import game.shared.ClientCommand
 
 fun main(args: Array<String>) {
     val headless = args.firstOrNull() == "--connect"
