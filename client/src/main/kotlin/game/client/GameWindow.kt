@@ -88,18 +88,15 @@ class GameWindow {
             }
 
             var prevMouseX: Float? = null
-            var prevMouseY: Float? = null
             glfwSetCursorPosCallback(window) { _, xpos, ypos ->
                 val px = prevMouseX
                 if (px != null) {
+                    // Только горизонтальная мышь вращает камеру вокруг персонажа.
+                    // Вертикальная игнорируется: это ММО-РПГ, наклона камеры мышью нет.
                     val dx = xpos.toFloat() - px
-                    val dy = ypos.toFloat() - prevMouseY!!
                     player.yaw += dx * 0.003f
-                    player.pitch -= dy * 0.003f
-                    player.pitch = player.pitch.coerceIn(-1.57f, 1.57f)
                 }
                 prevMouseX = xpos.toFloat()
-                prevMouseY = ypos.toFloat()
             }
 
             var cameraHeightOffset = 2.5f
@@ -120,6 +117,8 @@ class GameWindow {
                     if (messageTimer <= 0f) displayMessage = null
                 }
 
+                // Камера как в ММО: вращение вокруг персонажа по yaw,
+                // высота и положение — колёсиком мыши (cameraHeightOffset).
                 val camX = player.position.x - sin(player.yaw) * 4f
                 val camY = player.eyeHeight() + cameraHeightOffset
                 val camZ = player.position.z + cos(player.yaw) * 4f

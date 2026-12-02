@@ -41,7 +41,6 @@ class Player {
 
         val sinYaw = kotlin.math.sin(yaw)
         val cosYaw = kotlin.math.cos(yaw)
-        val cosPitch = kotlin.math.cos(pitch)
 
         // Бег: умножаем скорость если зажата Shift
         val speed = if (input.sprint) MOVE_SPEED * SPRINT_MULTIPLIER else MOVE_SPEED
@@ -49,8 +48,11 @@ class Player {
         // Присед: зажата C
         val crouchSpeedMultiplier = if (this.isCrouching) 0.4f else 1f
 
-        val moveX = (sinYaw * forward * cosPitch - cosYaw * sideways) * speed * crouchSpeedMultiplier * dt
-        val moveZ = (-cosYaw * forward * cosPitch - sinYaw * sideways) * speed * crouchSpeedMultiplier * dt
+        // Движение по земле чисто горизонтальное. Раньше forward умножался
+        // на cos(pitch): pitch копился от вертикальной мыши и на предельных
+        // углах cos -> 0, и персонаж «застывал» на месте без видимой причины.
+        val moveX = (sinYaw * forward - cosYaw * sideways) * speed * crouchSpeedMultiplier * dt
+        val moveZ = (-cosYaw * forward - sinYaw * sideways) * speed * crouchSpeedMultiplier * dt
 
         // --- X-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
         val testX = position.x + moveX
@@ -248,14 +250,35 @@ class Player {
         glPushMatrix()
         glTranslatef(x, y, z)
 
-        val yawDeg = -yaw * 180f / kotlin.math.PI.toFloat()
+        // Модель: лицо на грани z+. Направление взгляда — (sin(yaw), -cos(yaw)),
+        // поэтому к повороту под yaw добавляем 180°, иначе персонаж
+        // стоит лицом к камере, а спиной к направлению движения/триггеру.
+        val yawDeg = -yaw * 180f / kotlin.math.PI.toFloat() + 180f
         glRotatef(yawDeg, 0f, 1f, 0f)
+
+        // Тень под ногами — визуально «ставит» персонажа на землю
+        if (onGround) drawShadow()
 
         // Анимация Minecraft модели
         updateMinecraftAnimation()
         model.draw()
 
         glPopMatrix()
+    }
+
+    /** Мягкое тёмное пятно чуть выше поверхности под ногами персонажа. */
+    private fun drawShadow() {
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glColor4f(0f, 0f, 0f, 0.3f)
+        val s = 0.35f
+        glBegin(GL_QUADS)
+        glVertex3f(-s, 0.02f, -s)
+        glVertex3f(s, 0.02f, -s)
+        glVertex3f(s, 0.02f, s)
+        glVertex3f(-s, 0.02f, s)
+        glEnd()
+        glDisable(GL_BLEND)
     }
 
     private fun updateMinecraftAnimation() {
