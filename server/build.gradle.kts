@@ -1,6 +1,9 @@
 plugins {
     kotlin("jvm") version "2.2.21"
     kotlin("plugin.spring") version "2.2.21"
+    // Генерирует no-arg конструктор для @Entity-классов — без него
+    // Hibernate падает при загрузке сущностей из базы (InstantiationException)
+    kotlin("plugin.jpa") version "2.2.21"
     id("org.springframework.boot") version "3.5.16"
 }
 
