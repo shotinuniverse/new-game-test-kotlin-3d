@@ -9,7 +9,7 @@ import org.lwjgl.system.MemoryStack
 import kotlin.math.cos
 import kotlin.math.sin
 
-class GameWindow {
+class GameWindow(private val link: ServerLink) {
     private val player = Player()
     private var input = PlayerInput()
     private val interactables = mutableListOf<InteractableObject>()
@@ -23,7 +23,7 @@ class GameWindow {
         try {
             glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2)
             glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1)
-            window = glfwCreateWindow(960, 640, "Game - LWJGL", 0, 0)
+            window = glfwCreateWindow(960, 640, "Game - player ${link.selfId}", 0, 0)
             check(window != 0L) { "Could not create an OpenGL window" }
             glfwMakeContextCurrent(window)
             glfwSwapInterval(1)
@@ -109,6 +109,21 @@ class GameWindow {
                 val now = glfwGetTime()
                 val dt = (now - previous).toFloat().coerceAtMost(0.1f)
                 previous = now
+
+                val forward = key(window, GLFW_KEY_W) - key(window, GLFW_KEY_S)
+                val strafe = key(window, GLFW_KEY_D) - key(window, GLFW_KEY_A)
+                val turn = key(window, GLFW_KEY_LEFT) - key(window, GLFW_KEY_RIGHT)
+                link.setIntent(forward, strafe, turn)
+
+                val frame = link.snapshot
+                val self = frame.players.find { it.id == frame.selfId }
+
+                if (self != null) {
+                    player.position.x = self.x
+                    player.position.y = self.y
+                    player.position.z = self.z
+                    player.yaw = self.yaw
+                }
 
                 player.update(dt, input, interactables)
 
@@ -211,4 +226,6 @@ class GameWindow {
 
     private fun drawText(x: Int, y: Int, fontSize: Int, text: String, r: Float, g: Float, b: Float) {}
     private fun drawCenteredText(text: String, y: Int, fontSize: Int, r: Float, g: Float, b: Float) {}
+
+    private fun key(window: Long, code: Int): Int = if (glfwGetKey(window, code) == GLFW_PRESS) 1 else 0
 }
