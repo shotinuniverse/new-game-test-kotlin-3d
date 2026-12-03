@@ -40,23 +40,10 @@ class CombatEntity {
 
         // Размер «пикселя» цифр урона в мировых единицах (рост крипа — 0.6)
         private const val DAMAGE_TEXT_PIXEL = 0.04f
-        private const val GLYPH_W = 3
-        private const val GLYPH_H = 5
 
-        // Пиксельный шрифт 3×5 для чисел урона: строка — битовая маска столбцов, старший бит — левый
-        private val GLYPHS = mapOf(
-            '-' to intArrayOf(0b000, 0b000, 0b111, 0b000, 0b000),
-            '0' to intArrayOf(0b111, 0b101, 0b101, 0b101, 0b111),
-            '1' to intArrayOf(0b010, 0b110, 0b010, 0b010, 0b111),
-            '2' to intArrayOf(0b111, 0b001, 0b111, 0b100, 0b111),
-            '3' to intArrayOf(0b111, 0b001, 0b111, 0b001, 0b111),
-            '4' to intArrayOf(0b101, 0b101, 0b111, 0b001, 0b001),
-            '5' to intArrayOf(0b111, 0b100, 0b111, 0b001, 0b111),
-            '6' to intArrayOf(0b111, 0b100, 0b111, 0b101, 0b111),
-            '7' to intArrayOf(0b111, 0b001, 0b001, 0b010, 0b010),
-            '8' to intArrayOf(0b111, 0b101, 0b111, 0b101, 0b111),
-            '9' to intArrayOf(0b111, 0b101, 0b111, 0b001, 0b111),
-        )
+        // Награда за убийство крипа (совпадает с серверной)
+        const val GOLD_REWARD = 15
+        const val XP_REWARD = 25
     }
 
     var respawnTimer = RESPAWN_TIME
@@ -362,39 +349,15 @@ class CombatEntity {
             if (alpha <= 0f) continue
 
             val text = "-${dn.value}"
-            val textWidth = text.length * (GLYPH_W + 1) * DAMAGE_TEXT_PIXEL - DAMAGE_TEXT_PIXEL
 
             // Красное число урона
             glColor4f(1f, 0.2f, 0.2f, alpha)
-            drawPixelText(text, -textWidth / 2f, dn.yOffset)
+            PixelFont.draw(text, -PixelFont.width(text, DAMAGE_TEXT_PIXEL) / 2f, dn.yOffset, DAMAGE_TEXT_PIXEL)
         }
 
         glDisable(GL_BLEND)
         glEnable(GL_DEPTH_TEST)
         glPopMatrix()
-    }
-
-    /** Пиксельный шрифт 3×5: (x, y) — левый нижний угол, пиксель — DAMAGE_TEXT_PIXEL мировых единиц. */
-    private fun drawPixelText(text: String, x: Float, y: Float) {
-        glBegin(GL_QUADS)
-        var cursorX = x
-        for (ch in text) {
-            val rows = GLYPHS[ch] ?: continue
-            for ((row, bits) in rows.withIndex()) {
-                for (col in 0 until GLYPH_W) {
-                    if (bits and (1 shl (GLYPH_W - 1 - col)) == 0) continue
-                    val px = cursorX + col * DAMAGE_TEXT_PIXEL
-                    val py = y + (GLYPH_H - 1 - row) * DAMAGE_TEXT_PIXEL
-                    glVertex2f(px, py)
-                    glVertex2f(px + DAMAGE_TEXT_PIXEL, py)
-                    glVertex2f(px + DAMAGE_TEXT_PIXEL, py + DAMAGE_TEXT_PIXEL)
-                    glVertex2f(px, py + DAMAGE_TEXT_PIXEL)
-                }
-            }
-            // Между символами один пустой столбец
-            cursorX += (GLYPH_W + 1) * DAMAGE_TEXT_PIXEL
-        }
-        glEnd()
     }
 
     private fun drawBox(cx: Float, cy: Float, cz: Float, w: Float, h: Float, d: Float, r: Float, g: Float, b: Float) {

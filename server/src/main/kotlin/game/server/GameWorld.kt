@@ -5,6 +5,7 @@ import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
 import game.server.entities.Player
 import game.shared.EntitySnapshot
+import game.shared.Leveling
 import game.shared.PlayerSnapshot
 import game.shared.WorldSnapshot
 import org.springframework.stereotype.Component
@@ -62,10 +63,11 @@ class GameWorld(
             z = (index / 5) * SPAWN_SPACING,
             yaw = 0f,
             updatedAt = clock(),
-            hp = MAX_PLAYER_HP,
-            maxHp = MAX_PLAYER_HP,
+            hp = Leveling.maxHp(1),
+            maxHp = Leveling.maxHp(1),
             gold = 0,
             xp = 0,
+            level = 1,
             isDead = false,
             respawnTimer = 0f,
         )
@@ -133,14 +135,7 @@ class GameWorld(
             if (dist > ATTACK_RANGE) return false
 
             // Наносим урон
-            target.hp -= ATTACK_DAMAGE
-            if (target.hp <= 0) {
-                // Крип умирает
-                target.isDead = true
-                // Даем золото и опыт
-                attacker.gold += target.goldReward
-                attacker.xp += target.xpReward
-            }
+            hit(attacker, target)
         } else {
             // Атака по ближайшему крипу
             var closestId: Long? = null
@@ -157,16 +152,33 @@ class GameWorld(
                 }
             }
             if (closestId != null) {
-                val target = entities[closestId]!!
-                target.hp -= ATTACK_DAMAGE
-                if (target.hp <= 0) {
-                    target.isDead = true
-                    attacker.gold += target.goldReward
-                    attacker.xp += target.xpReward
-                }
+                hit(attacker, entities[closestId]!!)
             }
         }
         return true
+    }
+
+    /** Удар по крипу: урон зависит от уровня атакующего, за убийство — золото и опыт. */
+    private fun hit(attacker: SimPlayer, target: SimEntity) {
+        target.hp -= Leveling.attackDamage(attacker.level)
+        if (target.hp <= 0) {
+            // Крип умирает
+            target.isDead = true
+            // Даем золото и опыт
+            attacker.gold += target.goldReward
+            gainXp(attacker, target.xpReward)
+        }
+    }
+
+    /** Начисляет опыт; с новым уровнем растёт здоровье, игрок полностью лечится. */
+    private fun gainXp(player: SimPlayer, amount: Int) {
+        player.xp = minOf(player.xp + amount, Leveling.xpForLevel(Leveling.MAX_LEVEL))
+        val level = Leveling.levelForXp(player.xp)
+        if (level > player.level) {
+            player.level = level
+            player.maxHp = Leveling.maxHp(level)
+            player.hp = player.maxHp
+        }
     }
 
     @Transactional
@@ -214,7 +226,7 @@ class GameWorld(
                 id = player.id,
                 x = player.x, y = player.y, z = player.z, yaw = player.yaw,
                 hp = player.hp, maxHp = player.maxHp,
-                gold = player.gold, xp = player.xp,
+                gold = player.gold, xp = player.xp, level = player.level,
                 isDead = player.isDead, respawnTimer = player.respawnTimer,
             )
         },
@@ -240,6 +252,7 @@ class GameWorld(
         var maxHp: Int,
         var gold: Int,
         var xp: Int,
+        var level: Int,
         var isDead: Boolean,
         var respawnTimer: Float,
     )
@@ -270,8 +283,7 @@ class GameWorld(
         const val SPAWN_SPACING = 2.5f
         const val LIMIT = 7.5f
 
-        const val MAX_PLAYER_HP = 100
-        const val ATTACK_DAMAGE = 25
+        // Здоровье и урон игрока растут с уровнем — см. Leveling
         const val ATTACK_RANGE = 2.0f
 
         const val CREEP_HP = 80

@@ -88,6 +88,24 @@ class GameExchangeTest {
         assertTrue(other.players.none { it.id == joined.selfId })
     }
 
+    @Test
+    fun `kills grant xp and raise the level`() {
+        val me = snapshot(exchange("JOIN")).selfId
+
+        // В каждом углу квадрата 5×5 стоит крип: подходим и добиваем четырьмя ударами
+        for ((x, z) in listOf(5f to 5f, -5f to 5f, 5f to -5f, -5f to -5f)) {
+            exchange(GameProtocol.poseRequest(me, x, 0f, z, 0f))
+            repeat(4) { exchange(GameProtocol.attackRequest(me)) }
+        }
+
+        val self = snapshot(exchange(GameProtocol.poseRequest(me, 0f, 0f, 0f, 0f))).players.first { it.id == me }
+        assertEquals(100, self.xp)
+        assertEquals(2, self.level)
+        assertEquals(120, self.maxHp)
+        assertEquals(120, self.hp)
+        assertEquals(60, self.gold)
+    }
+
     private fun exchange(message: String): String =
         mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(message))
             .andExpect(status().isOk)

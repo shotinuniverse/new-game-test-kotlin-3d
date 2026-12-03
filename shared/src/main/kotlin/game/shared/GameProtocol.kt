@@ -14,6 +14,7 @@ data class PlayerSnapshot(
     val xp: Int = 0,
     val isDead: Boolean = false,
     val respawnTimer: Float = 0f,
+    val level: Int = 1,
 )
 
 data class EntitySnapshot(
@@ -132,6 +133,9 @@ object GameProtocol {
                 append(' ')
                 append(format(player.respawnTimer))
             }
+            // Уровень — всегда последнее поле: парсер, который о нём не знает, его не читает
+            append(' ')
+            append(player.level)
         }
         for (entity in snapshot.entities) {
             append('\n')
@@ -182,8 +186,9 @@ object GameProtocol {
                     )
                 )
             } else {
-                // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer]]
+                // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level]]
                 require(parts.size >= 5) { "Bad player line: $line" }
+                val isDead = parts.getOrNull(9) == "1"
                 players.add(
                     PlayerSnapshot(
                         id = parts[0].toLong(),
@@ -195,8 +200,10 @@ object GameProtocol {
                         maxHp = parts.getOrNull(6)?.toInt() ?: 100,
                         gold = parts.getOrNull(7)?.toInt() ?: 0,
                         xp = parts.getOrNull(8)?.toInt() ?: 0,
-                        isDead = parts.getOrNull(9) == "1",
-                        respawnTimer = if (parts.getOrNull(9) == "1") parts.getOrNull(10)?.toFloat() ?: 0f else 0f,
+                        isDead = isDead,
+                        respawnTimer = if (isDead) parts.getOrNull(10)?.toFloat() ?: 0f else 0f,
+                        // У мёртвого игрока перед уровнем стоит таймер возрождения
+                        level = parts.getOrNull(if (isDead) 11 else 10)?.toIntOrNull() ?: 1,
                     )
                 )
             }

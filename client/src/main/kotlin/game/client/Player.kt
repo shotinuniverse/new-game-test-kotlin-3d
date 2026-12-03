@@ -1,5 +1,6 @@
 package game.client
 
+import game.shared.Leveling
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
@@ -15,11 +16,13 @@ class Player {
         const val SPRINT_MULTIPLIER = 1.8f
         const val INTERACTION_RANGE = 3f
         const val CYLINDER_SLICES = 16
-        const val MAX_HP = 100
         const val ATTACK_RANGE = 2.0f
-        const val ATTACK_DAMAGE = 25
         const val ATTACK_COOLDOWN = 0.5f
         const val RESPAWN_TIME = 10f
+
+        // Здоровье и урон растут с уровнем — правила в game.shared.Leveling
+        const val LEVEL_UP_EFFECT_TIME = 1.5f
+        private const val LEVEL_TEXT_PIXEL = 0.05f
     }
 
     var position = Vector3f(0f, 0f, 0f)
@@ -29,13 +32,17 @@ class Player {
     var onGround: Boolean = false
     var isCrouching = false
 
-    // HP система
-    var hp = MAX_HP
-    var maxHp = MAX_HP
+    // HP и прогрессия (правила уровня в Leveling)
+    var hp = Leveling.maxHp(1)
+    var maxHp = Leveling.maxHp(1)
+    var level = 1
     var gold = 0
     var xp = 0
     var isDead = false
     var respawnTimer = 0f
+
+    // Таймер эффекта повышения уровня
+    private var levelUpEffectTime = 0f
 
     // Атака
     var attackCooldown = 0f
@@ -71,6 +78,7 @@ class Player {
         attackAnimTime = 0f
         attackCooldown = ATTACK_COOLDOWN
 
+        val damage = Leveling.attackDamage(level)
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -79,16 +87,31 @@ class Player {
             val dz = entity.position.z - position.z
             val dist = kotlin.math.sqrt(dx * dx + dz * dz)
             if (dist <= ATTACK_RANGE) {
-                entity.hp -= ATTACK_DAMAGE
+                entity.hp -= damage
                 if (entity.hp < 0) entity.hp = 0
-                hits.add(entity to ATTACK_DAMAGE)
+                hits.add(entity to damage)
                 if (entity.hp <= 0) {
                     entity.isDead = true
                     entity.deathTime = 0f
+                    // Награда за убийство: золото сразу, опыт — с проверкой уровня
+                    gold += CombatEntity.GOLD_REWARD
+                    gainXp(CombatEntity.XP_REWARD)
                 }
             }
         }
         return hits
+    }
+
+    /** Начисляет опыт; каждый новый уровень повышает здоровье и полностью лечит. */
+    private fun gainXp(amount: Int) {
+        xp = minOf(xp + amount, Leveling.xpForLevel(Leveling.MAX_LEVEL))
+        val newLevel = Leveling.levelForXp(xp)
+        if (newLevel > level) {
+            level = newLevel
+            maxHp = Leveling.maxHp(level)
+            hp = maxHp
+            levelUpEffectTime = LEVEL_UP_EFFECT_TIME
+        }
     }
 
     /**
@@ -110,6 +133,9 @@ class Player {
                 attackCooldown -= dt
                 if (attackCooldown < 0f) attackCooldown = 0f
             }
+            if (levelUpEffectTime > 0f) {
+                levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
+            }
             if (isAttacking) {
                 attackAnimTime += dt
                 if (attackAnimTime >= ATTACK_ANIM_DURATION) {
@@ -124,6 +150,10 @@ class Player {
         if (!isAttacking) return 0f
         return attackAnimTime / ATTACK_ANIM_DURATION
     }
+
+    /** Прогресс эффекта повышения уровня: 0 — эффекта нет, дальше 0..1. */
+    fun getLevelUpEffectProgress(): Float =
+        if (levelUpEffectTime <= 0f) 0f else 1f - levelUpEffectTime / LEVEL_UP_EFFECT_TIME
 
     fun getNearbyDeadEntities(entities: List<game.client.CombatEntity>): List<game.client.CombatEntity> {
         if (isDead) return emptyList()
@@ -358,7 +388,7 @@ class Player {
         return null
     }
 
-    fun draw() {
+    fun draw(cameraPos: Vector3f) {
         val x = position.x
         val y = position.y
         val z = position.z
@@ -385,12 +415,13 @@ class Player {
             drawSword(attackProgress)
         }
 
-        // Полоска HP над персонажем (в 3D пространстве, следует за головой)
-        if (!isDead) {
-            drawPlayerHealthBar()
-        }
+        // Кольцо повышения уровня расходится под ногами
+        if (!isDead) drawLevelUpRing()
 
         glPopMatrix()
+
+        // Полоски HP/опыта и уровень над головой — повёрнуты к камере, чтобы читаться
+        if (!isDead) drawOverHeadBars(cameraPos)
     }
 
     /** Отрисовка меча в правой руке с анимацией атаки. */
@@ -475,29 +506,36 @@ class Player {
         glDisable(GL_BLEND)
     }
 
-    /** Отрисовка полоски здоровья над головой персонажа в 3D пространстве. */
-    private fun drawPlayerHealthBar() {
+    /** Полоски HP и опыта, число уровня над головой; повёрнуты к камере, чтобы читаться с любого ракурса. */
+    private fun drawOverHeadBars(cameraPos: Vector3f) {
         val barWidth = 1.2f
-        val barHeight = 0.12f
-        val barY = ModelRenderer.totalHeight() + 0.3f
-        val barZ = 0f
+        val hpHeight = 0.12f
+        val xpHeight = 0.07f
+        val hpY = ModelRenderer.totalHeight() + 0.3f
+        val xpY = hpY + hpHeight + 0.05f
         val healthPercent = hp.toFloat() / maxHp
+        val xpPercent = Leveling.progressToNext(xp)
 
         glPushMatrix()
-        glTranslatef(0f, barY, barZ)
+        glTranslatef(position.x, position.y, position.z)
+        glRotatef(
+            kotlin.math.atan2(cameraPos.x - position.x, cameraPos.z - position.z) * 180f / kotlin.math.PI.toFloat(),
+            0f, 1f, 0f
+        )
 
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glDisable(GL_DEPTH_TEST)
 
-        // Фон полоски (красный)
+        // Полоска опыта (золотая) над здоровьем: фон и заполнение
+        glColor4f(0f, 0f, 0f, 0.55f)
+        barQuad(-barWidth / 2, xpY, barWidth, xpHeight, 0.01f)
+        glColor4f(1f, 0.84f, 0f, 0.9f)
+        barQuad(-barWidth / 2, xpY, barWidth * xpPercent, xpHeight, 0.02f)
+
+        // Фон полоски здоровья (красный)
         glColor4f(0.6f, 0.1f, 0.1f, 0.9f)
-        glBegin(GL_QUADS)
-        glVertex3f(-barWidth / 2, 0f, 0.01f)
-        glVertex3f(barWidth / 2, 0f, 0.01f)
-        glVertex3f(barWidth / 2, barHeight, 0.01f)
-        glVertex3f(-barWidth / 2, barHeight, 0.01f)
-        glEnd()
+        barQuad(-barWidth / 2, hpY, barWidth, hpHeight, 0.01f)
 
         // Здоровье (зелёный/жёлтый/красный)
         val hpColor = when {
@@ -506,28 +544,84 @@ class Player {
             else -> floatArrayOf(0.9f, 0.2f, 0.2f)
         }
         glColor4f(hpColor[0], hpColor[1], hpColor[2], 0.9f)
-        glBegin(GL_QUADS)
-        glVertex3f(-barWidth / 2, 0f, 0.01f)
-        glVertex3f(-barWidth / 2 + barWidth * healthPercent, 0f, 0.01f)
-        glVertex3f(-barWidth / 2 + barWidth * healthPercent, barHeight, 0.01f)
-        glVertex3f(-barWidth / 2, barHeight, 0.01f)
-        glEnd()
+        barQuad(-barWidth / 2, hpY, barWidth * healthPercent, hpHeight, 0.02f)
 
-        // Рамка
+        // Рамки
         glColor4f(0f, 0f, 0f, 0.8f)
         glLineWidth(2f)
-        glBegin(GL_LINE_LOOP)
-        glVertex3f(-barWidth / 2, -0.005f, 0.01f)
-        glVertex3f(barWidth / 2, -0.005f, 0.01f)
-        glVertex3f(barWidth / 2, barHeight + 0.005f, 0.01f)
-        glVertex3f(-barWidth / 2, barHeight + 0.005f, 0.01f)
-        glEnd()
+        barFrame(-barWidth / 2, xpY, barWidth, xpHeight, 0.01f)
+        barFrame(-barWidth / 2, hpY, barWidth, hpHeight, 0.01f)
         glLineWidth(1f)
+
+        // Уровень слева от полосок
+        val levelText = level.toString()
+        glColor4f(1f, 0.84f, 0f, 0.95f)
+        PixelFont.draw(
+            levelText,
+            -barWidth / 2 - 0.12f - PixelFont.width(levelText, LEVEL_TEXT_PIXEL),
+            hpY + (hpHeight - PixelFont.HEIGHT * LEVEL_TEXT_PIXEL) / 2f,
+            LEVEL_TEXT_PIXEL
+        )
 
         glDisable(GL_BLEND)
         glEnable(GL_DEPTH_TEST)
 
         glPopMatrix()
+    }
+
+    /** Залитый прямоугольник полоски: (x, y) — левый нижний угол. */
+    private fun barQuad(x: Float, y: Float, w: Float, h: Float, z: Float) {
+        glBegin(GL_QUADS)
+        glVertex3f(x, y, z)
+        glVertex3f(x + w, y, z)
+        glVertex3f(x + w, y + h, z)
+        glVertex3f(x, y + h, z)
+        glEnd()
+    }
+
+    /** Рамка-контур полоски. */
+    private fun barFrame(x: Float, y: Float, w: Float, h: Float, z: Float) {
+        glBegin(GL_LINE_LOOP)
+        glVertex3f(x - 0.005f, y - 0.005f, z)
+        glVertex3f(x + w + 0.005f, y - 0.005f, z)
+        glVertex3f(x + w + 0.005f, y + h + 0.005f, z)
+        glVertex3f(x - 0.005f, y + h + 0.005f, z)
+        glEnd()
+    }
+
+    /** Золотое кольцо под ногами: расходится и тает при повышении уровня. */
+    private fun drawLevelUpRing() {
+        val progress = getLevelUpEffectProgress()
+        if (progress <= 0f) return
+
+        val alpha = (1f - progress) * 0.9f
+        val radius = 0.4f + progress * 1.3f
+
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+        // Мягкое пятно внутри кольца
+        glColor4f(1f, 0.85f, 0.25f, alpha * 0.2f)
+        glBegin(GL_TRIANGLE_FAN)
+        glVertex3f(0f, 0.03f, 0f)
+        for (i in 0..24) {
+            val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / 24f
+            glVertex3f(kotlin.math.cos(angle) * radius, 0.03f, kotlin.math.sin(angle) * radius)
+        }
+        glEnd()
+
+        // Само кольцо
+        glColor4f(1f, 0.84f, 0.1f, alpha)
+        glLineWidth(2f)
+        glBegin(GL_LINE_LOOP)
+        for (i in 0..24) {
+            val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / 24f
+            glVertex3f(kotlin.math.cos(angle) * radius, 0.04f, kotlin.math.sin(angle) * radius)
+        }
+        glEnd()
+        glLineWidth(1f)
+
+        glDisable(GL_BLEND)
     }
 
     private fun updateMinecraftAnimation() {

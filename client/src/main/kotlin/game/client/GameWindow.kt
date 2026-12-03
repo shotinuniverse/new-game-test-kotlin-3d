@@ -185,6 +185,7 @@ class GameWindow(private val link: ServerLink?) {
                         player.maxHp = self.maxHp
                         player.gold = self.gold
                         player.xp = self.xp
+                        player.level = self.level
                         player.isDead = self.isDead
                         player.respawnTimer = self.respawnTimer
                     }
@@ -259,7 +260,7 @@ class GameWindow(private val link: ServerLink?) {
         Chunk.drawAll()
         for (obj in interactables) obj.draw(player.position)
         for (entity in entities) entity.draw(cameraPos)
-        player.draw()
+        player.draw(cameraPos)
 
         glBegin(GL_LINES)
         glColor3f(1f, 1f, 0f)
@@ -283,7 +284,7 @@ class GameWindow(private val link: ServerLink?) {
         // === Золото и опыт (правый верхний угол) ===
         if (!player.isDead) {
             drawText(windowWidth - 200, windowHeight - 40, 20, "Золото: ${player.gold}", 1f, 0.84f, 0f)
-            drawText(windowWidth - 200, windowHeight - 65, 20, "Опыт: ${player.xp}", 0.5f, 0.8f, 1f)
+            drawText(windowWidth - 200, windowHeight - 65, 20, "Уровень: ${player.level}  Опыт: ${player.xp}", 0.5f, 0.8f, 1f)
         }
 
         // === HP текст над полоской ===
