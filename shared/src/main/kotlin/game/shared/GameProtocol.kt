@@ -8,11 +8,30 @@ data class PlayerSnapshot(
     val y: Float,
     val z: Float,
     val yaw: Float,
+    val hp: Int = 100,
+    val maxHp: Int = 100,
+    val gold: Int = 0,
+    val xp: Int = 0,
+    val isDead: Boolean = false,
+    val respawnTimer: Float = 0f,
+)
+
+data class EntitySnapshot(
+    val id: Long,
+    val x: Float,
+    val y: Float,
+    val z: Float,
+    val yaw: Float,
+    val type: String,
+    val hp: Int,
+    val maxHp: Int,
+    val isDead: Boolean = false,
 )
 
 data class WorldSnapshot(
     val selfId: Long,
     val players: List<PlayerSnapshot>,
+    val entities: List<EntitySnapshot> = emptyList(),
 )
 
 sealed class ClientCommand {
@@ -28,6 +47,7 @@ sealed class ClientCommand {
     ) : ClientCommand()
     data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
     data class Pose(val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float) : ClientCommand()
+    data class Attack(val playerId: Long, val targetId: Long? = null) : ClientCommand()
     data class Leave(val playerId: Long) : ClientCommand()
 }
 
@@ -55,6 +75,9 @@ object GameProtocol {
 
     fun leaveRequest(playerId: Long): String = "LEAVE $playerId"
 
+    fun attackRequest(playerId: Long, targetId: Long? = null): String =
+        if (targetId != null) "ATTACK $playerId $targetId" else "ATTACK $playerId"
+
     fun parseRequest(message: String): ClientCommand? {
         val parts = message.trim().split(' ')
         return when (parts.firstOrNull()) {
@@ -63,6 +86,7 @@ object GameProtocol {
             "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
+            "ATTACK" -> parseAttack(parts)
             "LEAVE" -> {
                 if (parts.size != 2) return null
                 ClientCommand.Leave(parts[1].toLongOrNull() ?: return null)
@@ -94,6 +118,42 @@ object GameProtocol {
             append(format(player.z))
             append(' ')
             append(format(player.yaw))
+            append(' ')
+            append(player.hp)
+            append(' ')
+            append(player.maxHp)
+            append(' ')
+            append(player.gold)
+            append(' ')
+            append(player.xp)
+            append(' ')
+            append(if (player.isDead) "1" else "0")
+            if (player.isDead) {
+                append(' ')
+                append(format(player.respawnTimer))
+            }
+        }
+        for (entity in snapshot.entities) {
+            append('\n')
+            append("E")
+            append(' ')
+            append(entity.id)
+            append(' ')
+            append(format(entity.x))
+            append(' ')
+            append(format(entity.y))
+            append(' ')
+            append(format(entity.z))
+            append(' ')
+            append(format(entity.yaw))
+            append(' ')
+            append(entity.type)
+            append(' ')
+            append(entity.hp)
+            append(' ')
+            append(entity.maxHp)
+            append(' ')
+            append(if (entity.isDead) "1" else "0")
         }
     }
 
@@ -101,18 +161,47 @@ object GameProtocol {
         val lines = message.trim().lines().filter { it.isNotBlank() }
         require(lines.isNotEmpty()) { "Empty snapshot" }
         val selfId = lines[0].toLongOrNull() ?: error("Snapshot id is not a number")
-        val players = lines.drop(1).map { line ->
+        val players = mutableListOf<PlayerSnapshot>()
+        val entities = mutableListOf<EntitySnapshot>()
+        for (line in lines.drop(1)) {
             val parts = line.split(' ')
-            require(parts.size == 5) { "Bad player line: $line" }
-            PlayerSnapshot(
-                id = parts[0].toLong(),
-                x = parts[1].toFloat(),
-                y = parts[2].toFloat(),
-                z = parts[3].toFloat(),
-                yaw = parts[4].toFloat(),
-            )
+            if (parts.firstOrNull() == "E") {
+                // Entity line: E id x y z yaw type hp maxHp dead
+                require(parts.size >= 9) { "Bad entity line: $line" }
+                entities.add(
+                    EntitySnapshot(
+                        id = parts[1].toLong(),
+                        x = parts[2].toFloat(),
+                        y = parts[3].toFloat(),
+                        z = parts[4].toFloat(),
+                        yaw = parts[5].toFloat(),
+                        type = parts[6],
+                        hp = parts[7].toInt(),
+                        maxHp = parts[8].toInt(),
+                        isDead = parts.getOrNull(9) == "1",
+                    )
+                )
+            } else {
+                // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer]]
+                require(parts.size >= 5) { "Bad player line: $line" }
+                players.add(
+                    PlayerSnapshot(
+                        id = parts[0].toLong(),
+                        x = parts[1].toFloat(),
+                        y = parts[2].toFloat(),
+                        z = parts[3].toFloat(),
+                        yaw = parts[4].toFloat(),
+                        hp = parts.getOrNull(5)?.toInt() ?: 100,
+                        maxHp = parts.getOrNull(6)?.toInt() ?: 100,
+                        gold = parts.getOrNull(7)?.toInt() ?: 0,
+                        xp = parts.getOrNull(8)?.toInt() ?: 0,
+                        isDead = parts.getOrNull(9) == "1",
+                        respawnTimer = if (parts.getOrNull(9) == "1") parts.getOrNull(10)?.toFloat() ?: 0f else 0f,
+                    )
+                )
+            }
         }
-        return WorldSnapshot(selfId, players)
+        return WorldSnapshot(selfId, players, entities)
     }
 
     private fun parseMove(parts: List<String>): ClientCommand.Move? {
@@ -133,6 +222,14 @@ object GameProtocol {
             y = coordinate(parts[3]) ?: return null,
             z = coordinate(parts[4]) ?: return null,
             yaw = coordinate(parts[5]) ?: return null,
+        )
+    }
+
+    private fun parseAttack(parts: List<String>): ClientCommand.Attack? {
+        if (parts.size !in 2..3) return null
+        return ClientCommand.Attack(
+            playerId = parts[1].toLongOrNull() ?: return null,
+            targetId = if (parts.size == 3) parts[2].toLongOrNull() else null,
         )
     }
 

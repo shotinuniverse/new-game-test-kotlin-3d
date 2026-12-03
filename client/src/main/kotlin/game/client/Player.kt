@@ -15,6 +15,11 @@ class Player {
         const val SPRINT_MULTIPLIER = 1.8f
         const val INTERACTION_RANGE = 3f
         const val CYLINDER_SLICES = 16
+        const val MAX_HP = 100
+        const val ATTACK_RANGE = 2.0f
+        const val ATTACK_DAMAGE = 25
+        const val ATTACK_COOLDOWN = 0.5f
+        const val RESPAWN_TIME = 10f
     }
 
     var position = Vector3f(0f, 0f, 0f)
@@ -23,9 +28,25 @@ class Player {
     var pitch = 0f
     var onGround: Boolean = false
     var isCrouching = false
+
+    // HP система
+    var hp = MAX_HP
+    var maxHp = MAX_HP
+    var gold = 0
+    var xp = 0
+    var isDead = false
+    var respawnTimer = 0f
+
+    // Атака
+    var attackCooldown = 0f
+    private var isAttacking = false
+    private var attackAnimTime = 0f
+    private val ATTACK_ANIM_DURATION = 0.4f
+
     private var animTime = 0f
     private var _lastInput = PlayerInput()
     private val model = MinecraftModel()
+    private val swordModel = SwordModel()
     private var jumpQueued = false
 
     fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
@@ -38,6 +59,88 @@ class Player {
      */
     fun queueJump() {
         jumpQueued = true
+    }
+
+    /**
+     * Выполняет атаку по ближайшим крипам.
+     * Возвращает список нанесённого урона по каждому крипy.
+     */
+    fun attack(entities: List<game.client.CombatEntity>): List<Pair<game.client.CombatEntity, Int>> {
+        if (isDead || attackCooldown > 0f) return emptyList()
+        isAttacking = true
+        attackAnimTime = 0f
+        attackCooldown = ATTACK_COOLDOWN
+
+        val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
+
+        for (entity in entities) {
+            if (entity.isDead) continue
+            val dx = entity.position.x - position.x
+            val dz = entity.position.z - position.z
+            val dist = kotlin.math.sqrt(dx * dx + dz * dz)
+            if (dist <= ATTACK_RANGE) {
+                entity.hp -= ATTACK_DAMAGE
+                if (entity.hp < 0) entity.hp = 0
+                hits.add(entity to ATTACK_DAMAGE)
+                if (entity.hp <= 0) {
+                    entity.isDead = true
+                    entity.deathTime = 0f
+                }
+            }
+        }
+        return hits
+    }
+
+    /**
+     * Обновляет состояние смерти и возрождения.
+     */
+    fun updateRespawn(dt: Float) {
+        if (isDead) {
+            respawnTimer -= dt
+            if (respawnTimer <= 0f) {
+                // Возрождение
+                isDead = false
+                hp = maxHp
+                position.set(0f, 10f, 0f)
+                velocity.set(0f, 0f, 0f)
+                respawnTimer = 0f
+            }
+        } else {
+            if (attackCooldown > 0f) {
+                attackCooldown -= dt
+                if (attackCooldown < 0f) attackCooldown = 0f
+            }
+            if (isAttacking) {
+                attackAnimTime += dt
+                if (attackAnimTime >= ATTACK_ANIM_DURATION) {
+                    isAttacking = false
+                    attackAnimTime = 0f
+                }
+            }
+        }
+    }
+
+    fun getAttackAnimProgress(): Float {
+        if (!isAttacking) return 0f
+        return attackAnimTime / ATTACK_ANIM_DURATION
+    }
+
+    fun getNearbyDeadEntities(entities: List<game.client.CombatEntity>): List<game.client.CombatEntity> {
+        if (isDead) return emptyList()
+        val result = mutableListOf<game.client.CombatEntity>()
+        val forwardX = kotlin.math.sin(yaw)
+        val forwardZ = -kotlin.math.cos(yaw)
+        for (entity in entities) {
+            if (entity.isDead) continue
+            val dx = entity.position.x - position.x
+            val dy = entity.position.y - position.y
+            val dz = entity.position.z - position.z
+            val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+            if (dist > ATTACK_RANGE) continue
+            val dot = forwardX * dx + forwardZ * dz
+            if (dot > 0f) result.add(entity)
+        }
+        return result
     }
 
     fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>) {
@@ -270,13 +373,91 @@ class Player {
         glRotatef(yawDeg, 0f, 1f, 0f)
 
         // Тень под ногами — визуально «ставит» персонажа на землю
-        if (onGround) drawShadow()
+        if (onGround && !isDead) drawShadow()
 
         // Анимация Minecraft модели
         updateMinecraftAnimation()
         model.draw()
 
+        // Меч в правой руке
+        if (!isDead) {
+            val attackProgress = getAttackAnimProgress()
+            drawSword(attackProgress)
+        }
+
+        // Полоска HP над персонажем (в 3D пространстве, следует за головой)
+        if (!isDead) {
+            drawPlayerHealthBar()
+        }
+
         glPopMatrix()
+    }
+
+    /** Отрисовка меча в правой руке с анимацией атаки. */
+    private fun drawSword(attackProgress: Float) {
+        glPushMatrix()
+        // Правая рука — пивот в плече
+        glTranslatef(
+            MinecraftModel.TORSO_W / 2f + MinecraftModel.LIMB_W / 2f,
+            MinecraftModel.SHOULDER_Y,
+            0f
+        )
+
+        // Базовая анимация руки
+        val baseArmRotX = when {
+            _lastInput.forward || _lastInput.backward || (_lastInput.left xor _lastInput.right) -> {
+                -sin(animTime * 8f) * 0.5f
+            }
+            else -> sin(animTime * 1.5f) * 0.02f
+        }
+
+        // Анимация атаки: правая рука машет вперед-вверх
+        val attackSwing = if (attackProgress > 0f) {
+            val pi = kotlin.math.PI.toFloat()
+            // Подъем меча вверх и удар вперед
+            if (attackProgress < 0.3f) {
+                // Замах — вверх-назад
+                -kotlin.math.sin(attackProgress / 0.3f * pi) * 1.5f
+            } else {
+                // Удар — вперед
+                kotlin.math.sin((attackProgress - 0.3f) / 0.7f * pi) * 2.0f
+            }
+        } else 0f
+
+        glRotatef(baseArmRotX * 180f / kotlin.math.PI.toFloat(), 1f, 0f, 0f)
+        glRotatef(attackSwing * 180f / kotlin.math.PI.toFloat(), 0f, 0f, 1f)
+
+        swordModel.draw(attackProgress)
+
+        // Вспышка меча при ударе (в момент пика атаки)
+        if (attackProgress > 0.25f && attackProgress < 0.45f) {
+            drawSwordSlash()
+        }
+
+        glPopMatrix()
+    }
+
+    /** Вспышка меча при ударе — белая дуга перед персонажем. */
+    private fun drawSwordSlash() {
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glDisable(GL_DEPTH_TEST)
+
+        glColor4f(1f, 1f, 1f, 0.6f)
+        glBegin(GL_TRIANGLES)
+        // Простая дуга-вспышка
+        for (i in 0 until 8) {
+            val angle = i.toFloat() * kotlin.math.PI.toFloat() / 8f
+            val r1 = 0.8f
+            val r2 = 1.2f
+            glVertex3f(kotlin.math.cos(angle) * r1, kotlin.math.sin(angle) * r1, 0.1f)
+            glVertex3f(kotlin.math.cos(angle + 0.2f) * r2, kotlin.math.sin(angle + 0.2f) * r2, 0.1f)
+            glVertex3f(kotlin.math.cos(angle + 0.4f) * r1, kotlin.math.sin(angle + 0.4f) * r1, 0.1f)
+        }
+        glEnd()
+
+        glDisable(GL_BLEND)
+        glEnable(GL_DEPTH_TEST)
     }
 
     /** Мягкое тёмное пятно чуть выше поверхности под ногами персонажа. */
@@ -292,6 +473,61 @@ class Player {
         glVertex3f(-s, 0.02f, s)
         glEnd()
         glDisable(GL_BLEND)
+    }
+
+    /** Отрисовка полоски здоровья над головой персонажа в 3D пространстве. */
+    private fun drawPlayerHealthBar() {
+        val barWidth = 1.2f
+        val barHeight = 0.12f
+        val barY = ModelRenderer.totalHeight() + 0.3f
+        val barZ = 0f
+        val healthPercent = hp.toFloat() / maxHp
+
+        glPushMatrix()
+        glTranslatef(0f, barY, barZ)
+
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glDisable(GL_DEPTH_TEST)
+
+        // Фон полоски (красный)
+        glColor4f(0.6f, 0.1f, 0.1f, 0.9f)
+        glBegin(GL_QUADS)
+        glVertex3f(-barWidth / 2, 0f, 0.01f)
+        glVertex3f(barWidth / 2, 0f, 0.01f)
+        glVertex3f(barWidth / 2, barHeight, 0.01f)
+        glVertex3f(-barWidth / 2, barHeight, 0.01f)
+        glEnd()
+
+        // Здоровье (зелёный/жёлтый/красный)
+        val hpColor = when {
+            healthPercent > 0.6f -> floatArrayOf(0.1f, 0.8f, 0.1f)
+            healthPercent > 0.3f -> floatArrayOf(0.9f, 0.8f, 0.1f)
+            else -> floatArrayOf(0.9f, 0.2f, 0.2f)
+        }
+        glColor4f(hpColor[0], hpColor[1], hpColor[2], 0.9f)
+        glBegin(GL_QUADS)
+        glVertex3f(-barWidth / 2, 0f, 0.01f)
+        glVertex3f(-barWidth / 2 + barWidth * healthPercent, 0f, 0.01f)
+        glVertex3f(-barWidth / 2 + barWidth * healthPercent, barHeight, 0.01f)
+        glVertex3f(-barWidth / 2, barHeight, 0.01f)
+        glEnd()
+
+        // Рамка
+        glColor4f(0f, 0f, 0f, 0.8f)
+        glLineWidth(2f)
+        glBegin(GL_LINE_LOOP)
+        glVertex3f(-barWidth / 2, -0.005f, 0.01f)
+        glVertex3f(barWidth / 2, -0.005f, 0.01f)
+        glVertex3f(barWidth / 2, barHeight + 0.005f, 0.01f)
+        glVertex3f(-barWidth / 2, barHeight + 0.005f, 0.01f)
+        glEnd()
+        glLineWidth(1f)
+
+        glDisable(GL_BLEND)
+        glEnable(GL_DEPTH_TEST)
+
+        glPopMatrix()
     }
 
     private fun updateMinecraftAnimation() {

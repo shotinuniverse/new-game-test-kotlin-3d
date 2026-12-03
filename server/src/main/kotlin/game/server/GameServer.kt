@@ -53,6 +53,12 @@ class GameController(private val world: GameWorld) {
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
+            is ClientCommand.Attack -> {
+                val ok = world.attack(request.playerId, request.targetId)
+                if (!ok) return ResponseEntity.badRequest().body("Attack failed")
+                val snapshot = world.snapshot(request.playerId)
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
             is ClientCommand.Leave -> {
                 if (!world.leave(request.playerId)) {
                     return ResponseEntity.badRequest().body("Unknown player")

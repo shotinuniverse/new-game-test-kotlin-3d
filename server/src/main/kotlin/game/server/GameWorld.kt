@@ -4,12 +4,13 @@ import game.server.entities.MovementLog
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
 import game.server.entities.Player
+import game.shared.EntitySnapshot
 import game.shared.PlayerSnapshot
 import game.shared.WorldSnapshot
-import kotlin.math.cos
-import kotlin.math.sin
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Component
 class GameWorld(
@@ -17,13 +18,13 @@ class GameWorld(
     private val movementLogRepo: MovementLogRepository,
 ) {
     private val players = LinkedHashMap<Long, SimPlayer>()
+    private val entities = LinkedHashMap<Long, SimEntity>()
     private var nextId = 1L
+    private var nextEntityId = 1000L
     private var clock: () -> Long = System::nanoTime
 
     @Transactional
     fun login(username: String): Player? {
-        // Ранний возврат: save(null) бросает исключение, а контроллер
-        // ожидает null -> 400 "Invalid credentials"
         val player = playerRepo.findByUsername(username) ?: return null
         player.lastLogin = java.time.ZonedDateTime.now()
         return playerRepo.save(player)
@@ -61,8 +62,20 @@ class GameWorld(
             z = (index / 5) * SPAWN_SPACING,
             yaw = 0f,
             updatedAt = clock(),
+            hp = MAX_PLAYER_HP,
+            maxHp = MAX_PLAYER_HP,
+            gold = 0,
+            xp = 0,
+            isDead = false,
+            respawnTimer = 0f,
         )
         players[actualPlayerId] = player
+
+        // Спавн крипов если их ещё нет
+        if (entities.isEmpty()) {
+            spawnCreeps()
+        }
+
         return snapshot(actualPlayerId)
     }
 
@@ -85,10 +98,6 @@ class GameWorld(
         return snapshot(playerId)
     }
 
-    /**
-     * Запоминает положение игрока, посчитанное его клиентом (коллизии и прыжок
-     * живут в клиенте). Сервер только ограничивает координаты пределами мира.
-     */
     @Transactional
     fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float): WorldSnapshot? {
         val player = players[playerId] ?: return null
@@ -107,6 +116,60 @@ class GameWorld(
     }
 
     @Transactional
+    fun attack(playerId: Long, targetId: Long?): Boolean {
+        val attacker = players[playerId] ?: return false
+        if (attacker.isDead) return false
+
+        if (targetId != null) {
+            // Атака по сущности (крип)
+            val target = entities[targetId] ?: return false
+            if (target.isDead) return false
+
+            // Проверка дистанции
+            val dx = target.x - attacker.x
+            val dy = target.y - attacker.y
+            val dz = target.z - attacker.z
+            val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+            if (dist > ATTACK_RANGE) return false
+
+            // Наносим урон
+            target.hp -= ATTACK_DAMAGE
+            if (target.hp <= 0) {
+                // Крип умирает
+                target.isDead = true
+                // Даем золото и опыт
+                attacker.gold += target.goldReward
+                attacker.xp += target.xpReward
+            }
+        } else {
+            // Атака по ближайшему крипу
+            var closestId: Long? = null
+            var closestDist = ATTACK_RANGE
+            for (entity in entities.values) {
+                if (entity.isDead) continue
+                val dx = entity.x - attacker.x
+                val dy = entity.y - attacker.y
+                val dz = entity.z - attacker.z
+                val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+                if (dist < closestDist) {
+                    closestDist = dist
+                    closestId = entity.id
+                }
+            }
+            if (closestId != null) {
+                val target = entities[closestId]!!
+                target.hp -= ATTACK_DAMAGE
+                if (target.hp <= 0) {
+                    target.isDead = true
+                    attacker.gold += target.goldReward
+                    attacker.xp += target.xpReward
+                }
+            }
+        }
+        return true
+    }
+
+    @Transactional
     fun leave(playerId: Long): Boolean {
         players.remove(playerId) != null
         return true
@@ -116,10 +179,53 @@ class GameWorld(
         this.clock = clock
     }
 
-    private fun snapshot(selfId: Long) = WorldSnapshot(
+    private fun spawnCreeps() {
+        val creepPositions = listOf(
+            Pair(5f, 5f), Pair(-5f, 5f), Pair(5f, -5f), Pair(-5f, -5f),
+            Pair(0f, 8f), Pair(8f, 0f), Pair(-8f, 0f), Pair(0f, -8f),
+        )
+        for ((cx, cz) in creepPositions) {
+            val entity = SimEntity(
+                id = nextEntityId++,
+                x = cx,
+                y = 0f,
+                z = cz,
+                yaw = 0f,
+                type = "creep",
+                hp = CREEP_HP,
+                maxHp = CREEP_HP,
+                isDead = false,
+                goldReward = CREEP_GOLD,
+                xpReward = CREEP_XP,
+                attackDamage = CREEP_ATTACK_DAMAGE,
+                attackRange = CREEP_ATTACK_RANGE,
+                attackDamagePerTick = CREEP_ATTACK_DAMAGE_PER_TICK,
+                attackCooldown = 0f,
+                lastUpdate = clock(),
+            )
+            entities[entity.id] = entity
+        }
+    }
+
+    internal fun snapshot(selfId: Long) = WorldSnapshot(
         selfId = selfId,
         players = players.values.map { player ->
-            PlayerSnapshot(player.id, player.x, player.y, player.z, player.yaw)
+            PlayerSnapshot(
+                id = player.id,
+                x = player.x, y = player.y, z = player.z, yaw = player.yaw,
+                hp = player.hp, maxHp = player.maxHp,
+                gold = player.gold, xp = player.xp,
+                isDead = player.isDead, respawnTimer = player.respawnTimer,
+            )
+        },
+        entities = entities.values.map { entity ->
+            EntitySnapshot(
+                id = entity.id,
+                x = entity.x, y = entity.y, z = entity.z, yaw = entity.yaw,
+                type = entity.type,
+                hp = entity.hp, maxHp = entity.maxHp,
+                isDead = entity.isDead,
+            )
         },
     )
 
@@ -130,6 +236,31 @@ class GameWorld(
         var z: Float,
         var yaw: Float,
         var updatedAt: Long,
+        var hp: Int,
+        var maxHp: Int,
+        var gold: Int,
+        var xp: Int,
+        var isDead: Boolean,
+        var respawnTimer: Float,
+    )
+
+    private class SimEntity(
+        val id: Long,
+        var x: Float,
+        var y: Float,
+        var z: Float,
+        var yaw: Float,
+        val type: String,
+        var hp: Int,
+        val maxHp: Int,
+        var isDead: Boolean,
+        val goldReward: Int,
+        val xpReward: Int,
+        val attackDamage: Int,
+        val attackRange: Float,
+        val attackDamagePerTick: Int,
+        var attackCooldown: Float,
+        var lastUpdate: Long,
     )
 
     private companion object {
@@ -138,5 +269,16 @@ class GameWorld(
         const val MAX_DT = 0.1f
         const val SPAWN_SPACING = 2.5f
         const val LIMIT = 7.5f
+
+        const val MAX_PLAYER_HP = 100
+        const val ATTACK_DAMAGE = 25
+        const val ATTACK_RANGE = 2.0f
+
+        const val CREEP_HP = 80
+        const val CREEP_GOLD = 15
+        const val CREEP_XP = 25
+        const val CREEP_ATTACK_DAMAGE = 8
+        const val CREEP_ATTACK_RANGE = 1.5f
+        const val CREEP_ATTACK_DAMAGE_PER_TICK = 5
     }
 }

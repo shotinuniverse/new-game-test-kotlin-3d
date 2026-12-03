@@ -52,6 +52,21 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         pose.set(Pose(x, y, z, yaw))
     }
 
+    fun attack(targetId: Long? = null) {
+        try {
+            val body = post(GameProtocol.attackRequest(selfId, targetId))
+            val parsed = GameProtocol.parseSnapshot(body)
+            snapshot = parsed
+            // Обновляем состояние игрока
+            val self = parsed.players.find { it.id == selfId }
+            if (self != null) {
+                // Состояние обновится через snapshot
+            }
+        } catch (e: Exception) {
+            System.err.println("Attack failed: ${e.message}")
+        }
+    }
+
     fun startSync() {
         check(selfId >= 0) { "Join the server before syncing" }
         running.set(true)
@@ -96,6 +111,18 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         } finally {
             Thread.interrupted()
             leave()
+        }
+    }
+
+    /**
+     * Получает snapshot от сервера (для ручских вызовов).
+     */
+    fun fetchSnapshot(): WorldSnapshot {
+        try {
+            val body = post(GameProtocol.poseRequest(selfId, pose.get()?.x ?: 0f, pose.get()?.y ?: 0f, pose.get()?.z ?: 0f, pose.get()?.yaw ?: 0f))
+            return GameProtocol.parseSnapshot(body)
+        } catch (e: Exception) {
+            return snapshot
         }
     }
 
