@@ -16,10 +16,12 @@ import java.util.concurrent.atomic.AtomicReference
  * Физику своего персонажа (коллизии, прыжок) считает клиент; серверу он только
  * отправляет итоговое положение через [setPose]. Положение своего персонажа
  * серверными снимками не затирается — иначе локальная физика не работает.
+ * Здоровье — так же: крипы бьют на клиенте, и он отдаёт итог через [setHp].
  */
 class ServerLink(private val endpoint: URI) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
+    private val hp = AtomicReference<Int?>(null)
     private val running = AtomicBoolean(false)
     private var syncThread: Thread? = null
     private var reportedSyncError = false
@@ -30,8 +32,8 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     @Volatile
     lateinit var snapshot: WorldSnapshot
 
-    fun join(): WorldSnapshot {
-        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest()))
+    fun join(playerId: Long = 0): WorldSnapshot {
+        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest(playerId)))
         selfId = joined.selfId
         snapshot = joined
         return joined
@@ -50,6 +52,16 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
     fun setPose(x: Float, y: Float, z: Float, yaw: Float) {
         pose.set(Pose(x, y, z, yaw))
+    }
+
+    /** Запоминает здоровье для следующей отправки; сам вызов сети не трогает. */
+    fun setHp(value: Int) {
+        hp.set(value)
+    }
+
+    fun reportHp(value: Int): WorldSnapshot {
+        val body = post(GameProtocol.hpRequest(selfId, value))
+        return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
     fun attack(targetId: Long? = null) {
@@ -98,6 +110,20 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
                     } catch (error: Exception) {
                         if (running.get() && !reportedSyncError) {
                             System.err.println("Sync failed: ${error.message}")
+                            reportedSyncError = true
+                        }
+                    }
+                }
+                // Здоровье клиент считает сам; шлём, только когда оно изменилось
+                val currentHp = hp.get()
+                if (currentHp != null && currentHp != lastSentHp) {
+                    try {
+                        reportHp(currentHp)
+                        lastSentHp = currentHp
+                        reportedSyncError = false
+                    } catch (error: Exception) {
+                        if (running.get() && !reportedSyncError) {
+                            System.err.println("Hp sync failed: ${error.message}")
                             reportedSyncError = true
                         }
                     }
@@ -151,6 +177,7 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
 
     // Читает и пишет только поток syncLoop
     private var lastSentPose: Pose? = null
+    private var lastSentHp: Int? = null
 
     private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float)
 }

@@ -4,7 +4,10 @@ import game.server.entities.Player
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
 import game.shared.GameProtocol
+import game.shared.Leveling
 import java.lang.reflect.Proxy
+import java.time.Duration
+import java.time.ZonedDateTime
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -18,6 +21,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
 class GameExchangeTest {
     private val clock = AtomicLong(1_000_000_000L)
     private val nextPlayerId = AtomicLong()
+    private val dbPlayers = LinkedHashMap<Long, game.server.entities.Player>()
+    private val logPrunes = mutableListOf<ZonedDateTime>()
     private val world = GameWorld(playerRepo(), movementLogRepo()).also { it.setClockForTest(clock::get) }
     private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
 
@@ -28,14 +33,16 @@ class GameExchangeTest {
         assertNotEquals(first.selfId, second.selfId)
         assertEquals(listOf(first.selfId, second.selfId), second.players.map { it.id })
         assertEquals(0f, second.players.first { it.id == first.selfId }.x)
-        assertEquals(2.5f, second.players.first { it.id == second.selfId }.x)
+        // Новый игрок входит в начале координат
+        assertEquals(0f, second.players.first { it.id == second.selfId }.x)
 
         clock.addAndGet(100_000_000L)
         val movedBody = exchange(GameProtocol.moveRequest(first.selfId, 1, 0, 0))
         val moved = snapshot(movedBody)
         val mover = moved.players.first { it.id == first.selfId }
         assertTrue(mover.z < -0.2f) { "Expected forward motion, z=${mover.z}" }
-        assertEquals(2.5f, moved.players.first { it.id == second.selfId }.x, 0.001f)
+        // Чужой шаг не двигает второго игрока с места
+        assertEquals(0f, moved.players.first { it.id == second.selfId }.x, 0.001f)
 
         val seenByOther = exchange(GameProtocol.moveRequest(second.selfId, 0, 0, 0))
         assertEquals(playerLines(movedBody), playerLines(seenByOther))
@@ -74,6 +81,13 @@ class GameExchangeTest {
             .andExpect(status().isBadRequest)
         mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("MOVE 1 2 0 0"))
             .andExpect(status().isBadRequest)
+        // HP: без значения, отрицательное и от неизвестного игрока
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HP 1"))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HP 1 -5"))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HP 99 50"))
+            .andExpect(status().isBadRequest)
     }
 
     @Test
@@ -106,6 +120,144 @@ class GameExchangeTest {
         assertEquals(60, self.gold)
     }
 
+    @Test
+    fun `dead creep respawns with full hp after twenty seconds`() {
+        val me = snapshot(exchange("JOIN")).selfId
+
+        // Подходим к крипу и добиваем четырьмя ударами
+        exchange(GameProtocol.poseRequest(me, 5f, 0f, 5f, 0f))
+        repeat(4) { exchange(GameProtocol.attackRequest(me)) }
+        val dead = snapshot(exchange(GameProtocol.poseRequest(me, 5f, 0f, 5f, 0f)))
+            .entities.first { it.isDead }
+        assertTrue(dead.isDead)
+
+        // Раньше срока крип ещё мёртв
+        clock.addAndGet(15_000_000_000L)
+        val stillDead = snapshot(exchange(GameProtocol.poseRequest(me, 5f, 0f, 5f, 0f)))
+            .entities.first { it.id == dead.id }
+        assertTrue(stillDead.isDead)
+
+        // Через 20 секунд крип возрождается с полным здоровьем
+        clock.addAndGet(5_000_000_000L)
+        val revived = snapshot(exchange(GameProtocol.poseRequest(me, 5f, 0f, 5f, 0f)))
+            .entities.first { it.id == dead.id }
+        assertTrue(!revived.isDead)
+        assertEquals(dead.maxHp, revived.hp)
+    }
+
+    @Test
+    fun `player progress survives leave and rejoin`() {
+        val me = snapshot(exchange("JOIN")).selfId
+
+        // Убиваем крипа: золото и опыт начисляются и должны уйти в БД
+        exchange(GameProtocol.poseRequest(me, 5f, 0f, 5f, 0f))
+        repeat(4) { exchange(GameProtocol.attackRequest(me)) }
+        val before = snapshot(exchange(GameProtocol.moveRequest(me, 0, 0, 0)))
+            .players.first { it.id == me }
+        assertEquals(15, before.gold)
+        assertEquals(25, before.xp)
+
+        exchange(GameProtocol.leaveRequest(me))
+
+        // Повторный вход тем же игроком — прогресс загружается из БД
+        val rejoined = snapshot(exchange(GameProtocol.joinRequest(me)))
+            .players.first { it.id == me }
+        assertEquals(me, rejoined.id)
+        assertEquals(15, rejoined.gold)
+        assertEquals(25, rejoined.xp)
+        assertEquals(1, rejoined.level)
+        assertEquals(100, rejoined.maxHp)
+        assertEquals(100, rejoined.hp)
+    }
+
+    @Test
+    fun `join with unknown id is rejected`() {
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(99L)))
+            .andExpect(status().isBadRequest)
+    }
+
+    @Test
+    fun `movement log is pruned of day-old rows at most once an hour`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        // Первая уборка — при первом же обращении к миру
+        assertEquals(1, logPrunes.size)
+        assertEquals(1_440L, Duration.between(logPrunes.single(), ZonedDateTime.now()).toMinutes())
+
+        // В течение часа повтора нет
+        repeat(5) { exchange(GameProtocol.moveRequest(me, 0, 0, 0)) }
+        clock.addAndGet(3_500_000_000_000L)
+        exchange(GameProtocol.moveRequest(me, 0, 0, 0))
+        assertEquals(1, logPrunes.size)
+
+        clock.addAndGet(600_000_000_000L)
+        exchange(GameProtocol.moveRequest(me, 0, 0, 0))
+        assertEquals(2, logPrunes.size)
+    }
+
+    @Test
+    fun `reported hp is stored and restored on rejoin`() {
+        val me = snapshot(exchange("JOIN")).selfId
+
+        assertEquals(40, exchange(GameProtocol.hpRequest(me, 40)).self().hp)
+        // Больше максимума не бывает
+        assertEquals(100, exchange(GameProtocol.hpRequest(me, 999)).self().hp)
+
+        exchange(GameProtocol.hpRequest(me, 40))
+        exchange(GameProtocol.leaveRequest(me))
+        assertEquals(40, exchange(GameProtocol.joinRequest(me)).self().hp)
+    }
+
+    @Test
+    fun `dead player waits the shared respawn time and comes back with full hp`() {
+        val me = snapshot(exchange("JOIN")).selfId
+
+        val dead = exchange(GameProtocol.hpRequest(me, 0)).self()
+        assertTrue(dead.isDead)
+        assertEquals(Leveling.RESPAWN_SECONDS, dead.respawnTimer, 0.001f)
+        // Мёртвый не атакует
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.attackRequest(me)))
+            .andExpect(status().isBadRequest)
+
+        clock.addAndGet(9_000_000_000L)
+        val waiting = exchange(GameProtocol.poseRequest(me, 0f, 0f, 0f, 0f)).self()
+        assertTrue(waiting.isDead)
+        assertEquals(1f, waiting.respawnTimer, 0.001f)
+
+        clock.addAndGet(1_000_000_000L)
+        val revived = exchange(GameProtocol.poseRequest(me, 0f, 0f, 0f, 0f)).self()
+        assertTrue(!revived.isDead)
+        assertEquals(100, revived.hp)
+        assertEquals(0f, revived.respawnTimer, 0.001f)
+    }
+
+    @Test
+    fun `pose far from the centre is kept and restored on rejoin`() {
+        val me = snapshot(exchange("JOIN")).selfId
+
+        // Дальше прежнего предела ±7.5: карта на клиенте — ±30
+        val posed = exchange(GameProtocol.poseRequest(me, 12.5f, 0.75f, -22.25f, 1.25f)).self()
+        assertEquals(12.5f, posed.x, 0.001f)
+        assertEquals(0.75f, posed.y, 0.001f)
+        assertEquals(-22.25f, posed.z, 0.001f)
+
+        // А за краем карты — обрезается до края
+        val edge = exchange(GameProtocol.poseRequest(me, 99f, -99f, 40f, 0f)).self()
+        assertEquals(30f, edge.x, 0.001f)
+        assertEquals(-30f, edge.y, 0.001f)
+        assertEquals(30f, edge.z, 0.001f)
+
+        exchange(GameProtocol.poseRequest(me, 12.5f, 0.75f, -22.25f, 1.25f))
+        exchange(GameProtocol.leaveRequest(me))
+        val rejoined = exchange(GameProtocol.joinRequest(me)).self()
+        assertEquals(12.5f, rejoined.x, 0.001f)
+        assertEquals(0.75f, rejoined.y, 0.001f)
+        assertEquals(-22.25f, rejoined.z, 0.001f)
+        assertEquals(1.25f, rejoined.yaw, 0.001f)
+    }
+
+    // Строка снимка о том игроке, от чьего имени пришёл запрос
+    private fun String.self() = snapshot(this).let { s -> s.players.first { it.id == s.selfId } }
+
     private fun exchange(message: String): String =
         mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(message))
             .andExpect(status().isOk)
@@ -117,10 +269,20 @@ class GameExchangeTest {
 
     private fun playerLines(body: String) = body.trim().lines().drop(1)
 
-    // Мир без базы: JOIN выдаёт id из счётчика, записи о движении никуда не уходят
+    // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
     private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
         when (method) {
-            "save" -> (args!![0] as Player).copy(id = nextPlayerId.incrementAndGet())
+            "save" -> {
+                val player = args!![0] as game.server.entities.Player
+                val saved = if (player.id == 0L) {
+                    player.copy(id = nextPlayerId.incrementAndGet())
+                } else {
+                    player
+                }
+                dbPlayers[saved.id] = saved
+                saved
+            }
+            "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
             "existsByUsername" -> false
             else -> error("$method is not stubbed")
         }
@@ -129,6 +291,10 @@ class GameExchangeTest {
     private fun movementLogRepo(): MovementLogRepository = stub(MovementLogRepository::class.java) { method, args ->
         when (method) {
             "save" -> args!![0]
+            "deleteByCreatedAtBefore" -> {
+                logPrunes += args!![0] as ZonedDateTime
+                0
+            }
             else -> error("$method is not stubbed")
         }
     }

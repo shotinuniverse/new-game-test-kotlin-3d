@@ -36,7 +36,8 @@ data class WorldSnapshot(
 )
 
 sealed class ClientCommand {
-    data object Join : ClientCommand()
+    /** Вход в мир; playerId=0 — создаётся новый игрок, иначе прогресс загружается из БД. */
+    data class Join(val playerId: Long = 0) : ClientCommand()
     data class Register(
         val username: String,
         val password: String,
@@ -48,6 +49,8 @@ sealed class ClientCommand {
     ) : ClientCommand()
     data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
     data class Pose(val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float) : ClientCommand()
+    /** Итоговое здоровье игрока: его считает клиент (крипы бьют локально) и сообщает серверу. */
+    data class Hp(val playerId: Long, val hp: Int) : ClientCommand()
     data class Attack(val playerId: Long, val targetId: Long? = null) : ClientCommand()
     data class Leave(val playerId: Long) : ClientCommand()
 }
@@ -55,7 +58,8 @@ sealed class ClientCommand {
 object GameProtocol {
     const val PATH = "/game"
 
-    fun joinRequest(): String = "JOIN"
+    fun joinRequest(playerId: Long = 0): String =
+        if (playerId == 0L) "JOIN" else "JOIN $playerId"
 
     fun registerRequest(username: String, password: String, displayName: String): String =
         "REGISTER $username $displayName"
@@ -76,17 +80,24 @@ object GameProtocol {
 
     fun leaveRequest(playerId: Long): String = "LEAVE $playerId"
 
+    fun hpRequest(playerId: Long, hp: Int): String = "HP $playerId $hp"
+
     fun attackRequest(playerId: Long, targetId: Long? = null): String =
         if (targetId != null) "ATTACK $playerId $targetId" else "ATTACK $playerId"
 
     fun parseRequest(message: String): ClientCommand? {
         val parts = message.trim().split(' ')
         return when (parts.firstOrNull()) {
-            "JOIN" -> if (parts.size == 1) ClientCommand.Join else null
+            "JOIN" -> when (parts.size) {
+                1 -> ClientCommand.Join()
+                2 -> parts[1].toLongOrNull()?.let { ClientCommand.Join(it) }
+                else -> null
+            }
             "REGISTER" -> parseRegister(parts)
             "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
+            "HP" -> parseHp(parts)
             "ATTACK" -> parseAttack(parts)
             "LEAVE" -> {
                 if (parts.size != 2) return null
@@ -229,6 +240,15 @@ object GameProtocol {
             y = coordinate(parts[3]) ?: return null,
             z = coordinate(parts[4]) ?: return null,
             yaw = coordinate(parts[5]) ?: return null,
+        )
+    }
+
+    private fun parseHp(parts: List<String>): ClientCommand.Hp? {
+        if (parts.size != 3) return null
+        return ClientCommand.Hp(
+            playerId = parts[1].toLongOrNull() ?: return null,
+            // Отрицательного здоровья не бывает
+            hp = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null,
         )
     }
 

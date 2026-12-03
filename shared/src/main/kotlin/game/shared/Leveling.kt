@@ -7,6 +7,9 @@ package game.shared
 object Leveling {
     const val MAX_LEVEL = 30
 
+    /** Сколько секунд мёртвый игрок ждёт возрождения: таймер считают клиент и сервер порознь. */
+    const val RESPAWN_SECONDS = 10f
+
     /** Сколько опыта нужно, чтобы с уровня [level] перейти на следующий. */
     fun xpToNext(level: Int): Int = 100 + 50 * (level - 1)
 

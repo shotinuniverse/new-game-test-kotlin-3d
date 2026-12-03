@@ -49,6 +49,10 @@ class GameWindow(private val link: ServerLink?) {
             // Спавн тестовых крипов
             spawnCreeps()
 
+            // Сохранённые прогресс, здоровье и положение — с сервера; дальше их считает клиент
+            val server = link
+            server?.snapshot?.players?.find { it.id == server.selfId }?.let(player::adopt)
+
             var previous = glfwGetTime()
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
 
@@ -176,20 +180,11 @@ class GameWindow(private val link: ServerLink?) {
                     }
                 }
 
-                // Синхронизация состояния игрока с сервером
-                if (link != null) {
-                    val snap = link.snapshot
-                    val self = snap.players.find { it.id == link.selfId }
-                    if (self != null) {
-                        player.hp = self.hp
-                        player.maxHp = self.maxHp
-                        player.gold = self.gold
-                        player.xp = self.xp
-                        player.level = self.level
-                        player.isDead = self.isDead
-                        player.respawnTimer = self.respawnTimer
-                    }
-                }
+                // Прогресс — с сервера (он кладёт его в базу). Здоровье, смерть и положение
+                // клиент считает сам и отдаёт серверу: снимком они не перезаписываются,
+                // иначе урон от крипов откатывается, а таймер возрождения стоит на месте.
+                link?.snapshot?.players?.find { it.id == link.selfId }?.let(player::syncProgress)
+                link?.setHp(player.hp)
 
                 // FPS в заголовке
                 fpsFrames++

@@ -10,6 +10,8 @@ import game.shared.PlayerSnapshot
 import game.shared.WorldSnapshot
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
+import java.time.Duration
+import java.time.ZonedDateTime
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -23,6 +25,8 @@ class GameWorld(
     private var nextId = 1L
     private var nextEntityId = 1000L
     private var clock: () -> Long = System::nanoTime
+    // Время последней уборки лога движения по clock(); null — уборки ещё не было
+    private var lastLogPruneAt: Long? = null
 
     @Transactional
     fun login(username: String): Player? {
@@ -44,45 +48,55 @@ class GameWorld(
 
     @Transactional
     fun join(playerId: Long): WorldSnapshot? {
-        val actualPlayerId = if (playerId == 0L) {
-            val player = Player(
-                username = "player_${nextId}",
+        updateWorld()
+        val dbPlayer = if (playerId == 0L) {
+            // Быстрый вход без аккаунта. Username уникален всегда (в т.ч. после
+            // рестарта на постоянной БД), поэтому строится из времени, а nextId
+            // остаётся видимым номером displayName
+            playerRepo.save(Player(
+                username = "player_${System.nanoTime()}",
                 passwordHash = "",
-                displayName = "Player $nextId",
-            )
-            playerRepo.save(player).id
+                displayName = "Player ${nextId++}",
+            ))
         } else {
-            playerRepo.findById(playerId).orElse(null)?.id ?: return null
+            playerRepo.findById(playerId).orElse(null) ?: return null
         }
 
-        val index = players.size
+        // Прогресс (золото, опыт, уровень) загружается из БД; hp вне диапазона
+        // (например, 0 — игрок вышел мёртвым) значит «лечимся полностью»
+        val maxHp = Leveling.maxHp(dbPlayer.level)
+        val hp = dbPlayer.hp.takeIf { it in 1..maxHp } ?: maxHp
         val player = SimPlayer(
-            id = actualPlayerId,
-            x = (index % 5) * SPAWN_SPACING,
-            y = 0f,
-            z = (index / 5) * SPAWN_SPACING,
-            yaw = 0f,
+            id = dbPlayer.id,
+            // Вход там, где игрок вышел; кто играет впервые — в начале координат,
+            // там же клиент возрождает игрока после смерти
+            x = stored(dbPlayer.x),
+            y = stored(dbPlayer.y),
+            z = stored(dbPlayer.z),
+            yaw = dbPlayer.yaw.takeIf { it.isFinite() } ?: 0f,
             updatedAt = clock(),
-            hp = Leveling.maxHp(1),
-            maxHp = Leveling.maxHp(1),
-            gold = 0,
-            xp = 0,
-            level = 1,
+            hp = hp,
+            maxHp = maxHp,
+            gold = dbPlayer.gold,
+            xp = dbPlayer.xp,
+            level = dbPlayer.level,
             isDead = false,
             respawnTimer = 0f,
+            diedAt = 0L,
         )
-        players[actualPlayerId] = player
+        players[player.id] = player
 
         // Спавн крипов если их ещё нет
         if (entities.isEmpty()) {
             spawnCreeps()
         }
 
-        return snapshot(actualPlayerId)
+        return snapshot(player.id)
     }
 
     @Transactional
     fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
+        updateWorld()
         val player = players[playerId] ?: return null
         val now = clock()
         val dt = ((now - player.updatedAt) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT)
@@ -102,6 +116,7 @@ class GameWorld(
 
     @Transactional
     fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float): WorldSnapshot? {
+        updateWorld()
         val player = players[playerId] ?: return null
         player.updatedAt = clock()
         player.x = x.coerceIn(-LIMIT, LIMIT)
@@ -119,6 +134,7 @@ class GameWorld(
 
     @Transactional
     fun attack(playerId: Long, targetId: Long?): Boolean {
+        updateWorld()
         val attacker = players[playerId] ?: return false
         if (attacker.isDead) return false
 
@@ -158,16 +174,104 @@ class GameWorld(
         return true
     }
 
+    /** Здоровье игрока считает клиент (крипы бьют локально) и сообщает итог: сервер хранит
+     * его, показывает остальным и по нему понимает, что игрок умер. */
+    @Transactional
+    fun setHp(playerId: Long, hp: Int): WorldSnapshot? {
+        updateWorld()
+        val player = players[playerId] ?: return null
+        player.hp = hp.coerceIn(0, player.maxHp)
+        if (player.hp <= 0) {
+            if (!player.isDead) {
+                player.isDead = true
+                player.diedAt = clock()
+                player.respawnTimer = Leveling.RESPAWN_SECONDS
+            }
+        } else {
+            player.isDead = false
+            player.respawnTimer = 0f
+        }
+        return snapshot(playerId)
+    }
+
     /** Удар по крипу: урон зависит от уровня атакующего, за убийство — золото и опыт. */
     private fun hit(attacker: SimPlayer, target: SimEntity) {
         target.hp -= Leveling.attackDamage(attacker.level)
         if (target.hp <= 0) {
             // Крип умирает
             target.isDead = true
+            target.diedAt = clock()
             // Даем золото и опыт
             attacker.gold += target.goldReward
             gainXp(attacker, target.xpReward)
+            saveProgress(attacker)
         }
+    }
+
+    /** Записывает прогресс игрока (золото, опыт, уровень, здоровье) и его последнее положение в БД. */
+    private fun saveProgress(player: SimPlayer) {
+        val dbPlayer = playerRepo.findById(player.id).orElse(null) ?: return
+        playerRepo.save(dbPlayer.copy(
+            gold = player.gold,
+            xp = player.xp,
+            level = player.level,
+            hp = player.hp,
+            x = player.x,
+            y = player.y,
+            z = player.z,
+            yaw = player.yaw,
+        ))
+    }
+
+    /** Сохранённая координата, если она конечна и в пределах карты; иначе начало координат. */
+    private fun stored(value: Float, fallback: Float = 0f) =
+        value.takeIf { it.isFinite() }?.coerceIn(-LIMIT, LIMIT) ?: fallback
+
+    /** Мёртвые крипы возрождаются через [CREEP_RESPAWN_SECONDS] секунд с полным здоровьем. */
+    private fun respawnCreeps() {
+        val now = clock()
+        for (entity in entities.values) {
+            if (entity.isDead && now - entity.diedAt >= (CREEP_RESPAWN_SECONDS * 1_000_000_000L).toLong()) {
+                entity.isDead = false
+                entity.hp = entity.maxHp
+                entity.diedAt = 0L
+            }
+        }
+    }
+
+    /** Мир без тика: крипы, возрождение игроков и лог движения обновляются лениво —
+     * при каждом запросе клиента. */
+    private fun updateWorld() {
+        respawnCreeps()
+        respawnPlayers()
+        pruneMovementLogs()
+    }
+
+    /** Мёртвый игрок возрождается через [Leveling.RESPAWN_SECONDS]: таймер считает сервер,
+     * поэтому остальные игроки видят отсчёт. */
+    private fun respawnPlayers() {
+        val now = clock()
+        for (player in players.values) {
+            if (!player.isDead) continue
+            val left = Leveling.RESPAWN_SECONDS - (now - player.diedAt) / 1_000_000_000.0
+            if (left > 0.0) {
+                player.respawnTimer = left.toFloat()
+            } else {
+                player.isDead = false
+                player.hp = player.maxHp
+                player.respawnTimer = 0f
+            }
+        }
+    }
+
+    /** Запись в лог движения идёт с каждой позой (до 20 в секунду на игрока), поэтому
+     * в постоянной базе записи старше [LOG_RETENTION] удаляются — не чаще раза в час. */
+    private fun pruneMovementLogs() {
+        val now = clock()
+        val last = lastLogPruneAt
+        if (last != null && now - last < LOG_PRUNE_INTERVAL_NANOS) return
+        lastLogPruneAt = now
+        movementLogRepo.deleteByCreatedAtBefore(ZonedDateTime.now().minus(LOG_RETENTION))
     }
 
     /** Начисляет опыт; с новым уровнем растёт здоровье, игрок полностью лечится. */
@@ -183,7 +287,9 @@ class GameWorld(
 
     @Transactional
     fun leave(playerId: Long): Boolean {
-        players.remove(playerId) != null
+        val player = players.remove(playerId)
+        // Прогресс сохраняется и при выходе: hp мог измениться без убийств
+        if (player != null) saveProgress(player)
         return true
     }
 
@@ -214,6 +320,7 @@ class GameWorld(
                 attackDamagePerTick = CREEP_ATTACK_DAMAGE_PER_TICK,
                 attackCooldown = 0f,
                 lastUpdate = clock(),
+                diedAt = 0L,
             )
             entities[entity.id] = entity
         }
@@ -255,6 +362,7 @@ class GameWorld(
         var level: Int,
         var isDead: Boolean,
         var respawnTimer: Float,
+        var diedAt: Long,
     )
 
     private class SimEntity(
@@ -274,14 +382,15 @@ class GameWorld(
         val attackDamagePerTick: Int,
         var attackCooldown: Float,
         var lastUpdate: Long,
+        var diedAt: Long,
     )
 
     private companion object {
         const val SPEED = 3f
         const val TURN_SPEED = 1.5f
         const val MAX_DT = 0.1f
-        const val SPAWN_SPACING = 2.5f
-        const val LIMIT = 7.5f
+        // Карта на клиенте — пол от −30 до 30 (Chunk.createGround); дальше её края сервер не пускает
+        const val LIMIT = 30f
 
         // Здоровье и урон игрока растут с уровнем — см. Leveling
         const val ATTACK_RANGE = 2.0f
@@ -292,5 +401,12 @@ class GameWorld(
         const val CREEP_ATTACK_DAMAGE = 8
         const val CREEP_ATTACK_RANGE = 1.5f
         const val CREEP_ATTACK_DAMAGE_PER_TICK = 5
+
+        // Крип возрождается через 20 секунд после смерти
+        const val CREEP_RESPAWN_SECONDS = 20f
+
+        // Лог движения хранится сутки, уборка — не чаще раза в час
+        const val LOG_PRUNE_INTERVAL_NANOS = 3_600_000_000_000L
+        val LOG_RETENTION: Duration = Duration.ofDays(1)
     }
 }

@@ -3,9 +3,11 @@ server:
 
 spring:
   datasource:
-    # Встроенная in-memory база: сервер стартует без внешних зависимостей.
-    # MODE=MySQL — чтобы Flyway-миграции с AUTO_INCREMENT выполнялись в H2.
-    url: jdbc:h2:mem:game_db;MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    # Встроенная файловая база: сервер стартует без внешних зависимостей,
+    # а прогресс игроков переживает перезапуск. Файл — data/game_db.mv.db
+    # в рабочей папке сервера. MODE=MySQL — чтобы Flyway-миграции
+    # с AUTO_INCREMENT выполнялись в H2.
+    url: jdbc:h2:file:./data/game_db;MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
     username: sa
     password:
     driver-class-name: org.h2.Driver

@@ -28,9 +28,9 @@ class GameController(private val world: GameWorld) {
         val request = GameProtocol.parseRequest(message)
             ?: return ResponseEntity.badRequest().body("Bad command")
         return when (request) {
-            ClientCommand.Join -> {
-                val snapshot = world.join(0L)
-                    ?: return ResponseEntity.badRequest().body("No players yet")
+            is ClientCommand.Join -> {
+                val snapshot = world.join(request.playerId)
+                    ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
             is ClientCommand.Register -> {
@@ -57,6 +57,11 @@ class GameController(private val world: GameWorld) {
                 val ok = world.attack(request.playerId, request.targetId)
                 if (!ok) return ResponseEntity.badRequest().body("Attack failed")
                 val snapshot = world.snapshot(request.playerId)
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
+            is ClientCommand.Hp -> {
+                val snapshot = world.setHp(request.playerId, request.hp)
+                    ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
             is ClientCommand.Leave -> {

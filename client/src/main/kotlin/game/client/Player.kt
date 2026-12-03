@@ -1,6 +1,7 @@
 package game.client
 
 import game.shared.Leveling
+import game.shared.PlayerSnapshot
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
@@ -18,7 +19,8 @@ class Player {
         const val CYLINDER_SLICES = 16
         const val ATTACK_RANGE = 2.0f
         const val ATTACK_COOLDOWN = 0.5f
-        const val RESPAWN_TIME = 10f
+        // То же правило, что и на сервере, — см. Leveling.RESPAWN_SECONDS
+        const val RESPAWN_TIME = Leveling.RESPAWN_SECONDS
 
         // Здоровье и урон растут с уровнем — правила в game.shared.Leveling
         const val LEVEL_UP_EFFECT_TIME = 1.5f
@@ -112,6 +114,36 @@ class Player {
             hp = maxHp
             levelUpEffectTime = LEVEL_UP_EFFECT_TIME
         }
+    }
+
+    /**
+     * Берёт с сервера сохранённые прогресс, здоровье и положение: игрок, зашедший
+     * снова, продолжает с того же места. Вызывается один раз при входе.
+     */
+    fun adopt(saved: PlayerSnapshot) {
+        maxHp = saved.maxHp
+        hp = saved.hp
+        level = saved.level
+        gold = saved.gold
+        xp = saved.xp
+        position.set(saved.x, saved.y, saved.z)
+        yaw = saved.yaw
+    }
+
+    /**
+     * Берёт с сервера прогресс (уровень, золото, опыт) — сервер сохраняет его в базу.
+     * Здоровье, смерть и положение клиент считает сам и отдаёт серверу, поэтому снимком
+     * они не перезаписываются: иначе урон от крипов откатывается, а таймер возрождения стоит.
+     */
+    fun syncProgress(saved: PlayerSnapshot) {
+        maxHp = saved.maxHp
+        gold = saved.gold
+        xp = saved.xp
+        level = saved.level
+        // Сервер мог не заметить локального повышения уровня (крипы на клиенте
+        // и на сервере считаются порознь): уровень вернётся к его значению, и здоровье
+        // не должно остаться выше нового максимума
+        if (hp > maxHp) hp = maxHp
     }
 
     /**

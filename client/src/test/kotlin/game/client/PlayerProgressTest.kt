@@ -59,6 +59,26 @@ class PlayerProgressTest {
     }
 
     @Test
+    fun `creep respawns with full hp twenty seconds after death`() {
+        val player = Player()
+        val creep = creep(1f, 0f)
+        repeat(4) {
+            player.attack(listOf(creep))
+            player.updateRespawn(Player.ATTACK_COOLDOWN)
+        }
+        assertTrue(creep.isDead)
+
+        // Чуть меньше срока — крип ещё мёртв
+        repeat((CombatEntity.RESPAWN_TIME / 0.1f).toInt() - 1) { creep.update(0.1f) }
+        assertTrue(creep.isDead)
+
+        // Через RESPAWN_TIME секунд крип возрождается с полным здоровьем
+        creep.update(0.1f)
+        assertTrue(!creep.isDead)
+        assertEquals(creep.maxHp, creep.hp)
+    }
+
+    @Test
     fun `level up effect fades over time`() {
         val player = Player()
         player.updateRespawn(Player.ATTACK_COOLDOWN)

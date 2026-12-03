@@ -23,4 +23,26 @@ class GameProtocolTest {
         assertEquals(listOf(1, 1), parsed.players.map { it.level })
         assertEquals(4.25f, parsed.players[1].respawnTimer, 1e-6f)
     }
+
+    @Test
+    fun `join with and without player id`() {
+        assertEquals(ClientCommand.Join(), GameProtocol.parseRequest("JOIN"))
+        assertEquals(ClientCommand.Join(7), GameProtocol.parseRequest("JOIN 7"))
+        assertEquals(null, GameProtocol.parseRequest("JOIN x"))
+        assertEquals(null, GameProtocol.parseRequest("JOIN 1 2"))
+
+        assertEquals("JOIN", GameProtocol.joinRequest())
+        assertEquals("JOIN 7", GameProtocol.joinRequest(7))
+    }
+
+    @Test
+    fun `hp request round trip`() {
+        assertEquals(ClientCommand.Hp(7, 90), GameProtocol.parseRequest("HP 7 90"))
+        assertEquals("HP 7 90", GameProtocol.hpRequest(7, 90))
+
+        assertEquals(null, GameProtocol.parseRequest("HP 7"))
+        assertEquals(null, GameProtocol.parseRequest("HP 7 x"))
+        // Отрицательного здоровья не бывает
+        assertEquals(null, GameProtocol.parseRequest("HP 7 -5"))
+    }
 }

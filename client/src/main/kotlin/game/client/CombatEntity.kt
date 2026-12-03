@@ -30,7 +30,7 @@ class CombatEntity {
         const val CREEP_WIDTH = 0.5f
         const val CREEP_HEIGHT = 0.6f
         const val CREEP_DEPTH = 0.5f
-        const val RESPAWN_TIME = 15f
+        const val RESPAWN_TIME = 20f
         const val MOVE_SPEED = 2.5f
         const val CHASE_RANGE = 8f
         const val ATTACK_RANGE = 1.5f
