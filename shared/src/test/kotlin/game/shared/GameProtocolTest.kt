@@ -36,13 +36,16 @@ class GameProtocolTest {
     }
 
     @Test
-    fun `hp request round trip`() {
-        assertEquals(ClientCommand.Hp(7, 90), GameProtocol.parseRequest("HP 7 90"))
-        assertEquals("HP 7 90", GameProtocol.hpRequest(7, 90))
+    fun `state request round trip`() {
+        assertEquals(ClientCommand.State(7, 90, 15, 125), GameProtocol.parseRequest("STATE 7 90 15 125"))
+        assertEquals("STATE 7 90 15 125", GameProtocol.stateRequest(7, 90, 15, 125))
 
-        assertEquals(null, GameProtocol.parseRequest("HP 7"))
-        assertEquals(null, GameProtocol.parseRequest("HP 7 x"))
-        // Отрицательного здоровья не бывает
-        assertEquals(null, GameProtocol.parseRequest("HP 7 -5"))
+        assertEquals(null, GameProtocol.parseRequest("STATE 7"))
+        assertEquals(null, GameProtocol.parseRequest("STATE 7 90 15"))
+        assertEquals(null, GameProtocol.parseRequest("STATE 7 x 0 0"))
+        // Здоровье, золото и опыт отрицательными не бывают
+        assertEquals(null, GameProtocol.parseRequest("STATE 7 -5 0 0"))
+        assertEquals(null, GameProtocol.parseRequest("STATE 7 90 -1 0"))
+        assertEquals(null, GameProtocol.parseRequest("STATE 7 90 0 -1"))
     }
 }

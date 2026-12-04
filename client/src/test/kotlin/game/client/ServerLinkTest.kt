@@ -28,23 +28,23 @@ class ServerLinkTest {
     }
 
     @Test
-    fun `hp goes to the server once per change`() {
+    fun `state goes to the server once per change`() {
         val link = link()
         try {
             link.join()
             link.startSync()
             assertEquals(listOf("JOIN"), requests.toList())
 
-            link.setHp(90)
-            await { "HP 1 90" in requests }
-            // Пока здоровье не менялось, повторов нет
-            link.setHp(90)
+            link.setState(90, 15, 25)
+            await { "STATE 1 90 15 25" in requests }
+            // Пока итог боя не менялся, повторов нет
+            link.setState(90, 15, 25)
             Thread.sleep(300)
-            assertEquals(listOf("JOIN", "HP 1 90"), requests.toList())
+            assertEquals(listOf("JOIN", "STATE 1 90 15 25"), requests.toList())
 
-            link.setHp(0)
-            await { "HP 1 0" in requests }
-            assertEquals(listOf("JOIN", "HP 1 90", "HP 1 0"), requests.toList())
+            link.setState(0, 30, 50)
+            await { "STATE 1 0 30 50" in requests }
+            assertEquals(listOf("JOIN", "STATE 1 90 15 25", "STATE 1 0 30 50"), requests.toList())
         } finally {
             link.close()
             stub.stop(0)

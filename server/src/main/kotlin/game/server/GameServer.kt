@@ -59,8 +59,8 @@ class GameController(private val world: GameWorld) {
                 val snapshot = world.snapshot(request.playerId)
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
-            is ClientCommand.Hp -> {
-                val snapshot = world.setHp(request.playerId, request.hp)
+            is ClientCommand.State -> {
+                val snapshot = world.setState(request.playerId, request.hp, request.gold, request.xp)
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }

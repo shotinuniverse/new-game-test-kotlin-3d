@@ -16,12 +16,12 @@ import java.util.concurrent.atomic.AtomicReference
  * Физику своего персонажа (коллизии, прыжок) считает клиент; серверу он только
  * отправляет итоговое положение через [setPose]. Положение своего персонажа
  * серверными снимками не затирается — иначе локальная физика не работает.
- * Здоровье — так же: крипы бьют на клиенте, и он отдаёт итог через [setHp].
+ * Здоровье, золото и опыт — так же: бой считается на клиенте, итог уходит через [setState].
  */
 class ServerLink(private val endpoint: URI) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
-    private val hp = AtomicReference<Int?>(null)
+    private val state = AtomicReference<State?>(null)
     private val running = AtomicBoolean(false)
     private var syncThread: Thread? = null
     private var reportedSyncError = false
@@ -54,16 +54,15 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         pose.set(Pose(x, y, z, yaw))
     }
 
-    /** Запоминает здоровье для следующей отправки; сам вызов сети не трогает. */
-    fun setHp(value: Int) {
-        hp.set(value)
+    /** Запоминает итог боя для следующей отправки; сам вызов сети не трогает. */
+    fun setState(hp: Int, gold: Int, xp: Int) {
+        state.set(State(hp, gold, xp))
     }
 
-    fun reportHp(value: Int): WorldSnapshot {
-        val body = post(GameProtocol.hpRequest(selfId, value))
+    fun reportState(hp: Int, gold: Int, xp: Int): WorldSnapshot {
+        val body = post(GameProtocol.stateRequest(selfId, hp, gold, xp))
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
-
     fun attack(targetId: Long? = null) {
         try {
             val body = post(GameProtocol.attackRequest(selfId, targetId))
@@ -114,16 +113,16 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
                         }
                     }
                 }
-                // Здоровье клиент считает сам; шлём, только когда оно изменилось
-                val currentHp = hp.get()
-                if (currentHp != null && currentHp != lastSentHp) {
+                // Итог боя клиент считает сам; шлём, только когда он изменился
+                val currentState = state.get()
+                if (currentState != null && currentState != lastSentState) {
                     try {
-                        reportHp(currentHp)
-                        lastSentHp = currentHp
+                        reportState(currentState.hp, currentState.gold, currentState.xp)
+                        lastSentState = currentState
                         reportedSyncError = false
                     } catch (error: Exception) {
                         if (running.get() && !reportedSyncError) {
-                            System.err.println("Hp sync failed: ${error.message}")
+                            System.err.println("State sync failed: ${error.message}")
                             reportedSyncError = true
                         }
                     }
@@ -177,7 +176,8 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
 
     // Читает и пишет только поток syncLoop
     private var lastSentPose: Pose? = null
-    private var lastSentHp: Int? = null
+    private var lastSentState: State? = null
 
     private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float)
+    private data class State(val hp: Int, val gold: Int, val xp: Int)
 }

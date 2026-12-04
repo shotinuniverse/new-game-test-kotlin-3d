@@ -3,11 +3,10 @@ package game.client
 import game.shared.PlayerSnapshot
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 /**
- * Что клиент берёт с сервера, а что считает сам: прогресс приходит с сервера,
- * здоровье, смерть и положение — локальные (крипы бьют на клиенте).
+ * Что клиент берёт с сервера при входе: сохранённые прогресс, здоровье и положение.
+ * Дальше всё это клиент считает сам и отдаёт серверу командой STATE — снимок их не трогает.
  */
 class PlayerServerStateTest {
     // Снимок сервера о нашем игроке
@@ -31,48 +30,5 @@ class PlayerServerStateTest {
         assertEquals(0.75f, player.position.y, 1e-6f)
         assertEquals(-22.25f, player.position.z, 1e-6f)
         assertEquals(1.25f, player.yaw, 1e-6f)
-    }
-
-    @Test
-    fun `server snapshot does not undo creep damage or death`() {
-        val player = Player()
-        // Крипы убили игрока; сервер об этом ещё не знает и в снимке отвечает «полностью здоров»
-        player.hp = 0
-        player.isDead = true
-        player.respawnTimer = 7.5f
-        player.position.set(4f, 0f, -3f)
-
-        player.syncProgress(serverSays())
-
-        assertEquals(0, player.hp)
-        assertTrue(player.isDead)
-        assertEquals(7.5f, player.respawnTimer, 1e-6f)
-        assertEquals(4f, player.position.x, 1e-6f)
-        assertEquals(-3f, player.position.z, 1e-6f)
-    }
-
-    @Test
-    fun `progress still comes from the server`() {
-        val player = Player()
-        player.hp = 60
-
-        player.syncProgress(serverSays(gold = 30, xp = 50))
-
-        assertEquals(30, player.gold)
-        assertEquals(50, player.xp)
-        assertEquals(60, player.hp)
-    }
-
-    @Test
-    fun `hp never stays above the max hp reported by the server`() {
-        // Локально повысился до 2 уровня и подлечился
-        val player = Player().apply { level = 2; maxHp = 120; hp = 120 }
-
-        // Сервер этот уровень не начислил: его крип ещё жив
-        player.syncProgress(serverSays(maxHp = 100, level = 1))
-
-        assertEquals(1, player.level)
-        assertEquals(100, player.maxHp)
-        assertEquals(100, player.hp)
     }
 }

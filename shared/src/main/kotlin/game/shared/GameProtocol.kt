@@ -49,8 +49,8 @@ sealed class ClientCommand {
     ) : ClientCommand()
     data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
     data class Pose(val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float) : ClientCommand()
-    /** Итоговое здоровье игрока: его считает клиент (крипы бьют локально) и сообщает серверу. */
-    data class Hp(val playerId: Long, val hp: Int) : ClientCommand()
+    /** Итог боя: его весь считает клиент (крипы и награды локальны) и сообщает серверу. */
+    data class State(val playerId: Long, val hp: Int, val gold: Int, val xp: Int) : ClientCommand()
     data class Attack(val playerId: Long, val targetId: Long? = null) : ClientCommand()
     data class Leave(val playerId: Long) : ClientCommand()
 }
@@ -80,7 +80,8 @@ object GameProtocol {
 
     fun leaveRequest(playerId: Long): String = "LEAVE $playerId"
 
-    fun hpRequest(playerId: Long, hp: Int): String = "HP $playerId $hp"
+    fun stateRequest(playerId: Long, hp: Int, gold: Int, xp: Int): String =
+        "STATE $playerId $hp $gold $xp"
 
     fun attackRequest(playerId: Long, targetId: Long? = null): String =
         if (targetId != null) "ATTACK $playerId $targetId" else "ATTACK $playerId"
@@ -97,7 +98,7 @@ object GameProtocol {
             "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
-            "HP" -> parseHp(parts)
+            "STATE" -> parseState(parts)
             "ATTACK" -> parseAttack(parts)
             "LEAVE" -> {
                 if (parts.size != 2) return null
@@ -243,12 +244,14 @@ object GameProtocol {
         )
     }
 
-    private fun parseHp(parts: List<String>): ClientCommand.Hp? {
-        if (parts.size != 3) return null
-        return ClientCommand.Hp(
+    private fun parseState(parts: List<String>): ClientCommand.State? {
+        if (parts.size != 5) return null
+        return ClientCommand.State(
             playerId = parts[1].toLongOrNull() ?: return null,
-            // Отрицательного здоровья не бывает
+            // Здоровье, золото и опыт отрицательными не бывают
             hp = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null,
+            gold = parts[3].toIntOrNull()?.takeIf { it >= 0 } ?: return null,
+            xp = parts[4].toIntOrNull()?.takeIf { it >= 0 } ?: return null,
         )
     }
 

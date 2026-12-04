@@ -81,12 +81,16 @@ class GameExchangeTest {
             .andExpect(status().isBadRequest)
         mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("MOVE 1 2 0 0"))
             .andExpect(status().isBadRequest)
-        // HP: без значения, отрицательное и от неизвестного игрока
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HP 1"))
+        // STATE: неполные, с отрицательными значениями и от неизвестного игрока
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("STATE 1"))
             .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HP 1 -5"))
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("STATE 1 100 0"))
             .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HP 99 50"))
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("STATE 1 -5 0 0"))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("STATE 1 100 -1 0"))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("STATE 99 50 0 0"))
             .andExpect(status().isBadRequest)
     }
 
@@ -103,21 +107,25 @@ class GameExchangeTest {
     }
 
     @Test
-    fun `kills grant xp and raise the level`() {
+    fun `state report raises the level, servers own kills grant nothing`() {
         val me = snapshot(exchange("JOIN")).selfId
 
-        // В каждом углу квадрата 5×5 стоит крип: подходим и добиваем четырьмя ударами
-        for ((x, z) in listOf(5f to 5f, -5f to 5f, 5f to -5f, -5f to -5f)) {
-            exchange(GameProtocol.poseRequest(me, x, 0f, z, 0f))
-            repeat(4) { exchange(GameProtocol.attackRequest(me)) }
-        }
+        // Серверные крипы умирают от ATTACK, но награды за них клиенту не начисляются:
+        // итог боя (включая награды) клиент считает сам и сообщает командой STATE
+        exchange(GameProtocol.poseRequest(me, 5f, 0f, 5f, 0f))
+        repeat(4) { exchange(GameProtocol.attackRequest(me)) }
+        val afterKill = exchange(GameProtocol.poseRequest(me, 0f, 0f, 0f, 0f)).self()
+        assertEquals(0, afterKill.gold)
+        assertEquals(0, afterKill.xp)
+        assertEquals(1, afterKill.level)
 
-        val self = snapshot(exchange(GameProtocol.poseRequest(me, 0f, 0f, 0f, 0f))).players.first { it.id == me }
-        assertEquals(100, self.xp)
-        assertEquals(2, self.level)
-        assertEquals(120, self.maxHp)
-        assertEquals(120, self.hp)
-        assertEquals(60, self.gold)
+        // Клиент сообщает итог боя: уровень выводится из опыта
+        val reported = exchange(GameProtocol.stateRequest(me, 120, 60, 100)).self()
+        assertEquals(60, reported.gold)
+        assertEquals(100, reported.xp)
+        assertEquals(2, reported.level)
+        assertEquals(120, reported.maxHp)
+        assertEquals(120, reported.hp)
     }
 
     @Test
@@ -146,20 +154,13 @@ class GameExchangeTest {
     }
 
     @Test
-    fun `player progress survives leave and rejoin`() {
+    fun `reported state survives leave and rejoin`() {
         val me = snapshot(exchange("JOIN")).selfId
 
-        // Убиваем крипа: золото и опыт начисляются и должны уйти в БД
-        exchange(GameProtocol.poseRequest(me, 5f, 0f, 5f, 0f))
-        repeat(4) { exchange(GameProtocol.attackRequest(me)) }
-        val before = snapshot(exchange(GameProtocol.moveRequest(me, 0, 0, 0)))
-            .players.first { it.id == me }
-        assertEquals(15, before.gold)
-        assertEquals(25, before.xp)
-
+        exchange(GameProtocol.stateRequest(me, 40, 15, 25))
         exchange(GameProtocol.leaveRequest(me))
 
-        // Повторный вход тем же игроком — прогресс загружается из БД
+        // Повторный вход тем же игроком — итог боя загружается из БД
         val rejoined = snapshot(exchange(GameProtocol.joinRequest(me)))
             .players.first { it.id == me }
         assertEquals(me, rejoined.id)
@@ -167,7 +168,7 @@ class GameExchangeTest {
         assertEquals(25, rejoined.xp)
         assertEquals(1, rejoined.level)
         assertEquals(100, rejoined.maxHp)
-        assertEquals(100, rejoined.hp)
+        assertEquals(40, rejoined.hp)
     }
 
     @Test
@@ -195,14 +196,14 @@ class GameExchangeTest {
     }
 
     @Test
-    fun `reported hp is stored and restored on rejoin`() {
+    fun `reported state is stored and restored on rejoin`() {
         val me = snapshot(exchange("JOIN")).selfId
 
-        assertEquals(40, exchange(GameProtocol.hpRequest(me, 40)).self().hp)
+        assertEquals(40, exchange(GameProtocol.stateRequest(me, 40, 0, 0)).self().hp)
         // Больше максимума не бывает
-        assertEquals(100, exchange(GameProtocol.hpRequest(me, 999)).self().hp)
+        assertEquals(100, exchange(GameProtocol.stateRequest(me, 999, 0, 0)).self().hp)
 
-        exchange(GameProtocol.hpRequest(me, 40))
+        exchange(GameProtocol.stateRequest(me, 40, 0, 0))
         exchange(GameProtocol.leaveRequest(me))
         assertEquals(40, exchange(GameProtocol.joinRequest(me)).self().hp)
     }
@@ -211,7 +212,7 @@ class GameExchangeTest {
     fun `dead player waits the shared respawn time and comes back with full hp`() {
         val me = snapshot(exchange("JOIN")).selfId
 
-        val dead = exchange(GameProtocol.hpRequest(me, 0)).self()
+        val dead = exchange(GameProtocol.stateRequest(me, 0, 0, 0)).self()
         assertTrue(dead.isDead)
         assertEquals(Leveling.RESPAWN_SECONDS, dead.respawnTimer, 0.001f)
         // Мёртвый не атакует

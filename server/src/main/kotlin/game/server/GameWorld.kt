@@ -174,12 +174,16 @@ class GameWorld(
         return true
     }
 
-    /** Здоровье игрока считает клиент (крипы бьют локально) и сообщает итог: сервер хранит
-     * его, показывает остальным и по нему понимает, что игрок умер. */
+    /** Итог боя сообщает клиент (урон и награды считаются у него локально): сервер
+     * хранит это, показывает остальным и пишет в базу. Уровень выводится из опыта. */
     @Transactional
-    fun setHp(playerId: Long, hp: Int): WorldSnapshot? {
+    fun setState(playerId: Long, hp: Int, gold: Int, xp: Int): WorldSnapshot? {
         updateWorld()
         val player = players[playerId] ?: return null
+        player.gold = gold.coerceAtLeast(0)
+        player.xp = xp.coerceIn(0, Leveling.xpForLevel(Leveling.MAX_LEVEL))
+        player.level = Leveling.levelForXp(player.xp)
+        player.maxHp = Leveling.maxHp(player.level)
         player.hp = hp.coerceIn(0, player.maxHp)
         if (player.hp <= 0) {
             if (!player.isDead) {
@@ -191,20 +195,18 @@ class GameWorld(
             player.isDead = false
             player.respawnTimer = 0f
         }
+        saveProgress(player)
         return snapshot(playerId)
     }
 
-    /** Удар по крипу: урон зависит от уровня атакующего, за убийство — золото и опыт. */
+    /** Удар по крипу: урон зависит от уровня атакующего. Награды за убийство
+     * начисляет клиент и сам сообщает итог командой STATE. */
     private fun hit(attacker: SimPlayer, target: SimEntity) {
         target.hp -= Leveling.attackDamage(attacker.level)
         if (target.hp <= 0) {
             // Крип умирает
             target.isDead = true
             target.diedAt = clock()
-            // Даем золото и опыт
-            attacker.gold += target.goldReward
-            gainXp(attacker, target.xpReward)
-            saveProgress(attacker)
         }
     }
 
@@ -274,17 +276,6 @@ class GameWorld(
         movementLogRepo.deleteByCreatedAtBefore(ZonedDateTime.now().minus(LOG_RETENTION))
     }
 
-    /** Начисляет опыт; с новым уровнем растёт здоровье, игрок полностью лечится. */
-    private fun gainXp(player: SimPlayer, amount: Int) {
-        player.xp = minOf(player.xp + amount, Leveling.xpForLevel(Leveling.MAX_LEVEL))
-        val level = Leveling.levelForXp(player.xp)
-        if (level > player.level) {
-            player.level = level
-            player.maxHp = Leveling.maxHp(level)
-            player.hp = player.maxHp
-        }
-    }
-
     @Transactional
     fun leave(playerId: Long): Boolean {
         val player = players.remove(playerId)
@@ -313,8 +304,6 @@ class GameWorld(
                 hp = CREEP_HP,
                 maxHp = CREEP_HP,
                 isDead = false,
-                goldReward = CREEP_GOLD,
-                xpReward = CREEP_XP,
                 attackDamage = CREEP_ATTACK_DAMAGE,
                 attackRange = CREEP_ATTACK_RANGE,
                 attackDamagePerTick = CREEP_ATTACK_DAMAGE_PER_TICK,
@@ -375,8 +364,6 @@ class GameWorld(
         var hp: Int,
         val maxHp: Int,
         var isDead: Boolean,
-        val goldReward: Int,
-        val xpReward: Int,
         val attackDamage: Int,
         val attackRange: Float,
         val attackDamagePerTick: Int,
@@ -396,8 +383,6 @@ class GameWorld(
         const val ATTACK_RANGE = 2.0f
 
         const val CREEP_HP = 80
-        const val CREEP_GOLD = 15
-        const val CREEP_XP = 25
         const val CREEP_ATTACK_DAMAGE = 8
         const val CREEP_ATTACK_RANGE = 1.5f
         const val CREEP_ATTACK_DAMAGE_PER_TICK = 5
