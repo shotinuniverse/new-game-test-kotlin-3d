@@ -13,5 +13,15 @@ data class Player(
     @Column(name = "display_name", nullable = false) val displayName: String,
     @Column val email: String? = null,
     @Column(name = "created_at", updatable = false) val createdAt: ZonedDateTime = ZonedDateTime.now(),
-    @Column(name = "last_login") var lastLogin: ZonedDateTime? = null
+    @Column(name = "last_login") var lastLogin: ZonedDateTime? = null,
+    // Прогресс, пережидающий перезапуск сервера
+    @Column(nullable = false) val gold: Int = 0,
+    @Column(nullable = false) val xp: Int = 0,
+    @Column(nullable = false) val level: Int = 1,
+    @Column(nullable = false) val hp: Int = 0,
+    // Последнее положение: игрок входит там, где вышел
+    @Column(nullable = false) val x: Float = 0f,
+    @Column(nullable = false) val y: Float = 0f,
+    @Column(nullable = false) val z: Float = 0f,
+    @Column(nullable = false) val yaw: Float = 0f,
 )

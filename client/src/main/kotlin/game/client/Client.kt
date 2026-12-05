@@ -38,12 +38,36 @@ fun main(args: Array<String>) {
 /** Подключается к серверу; если он недоступен — печатает причину и возвращает null (игра идёт офлайн). */
 private fun connect(endpoint: URI): ServerLink? {
     val link = ServerLink(endpoint)
+    // Заходим сохранённым игроком, чтобы прогресс (золото, опыт, уровень) не терялся;
+    // если такой игрок не найден (база пересоздана) — входим новым и запоминаем его
+    val savedId = loadSavedPlayerId()
+    if (savedId != null) {
+        try {
+            link.join(savedId)
+            return link
+        } catch (error: Exception) {
+            System.err.println("Saved player $savedId is gone (${error.message}), joining as a new player")
+        }
+    }
     try {
         link.join()
+        savePlayerId(link.selfId)
         return link
     } catch (error: Exception) {
         link.close()
         System.err.println("Server is unavailable (${error.message}), starting offline")
         return null
     }
+}
+
+// Id игрока между запусками лежит в файле рядом с домашней папкой: одна строка, число
+private val playerIdFile = java.nio.file.Path.of(System.getProperty("user.home"), ".game-client-id")
+
+private fun loadSavedPlayerId(): Long? = runCatching {
+    java.nio.file.Files.readString(playerIdFile).trim().toLongOrNull()
+}.getOrNull()
+
+private fun savePlayerId(id: Long) {
+    runCatching { java.nio.file.Files.writeString(playerIdFile, id.toString()) }
+        .onFailure { System.err.println("Could not save player id: ${it.message}") }
 }
