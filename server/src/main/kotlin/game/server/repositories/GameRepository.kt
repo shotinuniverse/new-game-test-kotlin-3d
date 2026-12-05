@@ -2,6 +2,7 @@ package game.server.repositories
 
 import game.server.entities.*
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
 import org.springframework.stereotype.Repository
@@ -39,6 +40,8 @@ interface BattleRepository : JpaRepository<Battle, Long> {
 interface MovementLogRepository : JpaRepository<MovementLog, Long> {
     @Query("SELECT m FROM MovementLog m WHERE m.playerId = :playerId ORDER BY m.createdAt DESC")
     fun findByPlayerIdOrderByCreatedAtDesc(@Param("playerId") playerId: Long, limit: Int): List<MovementLog>
+    /** Массово удаляет записи старше [dateTime]; возвращает число удалённых строк. */
+    @Modifying
     @Query("DELETE FROM MovementLog WHERE createdAt < :dateTime")
     fun deleteByCreatedAtBefore(@Param("dateTime") dateTime: ZonedDateTime): Int
 }

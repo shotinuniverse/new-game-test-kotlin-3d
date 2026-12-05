@@ -28,9 +28,9 @@ class GameController(private val world: GameWorld) {
         val request = GameProtocol.parseRequest(message)
             ?: return ResponseEntity.badRequest().body("Bad command")
         return when (request) {
-            ClientCommand.Join -> {
-                val snapshot = world.join(0L)
-                    ?: return ResponseEntity.badRequest().body("No players yet")
+            is ClientCommand.Join -> {
+                val snapshot = world.join(request.playerId)
+                    ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
             is ClientCommand.Register -> {
@@ -53,6 +53,21 @@ class GameController(private val world: GameWorld) {
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
+            is ClientCommand.Attack -> {
+                val ok = world.attack(request.playerId, request.targetId)
+                if (!ok) return ResponseEntity.badRequest().body("Attack failed")
+                val snapshot = world.snapshot(request.playerId)
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
+            is ClientCommand.State -> {
+                val snapshot = world.setState(request.playerId, request.hp, request.gold, request.xp)
+                    ?: return ResponseEntity.badRequest().body("Unknown player")
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
+            is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId))
+            is ClientCommand.Use -> respond(world.use(request.playerId, request.invId))
+            is ClientCommand.Sell -> respond(world.sell(request.playerId, request.invId))
+            is ClientCommand.Drop -> respond(world.drop(request.playerId, request.invId))
             is ClientCommand.Leave -> {
                 if (!world.leave(request.playerId)) {
                     return ResponseEntity.badRequest().body("Unknown player")
@@ -60,5 +75,11 @@ class GameController(private val world: GameWorld) {
                 ResponseEntity.ok("OK")
             }
         }
+    }
+
+    /** Сделка с предметом: успех отдаёт снимок, отказ — текст причины с кодом 400. */
+    private fun respond(outcome: GameWorld.Outcome): ResponseEntity<String> = when (outcome) {
+        is GameWorld.Outcome.Ok -> ResponseEntity.ok(GameProtocol.encodeSnapshot(outcome.snapshot))
+        is GameWorld.Outcome.Refused -> ResponseEntity.badRequest().body(outcome.reason)
     }
 }

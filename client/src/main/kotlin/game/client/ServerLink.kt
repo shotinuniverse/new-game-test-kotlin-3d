@@ -16,10 +16,12 @@ import java.util.concurrent.atomic.AtomicReference
  * Физику своего персонажа (коллизии, прыжок) считает клиент; серверу он только
  * отправляет итоговое положение через [setPose]. Положение своего персонажа
  * серверными снимками не затирается — иначе локальная физика не работает.
+ * Здоровье, золото и опыт — так же: бой считается на клиенте, итог уходит через [setState].
  */
 class ServerLink(private val endpoint: URI) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
+    private val state = AtomicReference<State?>(null)
     private val running = AtomicBoolean(false)
     private var syncThread: Thread? = null
     private var reportedSyncError = false
@@ -30,8 +32,8 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     @Volatile
     lateinit var snapshot: WorldSnapshot
 
-    fun join(): WorldSnapshot {
-        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest()))
+    fun join(playerId: Long = 0): WorldSnapshot {
+        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest(playerId)))
         selfId = joined.selfId
         snapshot = joined
         return joined
@@ -50,6 +52,41 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
     fun setPose(x: Float, y: Float, z: Float, yaw: Float) {
         pose.set(Pose(x, y, z, yaw))
+    }
+
+    /** Запоминает итог боя для следующей отправки; сам вызов сети не трогает. */
+    fun setState(hp: Int, gold: Int, xp: Int) {
+        state.set(State(hp, gold, xp))
+    }
+
+    fun reportState(hp: Int, gold: Int, xp: Int): WorldSnapshot {
+        val body = post(GameProtocol.stateRequest(selfId, hp, gold, xp))
+        return GameProtocol.parseSnapshot(body).also { snapshot = it }
+    }
+    fun attack(targetId: Long? = null) {
+        try {
+            val body = post(GameProtocol.attackRequest(selfId, targetId))
+            snapshot = GameProtocol.parseSnapshot(body)
+        } catch (e: Exception) {
+            System.err.println("Attack failed: ${e.message}")
+        }
+    }
+
+    /** Сделки с торговцем: успех обновляет снимок (в нём новый инвентарь), отказ — false. */
+    fun buy(itemId: Long): Boolean = trade("Buy") { GameProtocol.buyRequest(selfId, itemId) }
+
+    fun use(invId: Long): Boolean = trade("Use") { GameProtocol.useRequest(selfId, invId) }
+
+    fun sell(invId: Long): Boolean = trade("Sell") { GameProtocol.sellRequest(selfId, invId) }
+
+    fun drop(invId: Long): Boolean = trade("Drop") { GameProtocol.dropRequest(selfId, invId) }
+
+    private inline fun trade(what: String, request: () -> String): Boolean = try {
+        snapshot = GameProtocol.parseSnapshot(post(request()))
+        true
+    } catch (e: Exception) {
+        System.err.println("$what failed: ${e.message}")
+        false
     }
 
     fun startSync() {
@@ -87,6 +124,20 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
                         }
                     }
                 }
+                // Итог боя клиент считает сам; шлём, только когда он изменился
+                val currentState = state.get()
+                if (currentState != null && currentState != lastSentState) {
+                    try {
+                        reportState(currentState.hp, currentState.gold, currentState.xp)
+                        lastSentState = currentState
+                        reportedSyncError = false
+                    } catch (error: Exception) {
+                        if (running.get() && !reportedSyncError) {
+                            System.err.println("State sync failed: ${error.message}")
+                            reportedSyncError = true
+                        }
+                    }
+                }
                 try {
                     Thread.sleep(50)
                 } catch (_: InterruptedException) {
@@ -96,6 +147,18 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         } finally {
             Thread.interrupted()
             leave()
+        }
+    }
+
+    /**
+     * Получает snapshot от сервера (для ручских вызовов).
+     */
+    fun fetchSnapshot(): WorldSnapshot {
+        try {
+            val body = post(GameProtocol.poseRequest(selfId, pose.get()?.x ?: 0f, pose.get()?.y ?: 0f, pose.get()?.z ?: 0f, pose.get()?.yaw ?: 0f))
+            return GameProtocol.parseSnapshot(body)
+        } catch (e: Exception) {
+            return snapshot
         }
     }
 
@@ -124,6 +187,8 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
 
     // Читает и пишет только поток syncLoop
     private var lastSentPose: Pose? = null
+    private var lastSentState: State? = null
 
     private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float)
+    private data class State(val hp: Int, val gold: Int, val xp: Int)
 }

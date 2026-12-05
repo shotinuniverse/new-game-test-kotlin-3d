@@ -5,7 +5,7 @@ import org.lwjgl.glfw.GLFW.glfwGetTime
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sqrt
 
-class InteractableObject(
+open class InteractableObject(
     position: Vector3f,
     val width: Float = 1.5f,
     val height: Float = 1.5f,
@@ -33,7 +33,7 @@ class InteractableObject(
         r = 0.2f; g = 0.9f; b = 0.3f
     }
 
-    fun draw(playerPos: Vector3f) {
+    open fun draw(playerPos: Vector3f) {
         val halfW = width / 2f
         val halfD = depth / 2f
         val x = position.x

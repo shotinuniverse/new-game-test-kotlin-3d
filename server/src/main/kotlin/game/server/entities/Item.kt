@@ -12,5 +12,6 @@ data class Item(
     @Column(nullable = false) val type: String,
     @Column val description: String? = null,
     @Column(name = "stats_json", columnDefinition = "jsonb") val statsJson: String = "{}",
+    @Column(nullable = false) val price: Int = 0,
     @Column(name = "created_at", updatable = false) val createdAt: ZonedDateTime = ZonedDateTime.now()
 )

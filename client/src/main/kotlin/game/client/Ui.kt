@@ -1,0 +1,187 @@
+package game.client
+
+import org.lwjgl.BufferUtils
+import org.lwjgl.opengl.GL11.*
+import java.awt.Color
+import java.awt.Font
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+
+/**
+ * Примитивы интерфейса: текст и прямоугольники в экранных пикселях, y растёт вниз (как у мыши).
+ *
+ * Текст — атлас глифов: системный шрифт один раз рисуется через Java2D (кириллица, латиница,
+ * цифры) и заливается в текстуру с мип-картами, поэтому читается в любом размере. В текстуре
+ * хранится только покрытие глифа: цвет задаёт glColor, включено смешивание.
+ */
+object Ui {
+    private const val FONT_PX = 32f
+    private const val TEXTURE_W = 1024
+    private const val TEXTURE_H = 512
+
+    private val charset = buildString {
+        (32..126).forEach { append(it.toChar()) }
+        append("АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
+        append("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
+        append("—–…«»№±×")
+    }
+    private const val MAX_CODE = 0x500
+
+    private var texture = 0
+    private var cellW = 0
+    private var cellH = 0
+    private var cols = 0
+    // Код символа → клетка атласа (-1, если глифа нет) и ширина символа в пикселях шрифта
+    private val cellOf = IntArray(MAX_CODE) { -1 }
+    private val advance = IntArray(MAX_CODE)
+
+    /** Создаёт атлас. Вызывается на потоке OpenGL после создания контекста. */
+    fun init() {
+        if (texture != 0) return
+
+        val probe = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
+        val probeGraphics = probe.createGraphics()
+        val font = Font("Arial", Font.PLAIN, FONT_PX.toInt())
+        probeGraphics.font = font
+        val metrics = probeGraphics.fontMetrics
+        probeGraphics.dispose()
+
+        cellW = charset.maxOf { metrics.charWidth(it) } + 4
+        cellH = metrics.height + 6
+        cols = TEXTURE_W / cellW
+        val rows = (charset.length + cols - 1) / cols
+        check(rows * cellH <= TEXTURE_H) { "Font atlas does not fit" }
+
+        val atlas = BufferedImage(TEXTURE_W, TEXTURE_H, BufferedImage.TYPE_INT_ARGB)
+        val graphics = atlas.createGraphics()
+        graphics.setRenderingHint(
+            java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
+            java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON,
+        )
+        graphics.font = font
+        graphics.color = Color.WHITE
+        charset.forEachIndexed { index, ch ->
+            if (ch.code < MAX_CODE) {
+                cellOf[ch.code] = index
+                advance[ch.code] = metrics.charWidth(ch)
+            }
+            val col = index % cols
+            val row = index / cols
+            graphics.drawString(ch.toString(), col * cellW + 2, row * cellH + 3 + metrics.ascent)
+        }
+        graphics.dispose()
+
+        upload(atlas)
+    }
+
+    /** Заливает атлас и мип-карты: каждый пиксель — белый с альфой покрытия глифа. */
+    private fun upload(atlas: BufferedImage) {
+        val argb = atlas.getRGB(0, 0, TEXTURE_W, TEXTURE_H, null, 0, TEXTURE_W)
+        var alpha = ByteArray(TEXTURE_W * TEXTURE_H) { ((argb[it] ushr 24) and 0xFF).toByte() }
+        var width = TEXTURE_W
+        var height = TEXTURE_H
+        var level = 0
+
+        texture = glGenTextures()
+        glBindTexture(GL_TEXTURE_2D, texture)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP)
+        while (true) {
+            val pixels = BufferUtils.createByteBuffer(width * height * 4)
+            for (i in 0 until width * height) {
+                pixels.put(255.toByte()).put(255.toByte()).put(255.toByte()).put(alpha[i])
+            }
+            pixels.flip()
+            glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+            if (width == 1 && height == 1) break
+
+            // Следующий уровень — среднее по блокам 2×2
+            val nextW = width / 2
+            val nextH = height / 2
+            val next = ByteArray(maxOf(1, nextW) * maxOf(1, nextH))
+            for (y in 0 until maxOf(1, nextH)) {
+                for (x in 0 until maxOf(1, nextW)) {
+                    var sum = 0
+                    var count = 0
+                    for (dy in 0 until 2) {
+                        for (dx in 0 until 2) {
+                            val sx = x * 2 + dx
+                            val sy = y * 2 + dy
+                            if (sx < width && sy < height) {
+                                sum += alpha[sy * width + sx].toInt() and 0xFF
+                                count++
+                            }
+                        }
+                    }
+                    next[y * maxOf(1, nextW) + x] = (sum / count).toByte()
+                }
+            }
+            alpha = next
+            width = maxOf(1, nextW)
+            height = maxOf(1, nextH)
+            level++
+        }
+    }
+
+    /** Ширина строки при размере шрифта [px]. */
+    fun textWidth(text: String, px: Float): Float =
+        text.sumOf { if (it.code < MAX_CODE) advance[it.code] else 0 } * px / FONT_PX
+
+    /** Высота строки при размере шрифта [px] (строчная клетка, в ней сидит глиф). */
+    fun textHeight(px: Float): Float = cellH * px / FONT_PX
+
+    /** Рисует строку от левого верхнего угла текущим цветом; нужны включённые GL_BLEND и текстура. */
+    fun text(value: String, x: Float, y: Float, px: Float, r: Float, g: Float, b: Float, alpha: Float = 1f) {
+        if (value.isEmpty() || texture == 0) return
+        val scale = px / FONT_PX
+        val cellW = cellW
+        val cellH = cellH
+        glEnable(GL_TEXTURE_2D)
+        glBindTexture(GL_TEXTURE_2D, texture)
+        glColor4f(r, g, b, alpha)
+        glBegin(GL_QUADS)
+        var penX = x
+        for (ch in value) {
+            val code = ch.code
+            val cell = if (code < MAX_CODE) cellOf[code] else -1
+            if (cell >= 0) {
+                val u0 = (cell % cols) * cellW.toFloat() / TEXTURE_W
+                val v0 = (cell / cols) * cellH.toFloat() / TEXTURE_H
+                val u1 = u0 + cellW.toFloat() / TEXTURE_W
+                val v1 = v0 + cellH.toFloat() / TEXTURE_H
+                val left = penX
+                val right = penX + cellW * scale
+                val bottom = y + cellH * scale
+                glTexCoord2f(u0, v0); glVertex2f(left, y)
+                glTexCoord2f(u1, v0); glVertex2f(right, y)
+                glTexCoord2f(u1, v1); glVertex2f(right, bottom)
+                glTexCoord2f(u0, v1); glVertex2f(left, bottom)
+            }
+            penX += (if (code < MAX_CODE) advance[code] else 0) * scale
+        }
+        glEnd()
+        glDisable(GL_TEXTURE_2D)
+    }
+
+    /** Прямоугольник текущего цвета; нужны включённые GL_BLEND. */
+    fun rect(x: Float, y: Float, width: Float, height: Float, r: Float, g: Float, b: Float, alpha: Float) {
+        glColor4f(r, g, b, alpha)
+        glBegin(GL_QUADS)
+        glVertex2f(x, y)
+        glVertex2f(x + width, y)
+        glVertex2f(x + width, y + height)
+        glVertex2f(x, y + height)
+        glEnd()
+    }
+
+    /** Рамка толщиной [line] текущего цвета. */
+    fun frame(x: Float, y: Float, width: Float, height: Float, r: Float, g: Float, b: Float, alpha: Float, line: Float = 2f) {
+        rect(x, y, width, line, r, g, b, alpha)
+        rect(x, y + height - line, width, line, r, g, b, alpha)
+        rect(x, y, line, height, r, g, b, alpha)
+        rect(x + width - line, y, line, height, r, g, b, alpha)
+    }
+}

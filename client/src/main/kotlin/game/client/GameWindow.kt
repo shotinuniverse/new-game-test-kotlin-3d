@@ -1,5 +1,7 @@
 package game.client
 
+import game.shared.GameItems
+import game.shared.ShopEntry
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.*
@@ -13,9 +15,31 @@ class GameWindow(private val link: ServerLink?) {
     private val player = Player()
     private var input = PlayerInput()
     private val interactables = mutableListOf<InteractableObject>()
+    private val entities = mutableListOf<CombatEntity>()
     private var displayMessage: String? = null
     private var messageTimer = 0f
     private var isCrouching = false
+    private var lastServerSnapshot: game.shared.WorldSnapshot? = null
+
+    // Лавка и монеты на земле
+    private val merchant = Merchant()
+    private val goldDrops = mutableListOf<GoldDrop>()
+    private var windowHandle = 0L
+
+    // Интерфейс: открытая панель и контекстное меню по правой кнопке
+    private enum class UiMode { NONE, SHOP, INVENTORY }
+    private var uiMode = UiMode.NONE
+    private var cursorX = 0f
+    private var cursorY = 0f
+
+    private class UiRect(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val action: () -> Unit) {
+        fun contains(x: Float, y: Float) = x in x1..x2 && y in y1..y2
+    }
+    private val uiRects = mutableListOf<UiRect>()
+    // Строки инвентаря, чтобы ПКМ нашёл предмет под курсором
+    private val inventoryRows = mutableListOf<Pair<UiRect, Long>>()
+    private class Menu(val invId: Long, val x: Float, val y: Float)
+    private var menu: Menu? = null
 
     fun run() {
         check(glfwInit()) { "Could not initialize GLFW" }
@@ -26,9 +50,11 @@ class GameWindow(private val link: ServerLink?) {
             val baseTitle = "Game - player ${link?.selfId ?: "offline"}"
             window = glfwCreateWindow(960, 640, baseTitle, 0, 0)
             check(window != 0L) { "Could not create an OpenGL window" }
+            windowHandle = window
             glfwMakeContextCurrent(window)
             glfwSwapInterval(1)
             GL.createCapabilities()
+            Ui.init()
             glEnable(GL_DEPTH_TEST)
             glClearColor(0.08f, 0.11f, 0.16f, 1f)
 
@@ -44,8 +70,20 @@ class GameWindow(private val link: ServerLink?) {
                 InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
             )
 
+            // Спавн тестовых крипов
+            spawnCreeps()
+
+            // Сохранённые прогресс, здоровье и положение — с сервера; дальше их считает клиент
+            val server = link
+            server?.snapshot?.players?.find { it.id == server.selfId }?.let { saved ->
+                player.adopt(saved, bonusOfInventory().hp)
+            }
+
             var previous = glfwGetTime()
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
+
+            // Флаг атаки — устанавливается callback'ами, проверяется в main loop
+            var attackPressed = false
 
             glfwSetKeyCallback(window) { _, key, _, action, _ ->
                 if (action == GLFW_PRESS || action == GLFW_REPEAT) {
@@ -60,14 +98,25 @@ class GameWindow(private val link: ServerLink?) {
                             isCrouching = true
                             player.isCrouching = true
                         }
-                        GLFW_KEY_E -> {
-                            val nearby = player.getNearbyInteractable(interactables)
-                            if (nearby != null) {
-                                nearby.interact()
-                                displayMessage = "Взаимодействие с: ${nearby.name}"
-                                messageTimer = 3f
+                        GLFW_KEY_E -> when {
+                            // Открытая панель закрывается той же клавишей, что и открывалась
+                            uiMode != UiMode.NONE -> closeUi()
+                            GameItems.isNearMerchant(player.position.x, player.position.z) -> openUi(UiMode.SHOP)
+                            else -> {
+                                val nearby = player.getNearbyInteractable(interactables)
+                                if (nearby != null) {
+                                    nearby.interact()
+                                    displayMessage = "Взаимодействие с: ${nearby.name}"
+                                    messageTimer = 3f
+                                }
                             }
                         }
+                        GLFW_KEY_I -> when {
+                            uiMode == UiMode.INVENTORY -> closeUi()
+                            uiMode == UiMode.NONE -> openUi(UiMode.INVENTORY)
+                        }
+                        GLFW_KEY_Q -> if (uiMode == UiMode.NONE) attackPressed = true
+                        in GLFW_KEY_1..GLFW_KEY_4 -> if (uiMode == UiMode.SHOP) buyByIndex(key - GLFW_KEY_1)
                     }
                 } else if (action == GLFW_RELEASE) {
                     when (key) {
@@ -84,7 +133,12 @@ class GameWindow(private val link: ServerLink?) {
                     }
                 }
                 if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
-                    glfwSetWindowShouldClose(window, true)
+                    if (uiMode != UiMode.NONE) {
+                        // Esc сначала закрывает панель и только при повторном нажатии — игру
+                        closeUi()
+                    } else {
+                        glfwSetWindowShouldClose(window, true)
+                    }
                 }
                 // Короткое нажатие прыжка запоминаем: если нажатие и отпускание пришли
                 // между кадрами (низкий FPS), прыжок не теряется
@@ -93,14 +147,26 @@ class GameWindow(private val link: ServerLink?) {
 
             var prevMouseX: Float? = null
             glfwSetCursorPosCallback(window) { _, xpos, ypos ->
+                cursorX = xpos.toFloat()
+                cursorY = ypos.toFloat()
                 val px = prevMouseX
-                if (px != null) {
-                    // Только горизонтальная мышь вращает камеру вокруг персонажа.
+                if (px != null && uiMode == UiMode.NONE) {
+                    // Мышь вращает камеру только без панели: в интерфейсе курсор свободный.
                     // Вертикальная игнорируется: это ММО-РПГ, наклона камеры мышью нет.
                     val dx = xpos.toFloat() - px
                     player.yaw += dx * 0.003f
                 }
                 prevMouseX = xpos.toFloat()
+            }
+
+            glfwSetMouseButtonCallback(window) { _, button, action, _ ->
+                if (action == GLFW_PRESS) {
+                    when {
+                        uiMode != UiMode.NONE && button == GLFW_MOUSE_BUTTON_LEFT -> handleUiClick()
+                        uiMode == UiMode.INVENTORY && button == GLFW_MOUSE_BUTTON_RIGHT -> openMenuAtCursor()
+                        uiMode == UiMode.NONE && button == GLFW_MOUSE_BUTTON_RIGHT -> attackPressed = true
+                    }
+                }
             }
 
             var cameraHeightOffset = 2.5f
@@ -118,13 +184,63 @@ class GameWindow(private val link: ServerLink?) {
                 val dt = frameSeconds.coerceAtMost(0.1f)
                 previous = now
 
-                // Положение своего персонажа считает локальная физика (коллизии, прыжок).
-                // Раньше оно каждый кадр затиралось серверным снимком, а сервер про кубы
-                // и высоту не знает — из-за этого проходили кубы и не работал прыжок.
-                player.update(dt, input, interactables)
-                link?.setPose(player.position.x, player.position.y, player.position.z, player.yaw)
+                // Обновление состояния смерти/возрождения
+                player.updateRespawn(dt)
 
-                // FPS в заголовке: видно, тормозит сама игра или компьютер
+                // Бонусы характеристик — из предметов, что игрок держит в инвентаре
+                val bonus = bonusOfInventory()
+                player.applyBonuses(bonus.defense, bonus.damage, bonus.hp)
+
+                // Атака: только без открытой панели
+                if (attackPressed && !player.isDead && uiMode == UiMode.NONE) {
+                    attackPressed = false
+                    val hits = player.attack(entities)
+                    hits.forEach { (entity, damage) ->
+                        entity.addDamageNumber(damage)
+                    }
+                    // Золото с убийства падает монетой на месте крипа
+                    hits.forEach { (entity, _) ->
+                        if (entity.isDead) goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
+                    }
+                    link?.attack()
+                }
+
+                // Если игрок жив и не занят интерфейсом — обычная физика
+                if (!player.isDead && uiMode == UiMode.NONE) {
+                    player.update(dt, input, interactables + merchant)
+                    link?.setPose(player.position.x, player.position.y, player.position.z, player.yaw)
+                } else if (player.isDead) {
+                    // Таймер возрождения — позиция не обновляется
+                    messageTimer = player.respawnTimer
+                    displayMessage = "Возрождение через ${player.respawnTimer.toInt()} сек..."
+                }
+
+                // Обновление крипов
+                for (entity in entities) {
+                    entity.update(dt, player.position)
+
+                    // Крипы атакуют игрока
+                    if (!player.isDead) {
+                        val damage = entity.tryAttack(player)
+                        if (damage > 0) {
+                            player.takeDamage(damage)
+                            if (player.hp <= 0) {
+                                player.hp = 0
+                                player.isDead = true
+                                player.respawnTimer = Player.RESPAWN_TIME
+                            }
+                        }
+                    }
+                }
+
+                // Монеты подобраны при подходе
+                player.pickUpGold(goldDrops)
+
+                // Прогресс, здоровье и смерть клиент считает сам и отдаёт серверу командой
+                // STATE (снимок их не затирает: иначе урон от крипов откатывается, а опыт сбрасывается)
+                link?.setState(player.hp, player.gold, player.xp)
+
+                // FPS в заголовке
                 fpsFrames++
                 fpsSeconds += frameSeconds
                 if (fpsSeconds >= 0.5f) {
@@ -143,6 +259,7 @@ class GameWindow(private val link: ServerLink?) {
                 val camX = player.position.x - sin(player.yaw) * 4f
                 val camY = player.eyeHeight() + cameraHeightOffset
                 val camZ = player.position.z + cos(player.yaw) * 4f
+                val cameraPos = Vector3f(camX, camY, camZ)
 
                 MemoryStack.stackPush().use { stack ->
                     val width = stack.mallocInt(1)
@@ -161,24 +278,19 @@ class GameWindow(private val link: ServerLink?) {
                         glMatrixMode(GL_MODELVIEW)
                         val viewMatrix = Matrix4f()
                         viewMatrix.lookAt(
-                            Vector3f(camX, camY, camZ),
+                            cameraPos,
                             Vector3f(player.position.x, player.eyeHeight(), player.position.z),
                             Vector3f(0f, 1f, 0f)
                         )
                         glLoadMatrixf(viewMatrix.get(matrix))
 
-                        drawScene()
+                        drawScene(cameraPos)
+                        // Интерфейс рисуется до обмена буферов: после него кадр уже показан,
+                        // и нарисованным там управлять нечем
+                        drawUI(width[0], height[0])
                         glfwSwapBuffers(window)
                     }
                 }
-
-                val w = MemoryStack.stackPush().use { stack ->
-                    val w = stack.mallocInt(1)
-                    val h = stack.mallocInt(1)
-                    glfwGetFramebufferSize(window, w, h)
-                    if (w[0] > 0 && h[0] > 0) Triple(w[0], h[0], true) else null
-                }
-                if (w != null) drawUI(w.first, w.second)
 
                 glfwPollEvents()
             }
@@ -188,10 +300,14 @@ class GameWindow(private val link: ServerLink?) {
         }
     }
 
-    private fun drawScene() {
+    private fun drawScene(cameraPos: Vector3f) {
         Chunk.drawAll()
         for (obj in interactables) obj.draw(player.position)
-        player.draw()
+        merchant.draw(player.position)
+        val time = glfwGetTime().toFloat()
+        for (drop in goldDrops) drop.draw(time)
+        for (entity in entities) entity.draw(cameraPos)
+        player.draw(cameraPos)
 
         glBegin(GL_LINES)
         glColor3f(1f, 1f, 0f)
@@ -203,33 +319,379 @@ class GameWindow(private val link: ServerLink?) {
     }
 
     private fun drawUI(windowWidth: Int, windowHeight: Int) {
+        // Пункты интерфейса собираются заново каждый кадр; между кадрами по ним ловятся клики
+        uiRects.clear()
+        inventoryRows.clear()
+
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glDisable(GL_DEPTH_TEST)
+        // Ортопроекция в экранных пикселях, y растёт вниз — как у мыши
         glMatrixMode(GL_PROJECTION)
         glPushMatrix(); glLoadIdentity()
+        glOrtho(0.0, windowWidth.toDouble(), windowHeight.toDouble(), 0.0, -1.0, 1.0)
         glMatrixMode(GL_MODELVIEW)
         glPushMatrix(); glLoadIdentity()
-        glDisable(GL_DEPTH_TEST)
 
-        if (displayMessage != null) {
-            drawCenteredText(displayMessage!!, windowHeight / 2, 48, 1f, 1f, 0.2f)
+        val w = windowWidth.toFloat()
+        val h = windowHeight.toFloat()
+
+        drawHealthBar(h)
+
+        // Золото, уровень и опыт (правый верхний угол)
+        if (!player.isDead) {
+            Ui.text("Золото: ${player.gold}", w - 210f, 20f, 20f, 1f, 0.84f, 0f)
+            Ui.text("Уровень: ${player.level}  Опыт: ${player.xp}", w - 210f, 50f, 15f, 0.6f, 0.8f, 1f)
         }
 
-        val nearby = player.getNearbyInteractable(interactables)
-        if (nearby != null && displayMessage == null) {
-            val pulse = (kotlin.math.sin(glfwGetTime().toFloat() * 4f) * 0.3f + 0.7f)
-            drawCenteredText("Нажмите E: ${nearby.name}", windowHeight - 80, 32, 1f, 1f, pulse)
+        // Сообщение о возрождении (по центру экрана)
+        if (player.isDead) {
+            drawDeathOverlay(w, h)
+            uiCentered(w, "ВЫ МЕРТВЫ", h / 2f - 60f, 44f, 0.85f, 0.12f, 0.12f)
+            uiCentered(w, "Возрождение через ${player.respawnTimer.toInt()} сек...", h / 2f + 4f, 22f, 1f, 0.45f, 0.45f)
         }
 
-        val hudY = 30
-        drawText(20, hudY, 20, "Позиция: ${player.position.x.toInt()}, ${player.position.y.toInt()}, ${player.position.z.toInt()}", 0.7f, 0.7f, 0.9f)
-        drawText(20, hudY + 25, 20, "На земле: ${player.isOnGround()}", 0.7f, 0.7f, 0.9f)
-        drawText(20, hudY + 50, 16, "WASD - движение | Shift - бег | Ctrl - присед | Пробел - прыжок | E - взаимодействие | Мышь - камера | Колёсико - высота", 0.5f, 0.5f, 0.7f)
+        if (displayMessage != null && !player.isDead) {
+            uiCentered(w, displayMessage!!, h / 2f + 60f, 22f, 1f, 1f, 0.3f)
+        }
+
+        // Подсказки о том, что можно сделать рядом
+        val pulse = kotlin.math.sin(glfwGetTime().toFloat() * 4f) * 0.3f + 0.7f
+        if (uiMode == UiMode.NONE && !player.isDead) {
+            if (GameItems.isNearMerchant(player.position.x, player.position.z)) {
+                uiCentered(w, "E: торговать", h - 110f, 20f, 1f, 0.9f, 0.2f, pulse)
+            } else {
+                val nearby = player.getNearbyInteractable(interactables)
+                if (nearby != null && displayMessage == null) {
+                    uiCentered(w, "Нажмите E: ${nearby.name}", h - 110f, 18f, 1f, 1f, pulse)
+                }
+            }
+        }
+
+        // Индикатор атаки (круг вверху по центру)
+        if (!player.isDead) {
+            val cdY = 50f
+            val cdX = w / 2f
+            val cdRadius = 15f
+
+            // Фон круга (серый)
+            Ui.rect(cdX - cdRadius, cdY - cdRadius, cdRadius * 2f, cdRadius * 2f, 0.3f, 0.3f, 0.3f, 0.7f)
+            glColor4f(0.3f, 0.3f, 0.3f, 0.7f)
+            glBegin(GL_TRIANGLE_FAN)
+            glVertex2f(cdX, cdY)
+            for (i in 0..16) {
+                val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / 16f
+                glVertex2f(cdX + kotlin.math.cos(angle) * cdRadius, cdY + kotlin.math.sin(angle) * cdRadius)
+            }
+            glEnd()
+
+            // Перезарядка (жёлтый сектор)
+            if (player.attackCooldown > 0f) {
+                val cdPercent = player.attackCooldown / Player.ATTACK_COOLDOWN
+                glColor4f(0.9f, 0.7f, 0.1f, 0.7f)
+                glBegin(GL_TRIANGLE_FAN)
+                glVertex2f(cdX, cdY)
+                for (i in 0..16) {
+                    val angle = -kotlin.math.PI.toFloat() / 2f + i.toFloat() * 2f * kotlin.math.PI.toFloat() / 16f * cdPercent
+                    if (i.toFloat() * cdPercent <= 1f) {
+                        glVertex2f(cdX + kotlin.math.cos(angle) * cdRadius, cdY + kotlin.math.sin(angle) * cdRadius)
+                    }
+                }
+                glEnd()
+            } else {
+                // Готов к атаке — зелёный
+                glColor4f(0.2f, 0.9f, 0.2f, 0.5f)
+                glBegin(GL_TRIANGLE_FAN)
+                glVertex2f(cdX, cdY)
+                for (i in 0..16) {
+                    val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / 16f
+                    glVertex2f(cdX + kotlin.math.cos(angle) * cdRadius, cdY + kotlin.math.sin(angle) * cdRadius)
+                }
+                glEnd()
+            }
+
+            // Анимация атаки (белая вспышка)
+            val attackProgress = player.getAttackAnimProgress()
+            if (attackProgress > 0f) {
+                glColor4f(1f, 1f, 1f, 0.5f * (1f - attackProgress))
+                glBegin(GL_TRIANGLE_FAN)
+                glVertex2f(cdX, cdY)
+                for (i in 0..16) {
+                    val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / 16f
+                    glVertex2f(cdX + kotlin.math.cos(angle) * cdRadius, cdY + kotlin.math.sin(angle) * cdRadius)
+                }
+                glEnd()
+            }
+        }
+
+        // Подсказка управления
+        Ui.text(
+            "WASD: движение   Мышь: камера   Пробел: прыжок   Shift: бег   Q/ПКМ: атака   E: взаимодействие   I: инвентарь",
+            12f, h - 24f, 14f, 0.7f, 0.7f, 0.85f,
+        )
+
+        // Панели интерфейса поверх подсказок
+        when (uiMode) {
+            UiMode.SHOP -> drawShop()
+            UiMode.INVENTORY -> drawInventory()
+            UiMode.NONE -> {}
+        }
+        drawContextMenu()
 
         glEnable(GL_DEPTH_TEST)
         glMatrixMode(GL_PROJECTION); glPopMatrix()
         glMatrixMode(GL_MODELVIEW); glPopMatrix()
-        glViewport(0, 0, windowWidth, windowHeight)
     }
 
-    private fun drawText(x: Int, y: Int, fontSize: Int, text: String, r: Float, g: Float, b: Float) {}
-    private fun drawCenteredText(text: String, y: Int, fontSize: Int, r: Float, g: Float, b: Float) {}
+    /** Полоска здоровья в левом нижнем углу. */
+    private fun drawHealthBar(windowHeight: Float) {
+        val barX = 20f
+        val barY = windowHeight - 60f
+        val barWidth = 250f
+        val barHeight = 22f
+
+        // Тёмная рамка
+        Ui.rect(barX - 2, barY - 2, barWidth + 4, barHeight + 4, 0f, 0f, 0f, 0.7f)
+
+        // Фон HP (красный)
+        Ui.rect(barX, barY, barWidth, barHeight, 0.5f, 0.1f, 0.1f, 0.85f)
+
+        // HP (зелёный/жёлтый/красный)
+        val hpPercent = player.hp.toFloat() / player.maxHp
+        val (hpR, hpG, hpB) = when {
+            hpPercent > 0.6f -> Triple(0.15f, 0.75f, 0.15f)
+            hpPercent > 0.3f -> Triple(0.85f, 0.75f, 0.1f)
+            else -> Triple(0.8f, 0.15f, 0.15f)
+        }
+        Ui.rect(barX, barY, barWidth * hpPercent, barHeight, hpR, hpG, hpB, 0.9f)
+
+        // Значение здоровья прямо на полоске
+        Ui.text("${player.hp} / ${player.maxHp}", barX + 10, barY + 4, 15f, 1f, 1f, 1f)
+    }
+
+    /** Красная виньетка при смерти. */
+    private fun drawDeathOverlay(w: Float, h: Float) {
+        // Полупрозрачный красный слой
+        val pulse = kotlin.math.sin(glfwGetTime().toFloat() * 2f) * 0.05f + 0.15f
+        Ui.rect(0f, 0f, w, h, 0.6f, 0.05f, 0.05f, pulse)
+    }
+
+    /** Строка по центру экрана. */
+    private fun uiCentered(w: Float, text: String, y: Float, px: Float, r: Float, g: Float, b: Float, alpha: Float = 1f) {
+        Ui.text(text, w / 2f - Ui.textWidth(text, px) / 2f, y, px, r, g, b, alpha)
+    }
+
+    // === Лавка и инвентарь ===
+
+    /** Показывает панель: курсор становится обычным, камера и физика замирают. */
+    private fun openUi(mode: UiMode) {
+        uiMode = mode
+        menu = null
+        glfwSetInputMode(windowHandle, GLFW_CURSOR, GLFW_CURSOR_NORMAL)
+    }
+
+    private fun closeUi() {
+        uiMode = UiMode.NONE
+        menu = null
+        glfwSetInputMode(windowHandle, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
+    }
+
+    /** Тип предмета из инвентаря по строке инвентаря; null, если не найден. */
+    private fun itemTypeOf(invId: Long): String? {
+        val link = link ?: return null
+        val entry = link.snapshot.inventory.find { it.invId == invId } ?: return null
+        return link.snapshot.shop.find { it.itemId == entry.itemId }?.type
+    }
+
+    private fun shopEntryOf(invId: Long): game.shared.ShopEntry? {
+        val link = link ?: return null
+        val entry = link.snapshot.inventory.find { it.invId == invId } ?: return null
+        return link.snapshot.shop.find { it.itemId == entry.itemId }
+    }
+
+    /** Бонусы характеристик от предметов, что игрок держит: защита, урон, здоровье. */
+    private fun bonusOfInventory(): game.shared.GameItems.Stats {
+        val link = link ?: return game.shared.GameItems.Stats.NONE
+        val shop = link.snapshot.shop
+        return game.shared.GameItems.bonusOf(
+            link.snapshot.inventory.mapNotNull { entry -> shop.find { it.itemId == entry.itemId }?.type },
+        )
+    }
+
+    private fun buyByIndex(index: Int) {
+        val entry = link?.snapshot?.shop?.getOrNull(index) ?: return
+        if (player.gold < entry.price) {
+            displayMessage = "Не хватает золота"
+            messageTimer = 2f
+            return
+        }
+        if (link?.buy(entry.itemId) == true) {
+            player.gold -= entry.price
+            displayMessage = "Куплено: ${entry.name}"
+            messageTimer = 2f
+        } else {
+            displayMessage = "Покупка не удалась"
+            messageTimer = 2f
+        }
+    }
+
+    private fun useItem(invId: Long) {
+        val type = itemTypeOf(invId) ?: return
+        val restored = player.heal(game.shared.GameItems.statsOf(type).heal)
+        displayMessage = if (restored > 0) "Восстановлено $restored здоровья" else "Здоровье уже полное"
+        messageTimer = 2f
+        link?.use(invId)
+        menu = null
+    }
+
+    private fun sellItem(invId: Long) {
+        val entry = shopEntryOf(invId) ?: return
+        if (link?.sell(invId) == true) {
+            player.gold += entry.sellPrice
+            displayMessage = "Продано: +${entry.sellPrice} золота"
+            messageTimer = 2f
+        }
+        menu = null
+    }
+
+    private fun dropItem(invId: Long) {
+        link?.drop(invId)
+        menu = null
+    }
+
+    /** Левый клик: пункт меню или панель; клик мимо меню закрывает его. */
+    private fun handleUiClick() {
+        val hit = uiRects.lastOrNull { it.contains(cursorX, cursorY) }
+        if (hit != null) hit.action() else menu = null
+    }
+
+    /** Правый клик по предмету инвентаря открывает меню действий у курсора. */
+    private fun openMenuAtCursor() {
+        val row = inventoryRows.lastOrNull { it.first.contains(cursorX, cursorY) } ?: return
+        menu = Menu(row.second, cursorX, cursorY)
+    }
+
+    private class MenuOption(val label: String, val action: () -> Unit)
+
+    private fun menuOptions(invId: Long): List<MenuOption> {
+        val type = itemTypeOf(invId) ?: return emptyList()
+        val options = mutableListOf<MenuOption>()
+        if (game.shared.GameItems.isConsumable(type)) {
+            options += MenuOption("Использовать") { useItem(invId) }
+        }
+        val sellPrice = shopEntryOf(invId)?.sellPrice ?: 0
+        options += MenuOption("Продать (+$sellPrice золота)") { sellItem(invId) }
+        options += MenuOption("Удалить") { dropItem(invId) }
+        options += MenuOption("Выйти") { menu = null }
+        return options
+    }
+
+    /** Меню действий над предметом: использовать, продать, удалить, выйти. */
+    private fun drawContextMenu() {
+        val open = menu ?: return
+        val options = menuOptions(open.invId)
+        if (options.isEmpty()) {
+            menu = null
+            return
+        }
+        val width = 210f
+        val height = options.size * 34f + 6f
+        val x = open.x.coerceIn(0f, 960f - width)
+        val y = open.y.coerceIn(0f, 640f - height)
+        Ui.rect(x, y, width, height, 0.06f, 0.08f, 0.12f, 0.97f)
+        Ui.frame(x, y, width, height, 1f, 0.84f, 0f, 0.8f)
+        options.forEachIndexed { index, option ->
+            val oy = y + 4f + index * 34f
+            Ui.rect(x + 4f, oy, width - 8f, 30f, 0.14f, 0.19f, 0.27f, 0.95f)
+            Ui.text(option.label, x + 14f, oy + 7f, 16f, 1f, 1f, 1f)
+            uiRects += UiRect(x + 4f, oy, x + width - 4f, oy + 30f, option.action)
+        }
+    }
+
+    /** Панель лавки: каталог с ценами; покупка — кликом или клавишами 1-4. */
+    private fun drawShop() {
+        val x = 580f
+        val y = 30f
+        val width = 350f
+        val height = 580f
+        Ui.rect(x, y, width, height, 0.05f, 0.07f, 0.1f, 0.93f)
+        Ui.frame(x, y, width, height, 1f, 0.84f, 0f, 0.9f)
+        Ui.text("Лавка торговца", x + 16f, y + 12f, 24f, 1f, 0.84f, 0f)
+        Ui.text("Золото: ${player.gold}", x + 16f, y + 48f, 17f, 1f, 0.84f, 0f)
+
+        val shop = link?.snapshot?.shop ?: emptyList()
+        if (shop.isEmpty()) {
+            Ui.text("Каталог загружается...", x + 16f, y + 84f, 16f, 0.7f, 0.7f, 0.8f)
+            return
+        }
+        shop.forEachIndexed { index, entry ->
+            val rowY = y + 80f + index * 82f
+            Ui.rect(x + 10f, rowY, width - 20f, 74f, 0.12f, 0.16f, 0.23f, 0.95f)
+            Ui.frame(x + 10f, rowY, width - 20f, 74f, 0.35f, 0.3f, 0.15f, 0.9f)
+            Ui.text("${index + 1}. ${entry.name}", x + 22f, rowY + 8f, 18f, 1f, 1f, 1f)
+            Ui.text(game.shared.GameItems.descriptionOf(entry.type), x + 22f, rowY + 34f, 13f, 0.65f, 0.78f, 0.95f)
+            val affordable = player.gold >= entry.price
+            Ui.text(
+                "${entry.price} золота", x + 22f, rowY + 52f, 15f,
+                if (affordable) 1f else 0.9f, if (affordable) 0.84f else 0.35f, if (affordable) 0.1f else 0.3f,
+            )
+            uiRects += UiRect(x + 10f, rowY, x + width - 10f, rowY + 74f) { buyByIndex(index) }
+        }
+
+        val hintsY = y + 80f + shop.size * 82f + 12f
+        Ui.text("1-4 или клик: купить", x + 16f, hintsY, 15f, 0.8f, 0.8f, 0.9f)
+        Ui.text("Esc/E: выйти", x + 16f, hintsY + 24f, 15f, 0.6f, 0.6f, 0.7f)
+    }
+
+    /** Панель инвентаря: предметы игрока и его баланс. */
+    private fun drawInventory() {
+        val x = 30f
+        val y = 30f
+        val width = 350f
+        val height = 580f
+        Ui.rect(x, y, width, height, 0.05f, 0.07f, 0.1f, 0.93f)
+        Ui.frame(x, y, width, height, 0.6f, 0.8f, 1f, 0.9f)
+        Ui.text("Инвентарь", x + 16f, y + 12f, 24f, 0.6f, 0.8f, 1f)
+        Ui.text("Золото: ${player.gold}", x + 16f, y + 48f, 17f, 1f, 0.84f, 0f)
+
+        val link = link
+        val inventory = link?.snapshot?.inventory ?: emptyList()
+        val shop = link?.snapshot?.shop ?: emptyList()
+        if (inventory.isEmpty()) {
+            Ui.text("Пусто", x + 16f, y + 84f, 16f, 0.6f, 0.6f, 0.7f)
+        }
+        inventory.forEachIndexed { index, entry ->
+            val shopItem = shop.find { it.itemId == entry.itemId }
+            val rowY = y + 80f + index * 72f
+            Ui.rect(x + 10f, rowY, width - 20f, 64f, 0.12f, 0.16f, 0.23f, 0.95f)
+            Ui.frame(x + 10f, rowY, width - 20f, 64f, 0.2f, 0.3f, 0.4f, 0.9f)
+            Ui.text("${index + 1}. ${shopItem?.name ?: "?"}", x + 22f, rowY + 8f, 17f, 1f, 1f, 1f)
+            val description = buildString {
+                append(shopItem?.let { game.shared.GameItems.descriptionOf(it.type) } ?: "")
+                if (shopItem != null && game.shared.GameItems.isConsumable(shopItem.type)) append("  [ПКМ: использовать]")
+            }
+            Ui.text(description, x + 22f, rowY + 34f, 13f, 0.65f, 0.78f, 0.95f)
+            val rect = UiRect(x + 10f, rowY, x + width - 10f, rowY + 64f) {}
+            uiRects += rect
+            inventoryRows += rect to entry.invId
+        }
+
+        val hintsY = y + 80f + inventory.size * 72f + 12f
+        Ui.text("ПКМ по предмету: меню", x + 16f, hintsY, 15f, 0.8f, 0.8f, 0.9f)
+        Ui.text("Esc/I: выйти", x + 16f, hintsY + 24f, 15f, 0.6f, 0.6f, 0.7f)
+    }
+
+    private fun spawnCreeps() {
+        val creepPositions = listOf(
+            Pair(5f, 0f), Pair(-5f, 0f),
+        )
+        for ((cx, cz) in creepPositions) {
+            val entity = CombatEntity().apply {
+                position.set(cx, 0f, cz)
+                hp = 80
+                maxHp = 80
+            }
+            entities.add(entity)
+        }
+    }
 }
