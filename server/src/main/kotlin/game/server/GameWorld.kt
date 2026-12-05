@@ -1,12 +1,18 @@
 package game.server
 
+import game.server.entities.Inventory
 import game.server.entities.MovementLog
+import game.server.repositories.InventoryRepository
+import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
 import game.server.entities.Player
 import game.shared.EntitySnapshot
+import game.shared.GameItems
+import game.shared.InventoryEntry
 import game.shared.Leveling
 import game.shared.PlayerSnapshot
+import game.shared.ShopEntry
 import game.shared.WorldSnapshot
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
@@ -19,6 +25,8 @@ import kotlin.math.sin
 class GameWorld(
     private val playerRepo: PlayerRepository,
     private val movementLogRepo: MovementLogRepository,
+    private val itemRepo: ItemRepository,
+    private val inventoryRepo: InventoryRepository,
 ) {
     private val players = LinkedHashMap<Long, SimPlayer>()
     private val entities = LinkedHashMap<Long, SimEntity>()
@@ -27,6 +35,15 @@ class GameWorld(
     private var clock: () -> Long = System::nanoTime
     // Время последней уборки лога движения по clock(); null — уборки ещё не было
     private var lastLogPruneAt: Long? = null
+    // Каталог лавки читается из базы один раз: товары не меняются, а снимок строится часто
+    private var shopCache: List<SimShopItem>? = null
+    // Инвентарь игрока в памяти — зеркало таблицы inventory, пока игрок в игре
+    private val inventories = HashMap<Long, MutableList<SimItem>>()
+
+    private fun shopItems(): List<SimShopItem> =
+        shopCache ?: itemRepo.findAll()
+            .map { SimShopItem(it.id, it.type, it.name, it.price) }
+            .also { shopCache = it }
 
     @Transactional
     fun login(username: String): Player? {
@@ -62,9 +79,14 @@ class GameWorld(
             playerRepo.findById(playerId).orElse(null) ?: return null
         }
 
+        // Инвентарь игрока из базы; бонусы к характеристикам выводятся из его предметов
+        val catalog = shopItems()
+        val items = inventoryRepo.findByPlayerId(dbPlayer.id).mapNotNull { row ->
+            catalog.find { it.id == row.itemId }?.let { SimItem(row.id, it.id, it.type) }
+        }.toMutableList()
         // Прогресс (золото, опыт, уровень) загружается из БД; hp вне диапазона
         // (например, 0 — игрок вышел мёртвым) значит «лечимся полностью»
-        val maxHp = Leveling.maxHp(dbPlayer.level)
+        val maxHp = maxHpFor(dbPlayer.level, items)
         val hp = dbPlayer.hp.takeIf { it in 1..maxHp } ?: maxHp
         val player = SimPlayer(
             id = dbPlayer.id,
@@ -85,6 +107,7 @@ class GameWorld(
             diedAt = 0L,
         )
         players[player.id] = player
+        inventories[player.id] = items
 
         // Спавн крипов если их ещё нет
         if (entities.isEmpty()) {
@@ -174,6 +197,85 @@ class GameWorld(
         return true
     }
 
+    /** Исход сделки: новый снимок либо причина отказа — её текст увидит клиент. */
+    sealed interface Outcome {
+        data class Ok(val snapshot: WorldSnapshot) : Outcome
+        data class Refused(val reason: String) : Outcome
+    }
+
+    /** Купить товар у торговца: золото списывается, предмет кладётся в инвентарь (и в базу). */
+    @Transactional
+    fun buy(playerId: Long, itemId: Long): Outcome {
+        updateWorld()
+        val player = players[playerId] ?: return Outcome.Refused("Unknown player")
+        val item = shopItems().find { it.id == itemId } ?: return Outcome.Refused("Unknown item")
+        if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
+        if (player.gold < item.price) return Outcome.Refused("Not enough gold")
+
+        val row = inventoryRepo.save(Inventory(playerId = playerId, itemId = item.id))
+        inventories.getOrPut(playerId) { mutableListOf() } += SimItem(row.id, item.id, item.type)
+        player.gold -= item.price
+        saveProgress(player)
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    /** Использовать расходник (зелье): строка инвентаря расходуется, эффект лечит клиент. */
+    @Transactional
+    fun use(playerId: Long, invId: Long): Outcome {
+        updateWorld()
+        val player = players[playerId] ?: return Outcome.Refused("Unknown player")
+        val item = inventories[playerId]?.find { it.id == invId } ?: return Outcome.Refused("No such item")
+        if (!GameItems.isConsumable(item.type)) return Outcome.Refused("Item is not consumable")
+
+        takeItem(playerId, invId)
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    /** Продать предмет торговцу за половину цены. */
+    @Transactional
+    fun sell(playerId: Long, invId: Long): Outcome {
+        updateWorld()
+        val player = players[playerId] ?: return Outcome.Refused("Unknown player")
+        if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
+        val item = takeItem(playerId, invId) ?: return Outcome.Refused("No such item")
+
+        player.gold += GameItems.sellPrice(shopItems().find { it.id == item.itemId }?.price ?: 0)
+        clampHp(player)
+        saveProgress(player)
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    /** Выбросить предмет — без возврата золота. */
+    @Transactional
+    fun drop(playerId: Long, invId: Long): Outcome {
+        updateWorld()
+        val player = players[playerId] ?: return Outcome.Refused("Unknown player")
+        takeItem(playerId, invId) ?: return Outcome.Refused("No such item")
+
+        clampHp(player)
+        saveProgress(player)
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    /** Убирает предмет из инвентаря игрока (из базы и из памяти); null, если такого у него нет. */
+    private fun takeItem(playerId: Long, invId: Long): SimItem? {
+        val items = inventories[playerId] ?: return null
+        val item = items.find { it.id == invId } ?: return null
+        inventoryRepo.deleteById(invId)
+        items.remove(item)
+        return item
+    }
+
+    /** Максимальное здоровье уровня плюс бонусы от предметов игрока. */
+    private fun maxHpFor(level: Int, items: List<SimItem>): Int =
+        Leveling.maxHp(level) + GameItems.bonusOf(items.map { it.type }).hp
+
+    /** После потери предмета здоровье не должно оставаться выше нового максимума. */
+    private fun clampHp(player: SimPlayer) {
+        player.maxHp = maxHpFor(player.level, inventories[player.id] ?: emptyList())
+        if (player.hp > player.maxHp) player.hp = player.maxHp
+    }
+
     /** Итог боя сообщает клиент (урон и награды считаются у него локально): сервер
      * хранит это, показывает остальным и пишет в базу. Уровень выводится из опыта. */
     @Transactional
@@ -183,7 +285,7 @@ class GameWorld(
         player.gold = gold.coerceAtLeast(0)
         player.xp = xp.coerceIn(0, Leveling.xpForLevel(Leveling.MAX_LEVEL))
         player.level = Leveling.levelForXp(player.xp)
-        player.maxHp = Leveling.maxHp(player.level)
+        player.maxHp = maxHpFor(player.level, inventories[playerId] ?: emptyList())
         player.hp = hp.coerceIn(0, player.maxHp)
         if (player.hp <= 0) {
             if (!player.isDead) {
@@ -279,6 +381,7 @@ class GameWorld(
     @Transactional
     fun leave(playerId: Long): Boolean {
         val player = players.remove(playerId)
+        inventories.remove(playerId)
         // Прогресс сохраняется и при выходе: hp мог измениться без убийств
         if (player != null) saveProgress(player)
         return true
@@ -335,7 +438,14 @@ class GameWorld(
                 isDead = entity.isDead,
             )
         },
+        // Каталог лавки — всем, инвентарь — только тому, кто спросил
+        shop = shopItems().map { ShopEntry(it.id, it.type, it.name, it.price) },
+        inventory = inventories[selfId]?.map { InventoryEntry(it.id, it.itemId) } ?: emptyList(),
     )
+
+    private class SimItem(val id: Long, val itemId: Long, val type: String)
+
+    private class SimShopItem(val id: Long, val type: String, val name: String, val price: Int)
 
     private class SimPlayer(
         val id: Long,

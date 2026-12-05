@@ -21,6 +21,8 @@ class Player {
         const val ATTACK_COOLDOWN = 0.5f
         // То же правило, что и на сервере, — см. Leveling.RESPAWN_SECONDS
         const val RESPAWN_TIME = Leveling.RESPAWN_SECONDS
+        // Монету подбираем, подойдя вплотную
+        const val GOLD_PICKUP_RANGE = 1.3f
 
         // Здоровье и урон растут с уровнем — правила в game.shared.Leveling
         const val LEVEL_UP_EFFECT_TIME = 1.5f
@@ -42,6 +44,10 @@ class Player {
     var xp = 0
     var isDead = false
     var respawnTimer = 0f
+    // Бонусы от предметов в инвентаре: защита гасит урон, урон и здоровье прибавляются
+    var defense = 0
+    var damageBonus = 0
+    var hpBonus = 0
 
     // Таймер эффекта повышения уровня
     private var levelUpEffectTime = 0f
@@ -80,7 +86,8 @@ class Player {
         attackAnimTime = 0f
         attackCooldown = ATTACK_COOLDOWN
 
-        val damage = Leveling.attackDamage(level)
+        // Урон растёт с уровнем и от предметов (меч, кольцо)
+        val damage = Leveling.attackDamage(level) + damageBonus
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -95,8 +102,7 @@ class Player {
                 if (entity.hp <= 0) {
                     entity.isDead = true
                     entity.deathTime = 0f
-                    // Награда за убийство: золото сразу, опыт — с проверкой уровня
-                    gold += CombatEntity.GOLD_REWARD
+                    // Опыт — сразу, а золото с крипа падает монетой (её подбирают на месте)
                     gainXp(CombatEntity.XP_REWARD)
                 }
             }
@@ -110,7 +116,7 @@ class Player {
         val newLevel = Leveling.levelForXp(xp)
         if (newLevel > level) {
             level = newLevel
-            maxHp = Leveling.maxHp(level)
+            maxHp = Leveling.maxHp(level) + hpBonus
             hp = maxHp
             levelUpEffectTime = LEVEL_UP_EFFECT_TIME
         }
@@ -118,17 +124,61 @@ class Player {
 
     /**
      * Берёт с сервера сохранённые прогресс, здоровье и положение: игрок, зашедший
-     * снова, продолжает с того же места. Вызывается один раз при входе. Дальше
-     * прогресс, здоровье и смерть клиент считает сам и отдаёт серверу командой STATE.
+     * снова, продолжает с того же места. Вызывается один раз при входе; [itemHpBonus] —
+     * прибавка здоровья от предметов в инвентаре, чтобы максимум сошёлся с сервером.
+     * Дальше прогресс, здоровье и смерть клиент считает сам и отдаёт серверу командой STATE.
      */
-    fun adopt(saved: PlayerSnapshot) {
-        maxHp = saved.maxHp
-        hp = saved.hp
+    fun adopt(saved: PlayerSnapshot, itemHpBonus: Int = 0) {
         level = saved.level
+        hpBonus = itemHpBonus
+        maxHp = Leveling.maxHp(level) + hpBonus
+        hp = saved.hp.coerceIn(0, maxHp)
         gold = saved.gold
         xp = saved.xp
         position.set(saved.x, saved.y, saved.z)
         yaw = saved.yaw
+    }
+
+    /**
+     * Пересчитывает бонусы от предметов, которые игрок держит. Предмет, добавивший
+     * здоровья, на столько же подлечивает; без него здоровье не бывает выше максимума.
+     */
+    fun applyBonuses(defense: Int, damage: Int, hp: Int) {
+        this.defense = defense
+        damageBonus = damage
+        hpBonus = hp
+        val newMax = Leveling.maxHp(level) + hp
+        if (newMax > maxHp) this.hp += newMax - maxHp
+        maxHp = newMax
+        if (this.hp > maxHp) this.hp = maxHp
+    }
+
+    /** Урон по игроку: защита гасит его, но удар всегда снимает хотя бы 1. Возвращает снятое. */
+    fun takeDamage(raw: Int): Int {
+        val dealt = maxOf(1, raw - defense)
+        hp = maxOf(0, hp - dealt)
+        return dealt
+    }
+
+    /** Лечение не выше максимума; возвращает то, что реально восстановилось. */
+    fun heal(amount: Int): Int {
+        val restored = (maxHp - hp).coerceIn(0, amount)
+        hp += restored
+        return restored
+    }
+
+    /** Подбирает монеты, на которые игрок наступил; возвращает подобранное золото. */
+    fun pickUpGold(drops: MutableList<GoldDrop>): Int {
+        var collected = 0
+        drops.removeAll { drop ->
+            val dx = drop.position.x - position.x
+            val dz = drop.position.z - position.z
+            val reached = dx * dx + dz * dz <= GOLD_PICKUP_RANGE * GOLD_PICKUP_RANGE
+            if (reached) collected += drop.amount
+            reached
+        }
+        gold += collected
+        return collected
     }
 
     /**

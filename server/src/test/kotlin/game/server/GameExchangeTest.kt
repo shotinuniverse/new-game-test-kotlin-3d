@@ -1,6 +1,10 @@
 package game.server
 
+import game.server.entities.Inventory
+import game.server.entities.Item
 import game.server.entities.Player
+import game.server.repositories.InventoryRepository
+import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
 import game.shared.GameProtocol
@@ -22,8 +26,11 @@ class GameExchangeTest {
     private val clock = AtomicLong(1_000_000_000L)
     private val nextPlayerId = AtomicLong()
     private val dbPlayers = LinkedHashMap<Long, game.server.entities.Player>()
+    private val dbInventory = LinkedHashMap<Long, Inventory>()
+    private val nextInvId = AtomicLong()
     private val logPrunes = mutableListOf<ZonedDateTime>()
-    private val world = GameWorld(playerRepo(), movementLogRepo()).also { it.setClockForTest(clock::get) }
+    private val world = GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo())
+        .also { it.setClockForTest(clock::get) }
     private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
 
     @Test
@@ -178,6 +185,101 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `buy takes gold and the item stays in the inventory across rejoin`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        // Торговец стоит в (0, 10), подходим к нему
+        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        exchange(GameProtocol.stateRequest(me, 100, 200, 0))
+
+        // Первая покупка: списано 100, в инвентаре броня
+        val bought = snapshot(exchange(GameProtocol.buyRequest(me, 1)))
+        assertEquals(100, bought.players.first { it.id == me }.gold)
+        assertEquals(listOf(1L), bought.inventory.map { it.itemId })
+        assertEquals(1, bought.inventory.size)
+
+        // Вторая: ещё 100 — инвентарь хранит отдельную строку на каждый предмет
+        val second = snapshot(exchange(GameProtocol.buyRequest(me, 1)))
+        assertEquals(0, second.players.first { it.id == me }.gold)
+        assertEquals(2, second.inventory.size)
+
+        // Денег больше нет — торговец отказывает
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.buyRequest(me, 1)))
+            .andExpect(status().isBadRequest)
+
+        // Инвентарь — в базе: после перезахода предметы на месте
+        exchange(GameProtocol.leaveRequest(me))
+        val rejoined = snapshot(exchange(GameProtocol.joinRequest(me)))
+        assertEquals(2, rejoined.inventory.size)
+        assertTrue(rejoined.inventory.all { it.itemId == 1L })
+    }
+
+    @Test
+    fun `sell refunds half the price but only near the merchant`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        exchange(GameProtocol.stateRequest(me, 100, 200, 0))
+        val bought = snapshot(exchange(GameProtocol.buyRequest(me, 2)))
+        assertEquals(50, bought.players.first { it.id == me }.gold)
+        val invId = bought.inventory.single().invId
+
+        // Далеко от торговца продать нельзя
+        exchange(GameProtocol.poseRequest(me, 20f, 0f, 20f, 0f))
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.sellRequest(me, invId)))
+            .andExpect(status().isBadRequest)
+
+        // У прилавка — половина цены
+        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        val sold = snapshot(exchange(GameProtocol.sellRequest(me, invId)))
+        assertEquals(50 + 75, sold.players.first { it.id == me }.gold)
+        assertTrue(sold.inventory.isEmpty())
+    }
+
+    @Test
+    fun `using a potion consumes it and leaves healing to the client`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        exchange(GameProtocol.stateRequest(me, 40, 100, 0))
+        val bought = snapshot(exchange(GameProtocol.buyRequest(me, 3)))
+        assertEquals(50, bought.players.first { it.id == me }.gold)
+        val invId = bought.inventory.single().invId
+
+        // Сервер только расходует предмет: лечение считает клиент
+        val used = snapshot(exchange(GameProtocol.useRequest(me, invId)))
+        assertTrue(used.inventory.isEmpty())
+        assertEquals(40, used.players.first { it.id == me }.hp)
+        // Повторно использовать нечего
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.useRequest(me, invId)))
+            .andExpect(status().isBadRequest)
+    }
+
+    @Test
+    fun `drop removes the item without any refund`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        exchange(GameProtocol.stateRequest(me, 100, 200, 0))
+        val bought = snapshot(exchange(GameProtocol.buyRequest(me, 4)))
+        assertEquals(0, bought.players.first { it.id == me }.gold)
+        val invId = bought.inventory.single().invId
+
+        val dropped = snapshot(exchange(GameProtocol.dropRequest(me, invId)))
+        assertTrue(dropped.inventory.isEmpty())
+        assertEquals(0, dropped.players.first { it.id == me }.gold)
+    }
+
+    @Test
+    fun `trade commands with unknown players or items are rejected`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.buyRequest(99L, 1L)))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.buyRequest(me, 99L)))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.useRequest(me, 42L)))
+            .andExpect(status().isBadRequest)
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("BUY $me x"))
+            .andExpect(status().isBadRequest)
+    }
+
+    @Test
     fun `movement log is pruned of day-old rows at most once an hour`() {
         val me = snapshot(exchange("JOIN")).selfId
         // Первая уборка — при первом же обращении к миру
@@ -297,6 +399,37 @@ class GameExchangeTest {
                 0
             }
             else -> error("$method is not stubbed")
+        }
+    }
+
+    // Каталог из миграции V5: те же четыре предмета с теми же ценами
+    private fun itemRepo(): ItemRepository = stub(ItemRepository::class.java) { method, args ->
+        when (method) {
+            "findAll" -> listOf(
+                Item(id = 1, name = "Броня", type = "armor", price = 100),
+                Item(id = 2, name = "Меч", type = "sword", price = 150),
+                Item(id = 3, name = "Зелье здоровья", type = "potion", price = 50),
+                Item(id = 4, name = "Кольцо", type = "ring", price = 200),
+            )
+            else -> error("$method is not stubbed: ${args?.contentToString()}")
+        }
+    }
+
+    // Инвентарь в карте: save выдаёт id, deleteById удаляет, findByPlayerId фильтрует
+    private fun inventoryRepo(): InventoryRepository = stub(InventoryRepository::class.java) { method, args ->
+        when (method) {
+            "save" -> {
+                val row = args!![0] as Inventory
+                val saved = if (row.id == 0L) row.copy(id = nextInvId.incrementAndGet()) else row
+                dbInventory[saved.id] = saved
+                saved
+            }
+            "deleteById" -> {
+                dbInventory.remove(args!![0] as Long)
+                Unit
+            }
+            "findByPlayerId" -> dbInventory.values.filter { it.playerId == args!![0] as Long }
+            else -> error("$method is not stubbed: ${args?.contentToString()}")
         }
     }
 

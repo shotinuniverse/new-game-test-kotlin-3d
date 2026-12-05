@@ -66,16 +66,27 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     fun attack(targetId: Long? = null) {
         try {
             val body = post(GameProtocol.attackRequest(selfId, targetId))
-            val parsed = GameProtocol.parseSnapshot(body)
-            snapshot = parsed
-            // Обновляем состояние игрока
-            val self = parsed.players.find { it.id == selfId }
-            if (self != null) {
-                // Состояние обновится через snapshot
-            }
+            snapshot = GameProtocol.parseSnapshot(body)
         } catch (e: Exception) {
             System.err.println("Attack failed: ${e.message}")
         }
+    }
+
+    /** Сделки с торговцем: успех обновляет снимок (в нём новый инвентарь), отказ — false. */
+    fun buy(itemId: Long): Boolean = trade("Buy") { GameProtocol.buyRequest(selfId, itemId) }
+
+    fun use(invId: Long): Boolean = trade("Use") { GameProtocol.useRequest(selfId, invId) }
+
+    fun sell(invId: Long): Boolean = trade("Sell") { GameProtocol.sellRequest(selfId, invId) }
+
+    fun drop(invId: Long): Boolean = trade("Drop") { GameProtocol.dropRequest(selfId, invId) }
+
+    private inline fun trade(what: String, request: () -> String): Boolean = try {
+        snapshot = GameProtocol.parseSnapshot(post(request()))
+        true
+    } catch (e: Exception) {
+        System.err.println("$what failed: ${e.message}")
+        false
     }
 
     fun startSync() {

@@ -29,10 +29,23 @@ data class EntitySnapshot(
     val isDead: Boolean = false,
 )
 
+/**
+ * Товар в лавке: строка каталога из базы. Эффекты клиент и сервер выводят из типа —
+ * см. game.shared.GameItems. Торговец покупает обратно за половину цены.
+ */
+data class ShopEntry(val itemId: Long, val type: String, val name: String, val price: Int) {
+    val sellPrice: Int get() = GameItems.sellPrice(price)
+}
+
+/** Предмет в инвентаре игрока: строка инвентаря в базе и id товара из каталога. */
+data class InventoryEntry(val invId: Long, val itemId: Long)
+
 data class WorldSnapshot(
     val selfId: Long,
     val players: List<PlayerSnapshot>,
     val entities: List<EntitySnapshot> = emptyList(),
+    val shop: List<ShopEntry> = emptyList(),
+    val inventory: List<InventoryEntry> = emptyList(),
 )
 
 sealed class ClientCommand {
@@ -51,6 +64,14 @@ sealed class ClientCommand {
     data class Pose(val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float) : ClientCommand()
     /** Итог боя: его весь считает клиент (крипы и награды локальны) и сообщает серверу. */
     data class State(val playerId: Long, val hp: Int, val gold: Int, val xp: Int) : ClientCommand()
+    /** Купить товар у торговца. */
+    data class Buy(val playerId: Long, val itemId: Long) : ClientCommand()
+    /** Использовать предмет из инвентаря (эффект применяет клиент, сервер убирает строку). */
+    data class Use(val playerId: Long, val invId: Long) : ClientCommand()
+    /** Продать предмет торговцу за половину цены. */
+    data class Sell(val playerId: Long, val invId: Long) : ClientCommand()
+    /** Выбросить предмет без возврата золота. */
+    data class Drop(val playerId: Long, val invId: Long) : ClientCommand()
     data class Attack(val playerId: Long, val targetId: Long? = null) : ClientCommand()
     data class Leave(val playerId: Long) : ClientCommand()
 }
@@ -83,6 +104,14 @@ object GameProtocol {
     fun stateRequest(playerId: Long, hp: Int, gold: Int, xp: Int): String =
         "STATE $playerId $hp $gold $xp"
 
+    fun buyRequest(playerId: Long, itemId: Long): String = "BUY $playerId $itemId"
+
+    fun useRequest(playerId: Long, invId: Long): String = "USE $playerId $invId"
+
+    fun sellRequest(playerId: Long, invId: Long): String = "SELL $playerId $invId"
+
+    fun dropRequest(playerId: Long, invId: Long): String = "DROP $playerId $invId"
+
     fun attackRequest(playerId: Long, targetId: Long? = null): String =
         if (targetId != null) "ATTACK $playerId $targetId" else "ATTACK $playerId"
 
@@ -99,6 +128,10 @@ object GameProtocol {
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
             "STATE" -> parseState(parts)
+            "BUY" -> twoIds(parts) { id, arg -> ClientCommand.Buy(id, arg) }
+            "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
+            "SELL" -> twoIds(parts) { id, arg -> ClientCommand.Sell(id, arg) }
+            "DROP" -> twoIds(parts) { id, arg -> ClientCommand.Drop(id, arg) }
             "ATTACK" -> parseAttack(parts)
             "LEAVE" -> {
                 if (parts.size != 2) return null
@@ -171,6 +204,26 @@ object GameProtocol {
             append(' ')
             append(if (entity.isDead) "1" else "0")
         }
+        // Каталог лавки и инвентарь этого игрока
+        for (item in snapshot.shop) {
+            append('\n')
+            // Имя — последнее поле: в нём могут быть пробелы
+            append("S ")
+            append(item.itemId)
+            append(' ')
+            append(item.price)
+            append(' ')
+            append(item.type)
+            append(' ')
+            append(item.name)
+        }
+        for (entry in snapshot.inventory) {
+            append('\n')
+            append("I ")
+            append(entry.invId)
+            append(' ')
+            append(entry.itemId)
+        }
     }
 
     fun parseSnapshot(message: String): WorldSnapshot {
@@ -179,6 +232,8 @@ object GameProtocol {
         val selfId = lines[0].toLongOrNull() ?: error("Snapshot id is not a number")
         val players = mutableListOf<PlayerSnapshot>()
         val entities = mutableListOf<EntitySnapshot>()
+        val shop = mutableListOf<ShopEntry>()
+        val inventory = mutableListOf<InventoryEntry>()
         for (line in lines.drop(1)) {
             val parts = line.split(' ')
             if (parts.firstOrNull() == "E") {
@@ -197,6 +252,21 @@ object GameProtocol {
                         isDead = parts.getOrNull(9) == "1",
                     )
                 )
+            } else if (parts.firstOrNull() == "S") {
+                // Лавка: S itemId цена тип имя (имя может содержать пробелы)
+                require(parts.size >= 5) { "Bad shop line: $line" }
+                shop.add(
+                    ShopEntry(
+                        itemId = parts[1].toLong(),
+                        type = parts[3],
+                        name = parts.drop(4).joinToString(" "),
+                        price = parts[2].toInt(),
+                    )
+                )
+            } else if (parts.firstOrNull() == "I") {
+                // Инвентарь: I строкаИнвентаря itemId
+                require(parts.size >= 3) { "Bad inventory line: $line" }
+                inventory.add(InventoryEntry(parts[1].toLong(), parts[2].toLong()))
             } else {
                 // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level]]
                 require(parts.size >= 5) { "Bad player line: $line" }
@@ -220,7 +290,7 @@ object GameProtocol {
                 )
             }
         }
-        return WorldSnapshot(selfId, players, entities)
+        return WorldSnapshot(selfId, players, entities, shop, inventory)
     }
 
     private fun parseMove(parts: List<String>): ClientCommand.Move? {
@@ -253,6 +323,14 @@ object GameProtocol {
             gold = parts[3].toIntOrNull()?.takeIf { it >= 0 } ?: return null,
             xp = parts[4].toIntOrNull()?.takeIf { it >= 0 } ?: return null,
         )
+    }
+
+    /** Команда вида `VERB <playerId> <id>`: идентификаторы должны быть числами. */
+    private inline fun twoIds(parts: List<String>, build: (Long, Long) -> ClientCommand): ClientCommand? {
+        if (parts.size != 3) return null
+        val playerId = parts[1].toLongOrNull() ?: return null
+        val arg = parts[2].toLongOrNull() ?: return null
+        return build(playerId, arg)
     }
 
     private fun parseAttack(parts: List<String>): ClientCommand.Attack? {

@@ -48,4 +48,39 @@ class GameProtocolTest {
         assertEquals(null, GameProtocol.parseRequest("STATE 7 90 -1 0"))
         assertEquals(null, GameProtocol.parseRequest("STATE 7 90 0 -1"))
     }
+
+    @Test
+    fun `shop and inventory travel in snapshot lines`() {
+        val body = "1\n" +
+            "1 0 0 0 0 100 100 50 25 0 1\n" +
+            "E 1000 5 0 5 0 creep 80 80 0\n" +
+            "S 1 100 armor Броня\n" +
+            "S 3 50 potion Зелье здоровья\n" +
+            "I 7 3\n"
+
+        val parsed = GameProtocol.parseSnapshot(body)
+
+        assertEquals(
+            listOf(
+                ShopEntry(1, "armor", "Броня", 100),
+                ShopEntry(3, "potion", "Зелье здоровья", 50),
+            ),
+            parsed.shop,
+        )
+        assertEquals(50, parsed.shop[0].sellPrice)
+        assertEquals(listOf(InventoryEntry(7, 3)), parsed.inventory)
+        assertEquals(50, parsed.players[0].gold)
+    }
+
+    @Test
+    fun `trade commands parse player and item ids`() {
+        assertEquals(ClientCommand.Buy(1, 3), GameProtocol.parseRequest("BUY 1 3"))
+        assertEquals(ClientCommand.Use(1, 7), GameProtocol.parseRequest("USE 1 7"))
+        assertEquals(ClientCommand.Sell(1, 7), GameProtocol.parseRequest("SELL 1 7"))
+        assertEquals(ClientCommand.Drop(1, 7), GameProtocol.parseRequest("DROP 1 7"))
+
+        assertEquals(null, GameProtocol.parseRequest("BUY 1"))
+        assertEquals(null, GameProtocol.parseRequest("SELL 1 x"))
+        assertEquals(null, GameProtocol.parseRequest("DROP 1 2 3"))
+    }
 }

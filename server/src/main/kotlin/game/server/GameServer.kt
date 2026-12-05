@@ -64,6 +64,10 @@ class GameController(private val world: GameWorld) {
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
+            is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId))
+            is ClientCommand.Use -> respond(world.use(request.playerId, request.invId))
+            is ClientCommand.Sell -> respond(world.sell(request.playerId, request.invId))
+            is ClientCommand.Drop -> respond(world.drop(request.playerId, request.invId))
             is ClientCommand.Leave -> {
                 if (!world.leave(request.playerId)) {
                     return ResponseEntity.badRequest().body("Unknown player")
@@ -71,5 +75,11 @@ class GameController(private val world: GameWorld) {
                 ResponseEntity.ok("OK")
             }
         }
+    }
+
+    /** Сделка с предметом: успех отдаёт снимок, отказ — текст причины с кодом 400. */
+    private fun respond(outcome: GameWorld.Outcome): ResponseEntity<String> = when (outcome) {
+        is GameWorld.Outcome.Ok -> ResponseEntity.ok(GameProtocol.encodeSnapshot(outcome.snapshot))
+        is GameWorld.Outcome.Refused -> ResponseEntity.badRequest().body(outcome.reason)
     }
 }

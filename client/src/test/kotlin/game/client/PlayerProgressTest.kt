@@ -25,9 +25,17 @@ class PlayerProgressTest {
             player.updateRespawn(Player.ATTACK_COOLDOWN)
         }
         assertTrue(creep.isDead)
-        assertEquals(CombatEntity.GOLD_REWARD, player.gold)
+        // Золото с крипа не даётся сразу: оно падает монетой рядом
+        assertEquals(0, player.gold)
         assertEquals(CombatEntity.XP_REWARD, player.xp)
         assertEquals(1, player.level)
+
+        // Подбираем упавшую монету
+        val drops = mutableListOf(GoldDrop(creep.position, CombatEntity.GOLD_REWARD))
+        player.position.set(creep.position.x, 0f, creep.position.z)
+        assertEquals(CombatEntity.GOLD_REWARD, player.pickUpGold(drops))
+        assertEquals(CombatEntity.GOLD_REWARD, player.gold)
+        assertTrue(drops.isEmpty())
     }
 
     @Test
@@ -46,7 +54,8 @@ class PlayerProgressTest {
         assertEquals(Leveling.maxHp(2), player.maxHp)
         // Повышение уровня полностью лечит
         assertEquals(Leveling.maxHp(2), player.hp)
-        assertEquals(4 * CombatEntity.GOLD_REWARD, player.gold)
+        // Золото лежит на земле, пока его не подберут
+        assertEquals(0, player.gold)
         assertTrue(player.getLevelUpEffectProgress() > 0f)
     }
 
