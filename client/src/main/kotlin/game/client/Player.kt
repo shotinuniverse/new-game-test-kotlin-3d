@@ -332,81 +332,70 @@ class Player {
         onGround = false
 
         if (velocity.y <= 0f) {
-            // === ПАДЕНИЕ ВНИЗ: проверяем ВСЕ solids (ground + interactable) ===
+            // Приземление только на верх, который ноги пересекли сверху.
+            // Блок над головой тоже пересекается по XZ — на него вставать нельзя.
+            var landY: Float? = null
             for (solid in allSolids) {
+                if (!bbXZOverlaps(position.x, position.z, solid, modelBB)) continue
                 val topY = solid.maxY
-                // Проверяем XZ overlap — стоим ли мы над этим блоком
-                if (bbXZOverlaps(position.x, position.z, solid, modelBB)) {
-                    // Если наш низ прошёл сквозь верх блока — ставим на него
-                    if (newMinY <= topY && prevMinY > topY - 0.01f) {
-                        position.y = topY - modelBBMinY
-                        velocity.y = 0f
-                        onGround = true
-                        break
-                    }
-                    // Также проверяем: если мы всё ещё над блоком и ниже его верха
-                    if (newMinY <= topY) {
-                        position.y = topY - modelBBMinY
-                        velocity.y = 0f
-                        onGround = true
-                        break
-                    }
+                if (newMinY <= topY && prevMinY >= topY - 0.02f) {
+                    if (landY == null || topY > landY) landY = topY
                 }
+            }
+            if (landY != null) {
+                position.y = landY - modelBBMinY
+                velocity.y = 0f
+                onGround = true
             }
         } else {
-            // === ДВИЖЕНИЕ ВВЕРХ: запрыгивание на кубы ===
-            // Проверяем все solids — если упираемся головой, скользим вдоль стены
-            var hitCeiling = false
-            var ceilingY: Float? = null
-
+            // Низ блока, под которым уже стоим: голова упирается в него и не проходит наверх.
+            var underside: Float? = null
             for (solid in allSolids) {
-                if (bbCollides3D(position.x, position.y, position.z, modelBB, solid)) {
-                    // Полное 3D пересечение — уперлись в потолок/крышу блока
-                    // Определяем, сверху ли это
-                    val solidCenterY = solid.centerY()
-                    val playerCenterY = position.y + modelBB.centerY()
-                    if (solidCenterY > playerCenterY) {
-                        // Это блок сверху — запрыгивание
-                        hitCeiling = true
-                        if (ceilingY == null || solid.maxY > ceilingY!!) {
-                            ceilingY = solid.maxY
-                        }
-                    }
+                if (!bbXZOverlaps(position.x, position.z, solid, modelBB)) continue
+                val bottom = solid.minY
+                if (prevMaxY <= bottom + 0.02f && newMaxY >= bottom) {
+                    if (underside == null || bottom < underside) underside = bottom
                 }
             }
-
-            if (hitCeiling && ceilingY != null) {
-                // Попытка запрыгнуть: если голова уперлась, проверяем можно ли подняться
-                val climbHeight = ceilingY!!
-                // Позиция ног на вершине блока
-                val requiredY = climbHeight - modelBBMinY
-
-                // Если блок не слишком высокий для запрыгивания (<= 2 единицы от текущей позиции)
-                if (climbHeight - prevMinY <= 2.0f) {
-                    // Проверяем, не пересекается ли новая позиция с другими блоками
-                    var canClimb = true
-                    for (solid in allSolids) {
-                        // Пропускаем блок, на который запрыгиваем
-                        if (solid.maxY == ceilingY) continue
-                        if (bbCollides3D(position.x, requiredY, position.z, modelBB, solid)) {
-                            canClimb = false
-                            break
-                        }
+            if (underside != null) {
+                position.y = underside - modelBBMaxY
+                velocity.y = 0f
+            } else {
+                // Сбоку низкий куб можно запрыгнуть: удар в стенку, а не в потолок.
+                var hitCeiling = false
+                var ceilingY: Float? = null
+                for (solid in allSolids) {
+                    if (!bbCollides3D(position.x, position.y, position.z, modelBB, solid)) continue
+                    val playerCenterY = position.y + modelBB.centerY()
+                    if (solid.centerY() > playerCenterY) {
+                        hitCeiling = true
+                        if (ceilingY == null || solid.maxY > ceilingY) ceilingY = solid.maxY
                     }
-                    if (canClimb) {
-                        // Запрыгиваем!
-                        position.y = requiredY
-                        velocity.y = 0f
-                        onGround = true
+                }
+                if (hitCeiling && ceilingY != null) {
+                    val climbHeight = ceilingY
+                    val requiredY = climbHeight - modelBBMinY
+                    if (climbHeight - prevMinY <= 2.0f) {
+                        var canClimb = true
+                        for (solid in allSolids) {
+                            if (solid.maxY == ceilingY) continue
+                            if (bbCollides3D(position.x, requiredY, position.z, modelBB, solid)) {
+                                canClimb = false
+                                break
+                            }
+                        }
+                        if (canClimb) {
+                            position.y = requiredY
+                            velocity.y = 0f
+                            onGround = true
+                        } else {
+                            position.y = prevPosY
+                            velocity.y = 0f
+                        }
                     } else {
-                        // Не удалось запрыгнуть — откат
                         position.y = prevPosY
                         velocity.y = 0f
                     }
-                } else {
-                    // Блок слишком высокий — останавливаемся
-                    position.y = prevPosY
-                    velocity.y = 0f
                 }
             }
         }

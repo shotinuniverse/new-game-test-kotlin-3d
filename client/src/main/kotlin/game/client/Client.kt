@@ -66,13 +66,6 @@ internal data class Options(val headless: Boolean, val url: String?, val token: 
         }
     }
 }
-                }
-                index++
-            }
-            return Options(headless, url, token)
-        }
-    }
-}
 
 /** Итог подключения: без [link] игра идёт без сервера, а [reason] объясняет почему. */
 internal data class Connection(val link: ServerLink?, val reason: String?)
@@ -110,7 +103,6 @@ internal fun connect(endpoint: URI, token: String?, tokenStore: Path = guestToke
             },
         )
     }
-}
 }
 
 /** Открывает мир под токеном; null, если токен недействителен — истёк или отозван. */

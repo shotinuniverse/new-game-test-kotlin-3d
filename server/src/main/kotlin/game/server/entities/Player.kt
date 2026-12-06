@@ -3,6 +3,8 @@ package game.server.entities
 import game.shared.Leveling
 import jakarta.persistence.*
 import java.time.ZonedDateTime
+import org.hibernate.annotations.JdbcTypeCode
+import org.hibernate.type.SqlTypes
 
 @Entity
 @Table(name = "players")
@@ -13,7 +15,9 @@ data class Player(
     @Column(nullable = false) val passwordHash: String,
     @Column(name = "display_name", nullable = false) val displayName: String,
     @Column val email: String? = null,
+    @JdbcTypeCode(SqlTypes.TIMESTAMP)
     @Column(name = "created_at", updatable = false) val createdAt: ZonedDateTime = ZonedDateTime.now(),
+    @JdbcTypeCode(SqlTypes.TIMESTAMP)
     @Column(name = "last_login") var lastLogin: ZonedDateTime? = null,
     // Прогресс, пережидающий перезапуск сервера
     @Column(nullable = false) val gold: Int = 0,

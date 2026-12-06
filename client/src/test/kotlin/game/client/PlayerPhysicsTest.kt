@@ -107,16 +107,17 @@ class PlayerPhysicsTest {
     }
 
     @Test
-    fun `jump is cancelled under a low ceiling`() {
-        place(-4f, -5f) // под парящим кубом (низ на высоте 1.5, верх на 2.5)
+    fun `jump under a block stops the head on its underside`() {
+        place(-4f, -5f) // под парящим кубом: низ на 1.5, верх на 2.5, макушка на 1.4
         settle()
         var highest = 0f
-        repeat(30) {
+        repeat(40) {
             step(PlayerInput(jump = true))
             highest = maxOf(highest, player.position.y)
         }
-        // Потолок выше предела «запрыгивания» (2.5 > 2.0): подъём откатывается в том же кадре
-        assertEquals(0f, highest, 1e-4f)
+        // Ноги останавливаются так, чтобы макушка коснулась низа: 1.5 - 1.4 = 0.1
+        assertEquals(0.1f, highest, 0.05f)
+        assertTrue(player.position.y < 1f, "Popped onto the block, y=${player.position.y}")
         settle()
         assertEquals(0f, player.position.y, 1e-4f)
         assertTrue(player.isOnGround())

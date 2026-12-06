@@ -2,6 +2,8 @@ package game.server.entities
 
 import jakarta.persistence.*
 import java.time.ZonedDateTime
+import org.hibernate.annotations.JdbcTypeCode
+import org.hibernate.type.SqlTypes
 
 @Entity
 @Table(name = "inventory")
@@ -12,6 +14,7 @@ data class Inventory(
     @Column(name = "item_id", nullable = false) val itemId: Long,
     @Column(nullable = false) val quantity: Int = 1,
     @Column val slot: Int? = null,
+    @JdbcTypeCode(SqlTypes.TIMESTAMP)
     @Column(name = "obtained_at", updatable = false) val obtainedAt: ZonedDateTime = ZonedDateTime.now(),
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "player_id", insertable = false, updatable = false) val player: Player? = null,
