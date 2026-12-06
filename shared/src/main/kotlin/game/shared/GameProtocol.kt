@@ -94,11 +94,14 @@ sealed class ClientCommand {
 object GameProtocol {
     const val PATH = "/game"
 
+    /** Заголовок с секретом сессии. Без него команда от имени игрока не выполняется. */
+    const val SESSION_HEADER = "X-Game-Session"
+
     fun joinRequest(playerId: Long = 0): String =
         if (playerId == 0L) "JOIN" else "JOIN $playerId"
 
     fun registerRequest(username: String, password: String, displayName: String): String =
-        "REGISTER $username $displayName"
+        "REGISTER $username $password $displayName"
 
     fun loginRequest(username: String, password: String): String =
         "LOGIN $username $password"
@@ -110,7 +113,10 @@ object GameProtocol {
         return "MOVE $playerId $forward $strafe $turn"
     }
 
-    /** Итоговое положение игрока: его физику считает клиент (коллизии, прыжок), сервер её запоминает. */
+    /**
+     * Желаемое положение. Сервер принимает только ту часть шага, которую игрок
+     * успевает пройти без пересечения препятствий.
+     */
     fun poseRequest(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int? = null): String =
         "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}" +
             (respawnCount?.let { " $it" } ?: "")
@@ -163,8 +169,8 @@ object GameProtocol {
     }
 
     private fun parseRegister(parts: List<String>): ClientCommand.Register? {
-        if (parts.size != 3) return null
-        return ClientCommand.Register(parts[1], "", parts[2])
+        if (parts.size < 4) return null
+        return ClientCommand.Register(parts[1], parts[2], parts.drop(3).joinToString(" "))
     }
 
     private fun parseLogin(parts: List<String>): ClientCommand.Login? {

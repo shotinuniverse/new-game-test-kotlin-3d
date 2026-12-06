@@ -42,17 +42,23 @@ private fun connect(endpoint: URI): ServerLink? {
     try {
         if (savedId == null) {
             link.join()
-            savePlayerId(link.selfId)
+            saveSession(link.selfId, link.sessionToken)
         } else {
+            link.adoptSession(savedId.second)
             try {
-                link.join(savedId)
+                link.join(savedId.first)
+                saveSession(link.selfId, link.sessionToken)
             } catch (error: GameResponseException) {
                 when (error.status) {
-                    400 -> {
+                    400, 401 -> {
+                        link.clearSession()
                         link.join()
-                        savePlayerId(link.selfId)
+                        saveSession(link.selfId, link.sessionToken)
                     }
-                    409 -> link.join() // Второе окно входит гостем, сохраняя id первого.
+                    409 -> {
+                        link.clearSession()
+                        link.join() // Второе окно входит гостем, сохраняя сессию первого.
+                    }
                     else -> throw error
                 }
             }
@@ -65,14 +71,19 @@ private fun connect(endpoint: URI): ServerLink? {
     }
 }
 
-// Id игрока между запусками лежит в файле рядом с домашней папкой: одна строка, число
+// Id и секрет сессии между запусками: одна строка «id token». Старый файл из одного числа
+// владение не доказывает, поэтому такой записью не входим.
 private val playerIdFile = java.nio.file.Path.of(System.getProperty("user.home"), ".game-client-id")
 
-private fun loadSavedPlayerId(): Long? = runCatching {
-    java.nio.file.Files.readString(playerIdFile).trim().toLongOrNull()?.takeIf { it > 0 }
+private fun loadSavedPlayerId(): Pair<Long, String>? = runCatching {
+    val parts = java.nio.file.Files.readString(playerIdFile).trim().split(' ')
+    if (parts.size != 2) return null
+    val id = parts[0].toLongOrNull()?.takeIf { it > 0 } ?: return null
+    id to parts[1]
 }.getOrNull()
 
-private fun savePlayerId(id: Long) {
-    runCatching { java.nio.file.Files.writeString(playerIdFile, id.toString()) }
-        .onFailure { System.err.println("Could not save player id: ${it.message}") }
+private fun saveSession(id: Long, token: String?) {
+    if (token == null) return
+    runCatching { java.nio.file.Files.writeString(playerIdFile, "$id $token") }
+        .onFailure { System.err.println("Could not save player session: ${it.message}") }
 }
