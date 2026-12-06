@@ -185,6 +185,31 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `snapshot refresh sees other players without updating pose`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        val other = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.poseRequest(other, 5f, 0f, -2f, 0f))
+
+        val refreshed = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        assertEquals(0f, refreshed.players.first { it.id == me }.x)
+        assertEquals(5f, refreshed.players.first { it.id == other }.x)
+        exchange(GameProtocol.leaveRequest(other))
+        assertEquals(listOf(me), snapshot(exchange(GameProtocol.snapshotRequest(me))).players.map { it.id })
+    }
+
+    @Test
+    fun `already connected player cannot join again`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.poseRequest(me, 5f, 0f, 2f, 0f))
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(me)))
+            .andExpect(status().isConflict)
+        assertEquals(5f, exchange(GameProtocol.snapshotRequest(me)).self().x)
+
+        clock.addAndGet(30_000_000_000L)
+        assertEquals(5f, exchange(GameProtocol.joinRequest(me)).self().x)
+    }
+
+    @Test
     fun `buy takes gold and the item stays in the inventory across rejoin`() {
         val me = snapshot(exchange("JOIN")).selfId
         // Торговец стоит в (0, 10), подходим к нему
@@ -243,6 +268,12 @@ class GameExchangeTest {
         assertEquals(50, bought.players.first { it.id == me }.gold)
         val invId = bought.inventory.single().invId
 
+        exchange(GameProtocol.stateRequest(me, 0, 50, 0))
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.useRequest(me, invId)))
+            .andExpect(status().isBadRequest)
+        assertEquals(invId, snapshot(exchange(GameProtocol.snapshotRequest(me))).inventory.single().invId)
+        exchange(GameProtocol.stateRequest(me, 40, 50, 0))
+
         // Сервер только расходует предмет: лечение считает клиент
         val used = snapshot(exchange(GameProtocol.useRequest(me, invId)))
         assertTrue(used.inventory.isEmpty())
@@ -259,6 +290,7 @@ class GameExchangeTest {
         exchange(GameProtocol.stateRequest(me, 100, 200, 0))
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 4)))
         assertEquals(0, bought.players.first { it.id == me }.gold)
+        assertEquals(120, bought.players.first { it.id == me }.maxHp)
         val invId = bought.inventory.single().invId
 
         val dropped = snapshot(exchange(GameProtocol.dropRequest(me, invId)))

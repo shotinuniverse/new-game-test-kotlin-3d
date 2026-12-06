@@ -10,6 +10,9 @@ import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+internal class GameResponseException(val status: Int, body: String) :
+    IllegalStateException("Expected status 200, received $status: $body")
+
 /**
  * HTTP session with the game server. OpenGL code reads [snapshot] and never calls the network directly.
  *
@@ -23,6 +26,7 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     private val pose = AtomicReference<Pose?>(null)
     private val state = AtomicReference<State?>(null)
     private val running = AtomicBoolean(false)
+    private val exchangeLock = Any()
     private var syncThread: Thread? = null
     private var reportedSyncError = false
 
@@ -63,7 +67,7 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         val body = post(GameProtocol.stateRequest(selfId, hp, gold, xp))
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
-    fun attack(targetId: Long? = null) {
+    fun attack(targetId: Long? = null) = synchronized(exchangeLock) {
         try {
             val body = post(GameProtocol.attackRequest(selfId, targetId))
             snapshot = GameProtocol.parseSnapshot(body)
@@ -81,12 +85,24 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
 
     fun drop(invId: Long): Boolean = trade("Drop") { GameProtocol.dropRequest(selfId, invId) }
 
-    private inline fun trade(what: String, request: () -> String): Boolean = try {
-        snapshot = GameProtocol.parseSnapshot(post(request()))
-        true
-    } catch (e: Exception) {
-        System.err.println("$what failed: ${e.message}")
-        false
+    // Сделки и публикация состояния вызываются одним игровым потоком.
+    private inline fun trade(what: String, request: () -> String): Boolean = synchronized(exchangeLock) {
+        try {
+            flushPending()
+            val result = GameProtocol.parseSnapshot(post(request()))
+            val own = result.players.first { it.id == selfId }
+            // Баланс из сделки уже сохранён сервером. Следующий STATE не должен его откатить.
+            state.get()?.let { pending ->
+                val updated = pending.copy(gold = own.gold)
+                state.set(updated)
+                lastSentState = updated
+            }
+            snapshot = result
+            true
+        } catch (e: Exception) {
+            System.err.println("$what failed: ${e.message}")
+            false
+        }
     }
 
     fun startSync() {
@@ -101,8 +117,7 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         if (thread == null) {
             leave()
         } else {
-            thread.interrupt()
-            thread.join(6_000)
+            thread.join()
         }
         http.close()
     }
@@ -110,32 +125,15 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     private fun syncLoop() {
         try {
             while (running.get()) {
-                val current = pose.get()
-                // Шлём только когда положение изменилось: стоя на месте сеть и базу не дёргаем
-                if (current != null && current != lastSentPose) {
-                    try {
-                        reportPose(current.x, current.y, current.z, current.yaw)
-                        lastSentPose = current
-                        reportedSyncError = false
-                    } catch (error: Exception) {
-                        if (running.get() && !reportedSyncError) {
-                            System.err.println("Sync failed: ${error.message}")
-                            reportedSyncError = true
-                        }
+                try {
+                    synchronized(exchangeLock) {
+                        if (running.get() && !flushPending()) refreshSnapshot()
                     }
-                }
-                // Итог боя клиент считает сам; шлём, только когда он изменился
-                val currentState = state.get()
-                if (currentState != null && currentState != lastSentState) {
-                    try {
-                        reportState(currentState.hp, currentState.gold, currentState.xp)
-                        lastSentState = currentState
-                        reportedSyncError = false
-                    } catch (error: Exception) {
-                        if (running.get() && !reportedSyncError) {
-                            System.err.println("State sync failed: ${error.message}")
-                            reportedSyncError = true
-                        }
+                    reportedSyncError = false
+                } catch (error: Exception) {
+                    if (running.get() && !reportedSyncError) {
+                        System.err.println("Sync failed: ${error.message}")
+                        reportedSyncError = true
                     }
                 }
                 try {
@@ -146,20 +144,37 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
             }
         } finally {
             Thread.interrupted()
-            leave()
+            synchronized(exchangeLock) {
+                try {
+                    flushPending()
+                } catch (error: Exception) {
+                    System.err.println("Final sync failed: ${error.message}")
+                } finally {
+                    leave()
+                }
+            }
         }
     }
 
-    /**
-     * Получает snapshot от сервера (для ручских вызовов).
-     */
-    fun fetchSnapshot(): WorldSnapshot {
-        try {
-            val body = post(GameProtocol.poseRequest(selfId, pose.get()?.x ?: 0f, pose.get()?.y ?: 0f, pose.get()?.z ?: 0f, pose.get()?.yaw ?: 0f))
-            return GameProtocol.parseSnapshot(body)
-        } catch (e: Exception) {
-            return snapshot
+    private fun flushPending(): Boolean {
+        var sent = false
+        val currentPose = pose.get()
+        if (currentPose != null && currentPose != lastSentPose) {
+            reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw)
+            lastSentPose = currentPose
+            sent = true
         }
+        val currentState = state.get()
+        if (currentState != null && currentState != lastSentState) {
+            reportState(currentState.hp, currentState.gold, currentState.xp)
+            lastSentState = currentState
+            sent = true
+        }
+        return sent
+    }
+
+    private fun refreshSnapshot() {
+        snapshot = GameProtocol.parseSnapshot(post(GameProtocol.snapshotRequest(selfId)))
     }
 
     private fun leave() {
@@ -179,13 +194,13 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
             .POST(HttpRequest.BodyPublishers.ofString(message))
             .build()
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
-        check(response.statusCode() == 200) {
-            "Expected status 200, received ${response.statusCode()}: ${response.body()}"
+        if (response.statusCode() != 200) {
+            throw GameResponseException(response.statusCode(), response.body())
         }
         return response.body()
     }
 
-    // Читает и пишет только поток syncLoop
+    // Доступ под exchangeLock.
     private var lastSentPose: Pose? = null
     private var lastSentState: State? = null
 

@@ -45,6 +45,8 @@ class GameWorld(
             .map { SimShopItem(it.id, it.type, it.name, it.price) }
             .also { shopCache = it }
 
+    fun isJoined(playerId: Long): Boolean = players[playerId]?.let { sessionIsActive(it, clock()) } ?: false
+
     @Transactional
     fun login(username: String): Player? {
         val player = playerRepo.findByUsername(username) ?: return null
@@ -76,6 +78,8 @@ class GameWorld(
                 displayName = "Player ${nextId++}",
             ))
         } else {
+            // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
+            if (playerId in players) leave(playerId)
             playerRepo.findById(playerId).orElse(null) ?: return null
         }
 
@@ -88,6 +92,7 @@ class GameWorld(
         // (например, 0 — игрок вышел мёртвым) значит «лечимся полностью»
         val maxHp = maxHpFor(dbPlayer.level, items)
         val hp = dbPlayer.hp.takeIf { it in 1..maxHp } ?: maxHp
+        val now = clock()
         val player = SimPlayer(
             id = dbPlayer.id,
             // Вход там, где игрок вышел; кто играет впервые — в начале координат,
@@ -96,7 +101,8 @@ class GameWorld(
             y = stored(dbPlayer.y),
             z = stored(dbPlayer.z),
             yaw = dbPlayer.yaw.takeIf { it.isFinite() } ?: 0f,
-            updatedAt = clock(),
+            updatedAt = now,
+            lastSeenAt = now,
             hp = hp,
             maxHp = maxHp,
             gold = dbPlayer.gold,
@@ -120,7 +126,7 @@ class GameWorld(
     @Transactional
     fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
         updateWorld()
-        val player = players[playerId] ?: return null
+        val player = activePlayer(playerId) ?: return null
         val now = clock()
         val dt = ((now - player.updatedAt) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT)
         player.updatedAt = now
@@ -140,7 +146,7 @@ class GameWorld(
     @Transactional
     fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float): WorldSnapshot? {
         updateWorld()
-        val player = players[playerId] ?: return null
+        val player = activePlayer(playerId) ?: return null
         player.updatedAt = clock()
         player.x = x.coerceIn(-LIMIT, LIMIT)
         player.y = y.coerceIn(-LIMIT, LIMIT)
@@ -156,9 +162,16 @@ class GameWorld(
     }
 
     @Transactional
+    fun refresh(playerId: Long): WorldSnapshot? {
+        updateWorld()
+        activePlayer(playerId) ?: return null
+        return snapshot(playerId)
+    }
+
+    @Transactional
     fun attack(playerId: Long, targetId: Long?): Boolean {
         updateWorld()
-        val attacker = players[playerId] ?: return false
+        val attacker = activePlayer(playerId) ?: return false
         if (attacker.isDead) return false
 
         if (targetId != null) {
@@ -207,7 +220,7 @@ class GameWorld(
     @Transactional
     fun buy(playerId: Long, itemId: Long): Outcome {
         updateWorld()
-        val player = players[playerId] ?: return Outcome.Refused("Unknown player")
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         val item = shopItems().find { it.id == itemId } ?: return Outcome.Refused("Unknown item")
         if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
         if (player.gold < item.price) return Outcome.Refused("Not enough gold")
@@ -215,6 +228,7 @@ class GameWorld(
         val row = inventoryRepo.save(Inventory(playerId = playerId, itemId = item.id))
         inventories.getOrPut(playerId) { mutableListOf() } += SimItem(row.id, item.id, item.type)
         player.gold -= item.price
+        updateMaxHp(player)
         saveProgress(player)
         return Outcome.Ok(snapshot(playerId))
     }
@@ -223,7 +237,8 @@ class GameWorld(
     @Transactional
     fun use(playerId: Long, invId: Long): Outcome {
         updateWorld()
-        val player = players[playerId] ?: return Outcome.Refused("Unknown player")
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
+        if (player.isDead) return Outcome.Refused("Player is dead")
         val item = inventories[playerId]?.find { it.id == invId } ?: return Outcome.Refused("No such item")
         if (!GameItems.isConsumable(item.type)) return Outcome.Refused("Item is not consumable")
 
@@ -235,12 +250,12 @@ class GameWorld(
     @Transactional
     fun sell(playerId: Long, invId: Long): Outcome {
         updateWorld()
-        val player = players[playerId] ?: return Outcome.Refused("Unknown player")
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
         val item = takeItem(playerId, invId) ?: return Outcome.Refused("No such item")
 
         player.gold += GameItems.sellPrice(shopItems().find { it.id == item.itemId }?.price ?: 0)
-        clampHp(player)
+        updateMaxHp(player)
         saveProgress(player)
         return Outcome.Ok(snapshot(playerId))
     }
@@ -249,10 +264,10 @@ class GameWorld(
     @Transactional
     fun drop(playerId: Long, invId: Long): Outcome {
         updateWorld()
-        val player = players[playerId] ?: return Outcome.Refused("Unknown player")
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         takeItem(playerId, invId) ?: return Outcome.Refused("No such item")
 
-        clampHp(player)
+        updateMaxHp(player)
         saveProgress(player)
         return Outcome.Ok(snapshot(playerId))
     }
@@ -270,8 +285,8 @@ class GameWorld(
     private fun maxHpFor(level: Int, items: List<SimItem>): Int =
         Leveling.maxHp(level) + GameItems.bonusOf(items.map { it.type }).hp
 
-    /** После потери предмета здоровье не должно оставаться выше нового максимума. */
-    private fun clampHp(player: SimPlayer) {
+    /** Пересчитывает предел здоровья после изменения инвентаря и ограничивает текущее здоровье. */
+    private fun updateMaxHp(player: SimPlayer) {
         player.maxHp = maxHpFor(player.level, inventories[player.id] ?: emptyList())
         if (player.hp > player.maxHp) player.hp = player.maxHp
     }
@@ -281,12 +296,12 @@ class GameWorld(
     @Transactional
     fun setState(playerId: Long, hp: Int, gold: Int, xp: Int): WorldSnapshot? {
         updateWorld()
-        val player = players[playerId] ?: return null
+        val player = activePlayer(playerId) ?: return null
         player.gold = gold.coerceAtLeast(0)
         player.xp = xp.coerceIn(0, Leveling.xpForLevel(Leveling.MAX_LEVEL))
         player.level = Leveling.levelForXp(player.xp)
-        player.maxHp = maxHpFor(player.level, inventories[playerId] ?: emptyList())
-        player.hp = hp.coerceIn(0, player.maxHp)
+        player.hp = hp.coerceAtLeast(0)
+        updateMaxHp(player)
         if (player.hp <= 0) {
             if (!player.isDead) {
                 player.isDead = true
@@ -350,6 +365,11 @@ class GameWorld(
         respawnPlayers()
         pruneMovementLogs()
     }
+
+    private fun activePlayer(playerId: Long): SimPlayer? = players[playerId]?.also { it.lastSeenAt = clock() }
+
+    private fun sessionIsActive(player: SimPlayer, now: Long): Boolean =
+        now - player.lastSeenAt < SESSION_TIMEOUT_NANOS
 
     /** Мёртвый игрок возрождается через [Leveling.RESPAWN_SECONDS]: таймер считает сервер,
      * поэтому остальные игроки видят отсчёт. */
@@ -454,6 +474,7 @@ class GameWorld(
         var z: Float,
         var yaw: Float,
         var updatedAt: Long,
+        var lastSeenAt: Long,
         var hp: Int,
         var maxHp: Int,
         var gold: Int,
@@ -486,6 +507,7 @@ class GameWorld(
         const val SPEED = 3f
         const val TURN_SPEED = 1.5f
         const val MAX_DT = 0.1f
+        const val SESSION_TIMEOUT_NANOS = 30_000_000_000L
         // Карта на клиенте — пол от −30 до 30 (Chunk.createGround); дальше её края сервер не пускает
         const val LIMIT = 30f
 

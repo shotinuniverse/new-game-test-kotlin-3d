@@ -24,11 +24,16 @@ class GameController(private val world: GameWorld) {
         consumes = [MediaType.TEXT_PLAIN_VALUE],
         produces = [MediaType.TEXT_PLAIN_VALUE],
     )
+    // Запросы меняют общий мир и должны завершать транзакцию по очереди.
+    @Synchronized
     fun command(@RequestBody message: String): ResponseEntity<String> {
         val request = GameProtocol.parseRequest(message)
             ?: return ResponseEntity.badRequest().body("Bad command")
         return when (request) {
             is ClientCommand.Join -> {
+                if (world.isJoined(request.playerId)) {
+                    return ResponseEntity.status(409).body("Player is already connected")
+                }
                 val snapshot = world.join(request.playerId)
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
@@ -50,6 +55,11 @@ class GameController(private val world: GameWorld) {
             }
             is ClientCommand.Pose -> {
                 val snapshot = world.setPose(request.playerId, request.x, request.y, request.z, request.yaw)
+                    ?: return ResponseEntity.badRequest().body("Unknown player")
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
+            is ClientCommand.Snapshot -> {
+                val snapshot = world.refresh(request.playerId)
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }

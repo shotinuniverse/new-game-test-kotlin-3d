@@ -1,7 +1,9 @@
 package game.client
 
 import game.shared.GameItems
+import game.shared.Leveling
 import game.shared.ShopEntry
+import game.shared.WorldSnapshot
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.*
@@ -19,7 +21,8 @@ class GameWindow(private val link: ServerLink?) {
     private var displayMessage: String? = null
     private var messageTimer = 0f
     private var isCrouching = false
-    private var lastServerSnapshot: game.shared.WorldSnapshot? = null
+    private var lastServerSnapshot: WorldSnapshot? = null
+    private val remotePlayers = mutableMapOf<Long, Player>()
 
     // Лавка и монеты на земле
     private val merchant = Merchant()
@@ -308,6 +311,21 @@ class GameWindow(private val link: ServerLink?) {
         for (drop in goldDrops) drop.draw(time)
         for (entity in entities) entity.draw(cameraPos)
         player.draw(cameraPos)
+        val frame = link?.snapshot
+        if (frame != null && frame !== lastServerSnapshot) {
+            val seen = mutableSetOf<Long>()
+            for (remote in frame.players) {
+                if (remote.id == frame.selfId) continue
+                seen += remote.id
+                remotePlayers.getOrPut(remote.id) { Player() }.apply {
+                    adopt(remote, (remote.maxHp - Leveling.maxHp(remote.level)).coerceAtLeast(0))
+                    isDead = remote.isDead
+                }
+            }
+            remotePlayers.keys.retainAll(seen)
+            lastServerSnapshot = frame
+        }
+        for (remote in remotePlayers.values) remote.draw(cameraPos)
 
         glBegin(GL_LINES)
         glColor3f(1f, 1f, 0f)
@@ -537,10 +555,14 @@ class GameWindow(private val link: ServerLink?) {
 
     private fun useItem(invId: Long) {
         val type = itemTypeOf(invId) ?: return
-        val restored = player.heal(game.shared.GameItems.statsOf(type).heal)
-        displayMessage = if (restored > 0) "Восстановлено $restored здоровья" else "Здоровье уже полное"
+        if (link?.use(invId) == true) {
+            val restored = player.heal(GameItems.statsOf(type).heal)
+            link.setState(player.hp, player.gold, player.xp)
+            displayMessage = if (restored > 0) "Восстановлено $restored здоровья" else "Здоровье уже полное"
+        } else {
+            displayMessage = "Не удалось использовать предмет"
+        }
         messageTimer = 2f
-        link?.use(invId)
         menu = null
     }
 
