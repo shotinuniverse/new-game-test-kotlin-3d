@@ -1,15 +1,19 @@
 package game.client
 
 import game.shared.GameProtocol
+import game.shared.PlayerSnapshot
 import game.shared.WorldSnapshot
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.security.SecureRandom
 import java.time.Duration
+import java.util.HexFormat
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 
 internal class GameResponseException(val status: Int, body: String) :
     IllegalStateException("Expected status 200, received $status: $body")
@@ -83,6 +87,18 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     /** Сделки с торговцем: успех обновляет снимок (в нём новый инвентарь), отказ — false. */
     fun buy(itemId: Long): Boolean = trade("Buy") { GameProtocol.buyRequest(selfId, itemId) }
 
+    /**
+     * Покупка из игрового потока. Ключ запроса один на всю очередь повторов:
+     * если ответ потерялся, сервер не спишет золото второй раз.
+     */
+    fun offerBuy(itemId: Long, successNote: String, failureNote: String): Boolean =
+        offer(
+            GameProtocol.buyRequest(selfId, itemId, newRequestKey()),
+            successNote,
+            failureNote,
+            retryable = true,
+        )
+
     fun use(invId: Long): Boolean = trade("Use") { GameProtocol.useRequest(selfId, invId) }
 
     fun sell(invId: Long): Boolean = trade("Sell") { GameProtocol.sellRequest(selfId, invId) }
@@ -90,8 +106,8 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     fun drop(invId: Long): Boolean = trade("Drop") { GameProtocol.dropRequest(selfId, invId) }
 
     /** Ставит сделку в очередь потока синхронизации. Игровой поток отсюда сеть не вызывает. */
-    fun offer(request: String, successNote: String, failureNote: String): Boolean =
-        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote))
+    fun offer(request: String, successNote: String, failureNote: String, retryable: Boolean = false): Boolean =
+        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable))
 
     fun pollNotice(): String? = notice.getAndSet(null)
 
@@ -167,21 +183,41 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     private fun flushPose(): Boolean {
         val currentPose = pose.get() ?: return false
         if (currentPose == lastSentPose || currentPose.respawnCount != ownRespawnCount()) return false
-        reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount)
-        lastSentPose = currentPose
+        val updated = reportPose(
+            currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount,
+        )
+        val own = updated.players.firstOrNull { it.id == selfId }
+        // Сервер мог принять только часть шага (стена, бюджет скорости). Пока он не догнал
+        // запрошенную точку, та же поза уходит снова — иначе остальные так и видят старое место.
+        // Смерть и чужой счётчик возрождения позу отклоняют: повторять её нельзя.
+        if (own == null || own.isDead || own.respawnCount != currentPose.respawnCount || reached(own, currentPose)) {
+            lastSentPose = currentPose
+        }
         return true
     }
 
+    private fun reached(own: PlayerSnapshot, pose: Pose) =
+        abs(own.x - pose.x) <= 0.05f &&
+            abs(own.y - pose.y) <= 0.05f &&
+            abs(own.z - pose.z) <= 0.05f &&
+            abs(own.yaw - pose.yaw) <= 0.05f
+
     private fun flushActions() {
         while (true) {
-            val action = actions.poll() ?: return
+            val action = inflight ?: actions.poll() ?: return
             val own = snapshot.players.first { it.id == selfId }
-            if (own.isDead || action.respawnCount != own.respawnCount) continue
+            if (own.isDead || action.respawnCount != own.respawnCount) {
+                inflight = null
+                continue
+            }
+            if (action.retryable) inflight = action
             try {
                 snapshot = GameProtocol.parseSnapshot(post(action.request))
+                inflight = null
                 if (action.successNote != null) notice.set(action.successNote)
             } catch (error: GameResponseException) {
                 if (error.status != 400) throw error
+                inflight = null
                 if (action.failureNote != null) notice.set(action.failureNote)
             }
         }
@@ -234,7 +270,15 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     // Доступ под exchangeLock.
     private var lastSentPose: Pose? = null
     private var reconnectNotBefore = 0L
+    private var inflight: Action? = null
     private val notice = AtomicReference<String?>(null)
+    private val random = SecureRandom()
+
+    private fun newRequestKey(): String {
+        val bytes = ByteArray(16)
+        random.nextBytes(bytes)
+        return HexFormat.of().formatHex(bytes)
+    }
 
     private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float, val respawnCount: Int)
     private data class Action(
@@ -242,5 +286,6 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         val respawnCount: Int,
         val successNote: String? = null,
         val failureNote: String? = null,
+        val retryable: Boolean = false,
     )
 }

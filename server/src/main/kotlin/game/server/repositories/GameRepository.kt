@@ -13,6 +13,9 @@ import java.time.ZonedDateTime
 interface ItemRepository : JpaRepository<Item, Long>
 
 @Repository
+interface PurchaseRequestRepository : JpaRepository<PurchaseRequest, PurchaseRequestKey>
+
+@Repository
 interface InventoryRepository : JpaRepository<Inventory, Long> {
     fun findByPlayerId(playerId: Long): List<Inventory>
     fun findByPlayerIdAndSlot(playerId: Long, slot: Int): List<Inventory>
