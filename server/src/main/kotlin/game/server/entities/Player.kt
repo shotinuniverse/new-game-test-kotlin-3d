@@ -1,5 +1,6 @@
 package game.server.entities
 
+import game.shared.Leveling
 import jakarta.persistence.*
 import java.time.ZonedDateTime
 
@@ -18,7 +19,7 @@ data class Player(
     @Column(nullable = false) val gold: Int = 0,
     @Column(nullable = false) val xp: Int = 0,
     @Column(nullable = false) val level: Int = 1,
-    @Column(nullable = false) val hp: Int = 0,
+    @Column(nullable = false) val hp: Int = Leveling.maxHp(1),
     // Последнее положение: игрок входит там, где вышел
     @Column(nullable = false) val x: Float = 0f,
     @Column(nullable = false) val y: Float = 0f,

@@ -4,10 +4,6 @@ import game.shared.PlayerSnapshot
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/**
- * Что клиент берёт с сервера при входе: сохранённые прогресс, здоровье и положение.
- * Дальше всё это клиент считает сам и отдаёт серверу командой STATE — снимок их не трогает.
- */
 class PlayerServerStateTest {
     // Снимок сервера о нашем игроке
     private fun serverSays(
@@ -30,5 +26,24 @@ class PlayerServerStateTest {
         assertEquals(0.75f, player.position.y, 1e-6f)
         assertEquals(-22.25f, player.position.z, 1e-6f)
         assertEquals(1.25f, player.yaw, 1e-6f)
+    }
+
+    @Test
+    fun `combat snapshots preserve predicted pose until respawn even if the death snapshot was missed`() {
+        val player = Player()
+        player.adopt(serverSays())
+        player.position.set(4f, 1f, 6f)
+        player.velocity.y = -3f
+
+        player.applyServerState(serverSays(hp = 70, gold = 15, xp = 25))
+        assertEquals(4f, player.position.x)
+        assertEquals(70, player.hp)
+        assertEquals(15, player.gold)
+        assertEquals(25, player.xp)
+
+        player.applyServerState(serverSays().copy(respawnCount = 1))
+        assertEquals(0f, player.position.x)
+        assertEquals(0f, player.velocity.y)
+        assertEquals(100, player.hp)
     }
 }
