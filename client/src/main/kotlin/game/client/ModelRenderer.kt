@@ -1,12 +1,13 @@
 package game.client
 
+import game.shared.WorldCollision
 import org.joml.Vector3f
 
 object ModelRenderer {
 
-    const val BODY_WIDTH = 0.5f
-    const val BODY_HEIGHT = 1.4f
-    const val BODY_DEPTH = 0.3f
+    const val BODY_WIDTH = WorldCollision.BODY_WIDTH
+    const val BODY_HEIGHT = WorldCollision.BODY_HEIGHT
+    const val BODY_DEPTH = WorldCollision.BODY_DEPTH
 
     fun totalHeight(): Float = BODY_HEIGHT
 
