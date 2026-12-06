@@ -1,5 +1,6 @@
 package game.client
 
+import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.WorldSnapshot
 import java.net.URI
@@ -17,11 +18,13 @@ internal class GameResponseException(val status: Int, body: String) :
 /**
  * HTTP session with the game server. OpenGL code reads [snapshot] and never calls the network directly.
  *
- * Положение уходит потоку синхронизации через [setPose]. Сервер сам решает, какую часть шага
- * принять. Сделки тоже ставятся в очередь: игровой поток не ждёт HTTP.
- * Бой и прогресс считаются на сервере. Обрыв связи тот же поток чинит повторным JOIN.
+ * Каждая команда подписана токеном сессии [token] — по нему сервер узнаёт игрока.
+ *
+ * Физику своего персонажа (коллизии, прыжок) считает клиент; серверу он только
+ * отправляет итоговое положение через [setPose]. Положение своего персонажа
+ * серверными снимками корректируется при смерти и возрождении. Бой и прогресс считаются на сервере.
  */
-class ServerLink(private val endpoint: URI) : AutoCloseable {
+class ServerLink(private val endpoint: URI, private val token: String) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
     private val actions = ArrayBlockingQueue<Action>(8)
@@ -48,8 +51,8 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     @Volatile
     lateinit var snapshot: WorldSnapshot
 
-    fun join(playerId: Long = 0): WorldSnapshot {
-        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest(playerId)))
+    fun join(): WorldSnapshot {
+        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest()))
         selfId = joined.selfId
         snapshot = joined
         return joined
@@ -220,6 +223,7 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
     private fun post(message: String): String {
         val builder = HttpRequest.newBuilder(endpoint)
             .timeout(Duration.ofSeconds(5))
+            .header("Authorization", GameApi.authorization(token))
             .header("Content-Type", "text/plain; charset=UTF-8")
         sessionToken?.let { builder.header(GameProtocol.SESSION_HEADER, it) }
         val request = builder.POST(HttpRequest.BodyPublishers.ofString(message)).build()

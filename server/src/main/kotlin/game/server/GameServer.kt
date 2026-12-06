@@ -1,9 +1,13 @@
 package game.server
 
+import game.server.auth.Sessions
+import game.server.entities.Player
 import game.shared.ClientCommand
+import game.shared.GameApi
 import game.shared.GameProtocol
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.PostMapping
@@ -19,7 +23,7 @@ fun main(args: Array<String>) {
 }
 
 @RestController
-class GameController(private val world: GameWorld) {
+class GameController(private val world: GameWorld, private val sessions: Sessions) {
     @PostMapping(
         path = [GameProtocol.PATH],
         consumes = [MediaType.TEXT_PLAIN_VALUE],
@@ -39,7 +43,7 @@ class GameController(private val world: GameWorld) {
             return@locked ResponseEntity.status(401).body("Session is not valid")
         }
         when (request) {
-            is ClientCommand.Join -> when (val joined = world.join(request.playerId, session)) {
+            is ClientCommand.Join -> when (val joined = world.join(0, session)) {
                 is GameWorld.JoinResult.Ok -> withSession(joined.token, GameProtocol.encodeSnapshot(joined.snapshot))
                 GameWorld.JoinResult.Unknown -> ResponseEntity.badRequest().body("Unknown player")
                 GameWorld.JoinResult.Unauthorized -> ResponseEntity.status(401).body("Session is not valid")

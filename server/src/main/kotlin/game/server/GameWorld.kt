@@ -2,11 +2,11 @@ package game.server
 
 import game.server.entities.Inventory
 import game.server.entities.MovementLog
+import game.server.entities.Player
 import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
-import game.server.entities.Player
 import game.shared.ChestSnapshot
 import game.shared.EntitySnapshot
 import game.shared.GameItems
@@ -80,7 +80,7 @@ class GameWorld(
 
     @Transactional
     fun login(username: String, password: String): Player? {
-        val player = playerRepo.findByUsername(username) ?: return null
+        val player = playerRepo.findByUsernameIgnoreCase(username) ?: return null
         if (!passwordMatches(player.passwordHash, password)) return null
         val token = player.sessionToken ?: newToken()
         return playerRepo.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
@@ -88,7 +88,7 @@ class GameWorld(
 
     @Transactional
     fun register(username: String, password: String, displayName: String): Player? {
-        if (playerRepo.existsByUsername(username)) return null
+        if (playerRepo.existsByUsernameIgnoreCase(username)) return null
         val player = Player(
             username = username,
             passwordHash = hashPassword(password),
