@@ -7,12 +7,14 @@ class GameProtocolTest {
     @Test
     fun `level travels in alive and dead player lines`() {
         val alive = PlayerSnapshot(1, 1f, 2f, 3f, 0.5f, hp = 80, maxHp = 120, gold = 15, xp = 125, level = 2)
-        val dead = PlayerSnapshot(2, 1f, 2f, 3f, 0.5f, isDead = true, respawnTimer = 3.5f, level = 7)
-        val body = GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(alive, dead)))
+        val dead = PlayerSnapshot(2, 1f, 2f, 3f, 0.5f, isDead = true, respawnTimer = 3.5f, level = 7, respawnCount = 2)
+        val chest = ChestSnapshot(1001, 4f, 0f, -5f, isOpen = true)
+        val body = GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(alive, dead), chests = listOf(chest)))
 
         val parsed = GameProtocol.parseSnapshot(body)
 
         assertEquals(listOf(alive, dead), parsed.players)
+        assertEquals(listOf(chest), parsed.chests)
     }
 
     @Test
@@ -36,17 +38,14 @@ class GameProtocolTest {
     }
 
     @Test
-    fun `state request round trip`() {
-        assertEquals(ClientCommand.State(7, 90, 15, 125), GameProtocol.parseRequest("STATE 7 90 15 125"))
-        assertEquals("STATE 7 90 15 125", GameProtocol.stateRequest(7, 90, 15, 125))
-
-        assertEquals(null, GameProtocol.parseRequest("STATE 7"))
-        assertEquals(null, GameProtocol.parseRequest("STATE 7 90 15"))
-        assertEquals(null, GameProtocol.parseRequest("STATE 7 x 0 0"))
-        // Здоровье, золото и опыт отрицательными не бывают
-        assertEquals(null, GameProtocol.parseRequest("STATE 7 -5 0 0"))
-        assertEquals(null, GameProtocol.parseRequest("STATE 7 90 -1 0"))
-        assertEquals(null, GameProtocol.parseRequest("STATE 7 90 0 -1"))
+    fun `combat sends intentions and pose carries the respawn count`() {
+        assertEquals(ClientCommand.Attack(7, 1000), GameProtocol.parseRequest(GameProtocol.attackRequest(7, 1000)))
+        assertEquals(ClientCommand.Interact(7, 1001), GameProtocol.parseRequest(GameProtocol.interactRequest(7, 1001)))
+        assertEquals(ClientCommand.Pose(7, 1f, 2f, 3f, 0f, 2),
+            GameProtocol.parseRequest(GameProtocol.poseRequest(7, 1f, 2f, 3f, 0f, 2)))
+        assertEquals(null, GameProtocol.parseRequest("ATTACK 7 x"))
+        assertEquals(null, GameProtocol.parseRequest("INTERACT 7"))
+        assertEquals(null, GameProtocol.parseRequest("STATE 7 90 15 125"))
     }
 
     @Test

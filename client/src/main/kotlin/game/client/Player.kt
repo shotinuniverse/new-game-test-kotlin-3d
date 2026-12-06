@@ -2,6 +2,7 @@ package game.client
 
 import game.shared.Leveling
 import game.shared.PlayerSnapshot
+import game.shared.WorldRules
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
@@ -18,7 +19,7 @@ class Player {
         const val INTERACTION_RANGE = 3f
         const val CYLINDER_SLICES = 16
         const val ATTACK_RANGE = 2.0f
-        const val ATTACK_COOLDOWN = 0.5f
+        const val ATTACK_COOLDOWN = WorldRules.ATTACK_COOLDOWN
         // То же правило, что и на сервере, — см. Leveling.RESPAWN_SECONDS
         const val RESPAWN_TIME = Leveling.RESPAWN_SECONDS
         // Монету подбираем, подойдя вплотную
@@ -44,6 +45,8 @@ class Player {
     var xp = 0
     var isDead = false
     var respawnTimer = 0f
+    var respawnCount = 0
+        private set
     // Бонусы от предметов в инвентаре: защита гасит урон, урон и здоровье прибавляются
     var defense = 0
     var damageBonus = 0
@@ -81,10 +84,7 @@ class Player {
      * Возвращает список нанесённого урона по каждому крипy.
      */
     fun attack(entities: List<game.client.CombatEntity>): List<Pair<game.client.CombatEntity, Int>> {
-        if (isDead || attackCooldown > 0f) return emptyList()
-        isAttacking = true
-        attackAnimTime = 0f
-        attackCooldown = ATTACK_COOLDOWN
+        if (!swingSword()) return emptyList()
 
         // Урон растёт с уровнем и от предметов (меч, кольцо)
         val damage = Leveling.attackDamage(level) + damageBonus
@@ -110,6 +110,14 @@ class Player {
         return hits
     }
 
+    fun swingSword(): Boolean {
+        if (isDead || attackCooldown > 0f) return false
+        isAttacking = true
+        attackAnimTime = 0f
+        attackCooldown = ATTACK_COOLDOWN
+        return true
+    }
+
     /** Начисляет опыт; каждый новый уровень повышает здоровье и полностью лечит. */
     private fun gainXp(amount: Int) {
         xp = minOf(xp + amount, Leveling.xpForLevel(Leveling.MAX_LEVEL))
@@ -122,19 +130,32 @@ class Player {
         }
     }
 
-    /**
-     * Берёт с сервера сохранённые прогресс, здоровье и положение: игрок, зашедший
-     * снова, продолжает с того же места. Вызывается один раз при входе; [itemHpBonus] —
-     * прибавка здоровья от предметов в инвентаре, чтобы максимум сошёлся с сервером.
-     * Дальше прогресс, здоровье и смерть клиент считает сам и отдаёт серверу командой STATE.
-     */
-    fun adopt(saved: PlayerSnapshot, itemHpBonus: Int = 0) {
+    fun adopt(saved: PlayerSnapshot) {
+        applyServerState(saved)
+        adoptPose(saved)
+    }
+
+    fun applyServerState(saved: PlayerSnapshot) {
+        if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
+        if (saved.respawnCount != respawnCount || (saved.isDead && !isDead)) {
+            adoptPose(saved)
+            velocity.zero()
+            onGround = false
+            jumpQueued = false
+            attackCooldown = 0f
+            isAttacking = false
+        }
         level = saved.level
-        hpBonus = itemHpBonus
-        maxHp = Leveling.maxHp(level) + hpBonus
-        hp = saved.hp.coerceIn(0, maxHp)
+        maxHp = saved.maxHp
+        hp = saved.hp
         gold = saved.gold
         xp = saved.xp
+        isDead = saved.isDead
+        respawnTimer = saved.respawnTimer
+        respawnCount = saved.respawnCount
+    }
+
+    private fun adoptPose(saved: PlayerSnapshot) {
         position.set(saved.x, saved.y, saved.z)
         yaw = saved.yaw
     }
@@ -196,19 +217,18 @@ class Player {
                 respawnTimer = 0f
             }
         } else {
-            if (attackCooldown > 0f) {
-                attackCooldown -= dt
-                if (attackCooldown < 0f) attackCooldown = 0f
-            }
-            if (levelUpEffectTime > 0f) {
-                levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
-            }
-            if (isAttacking) {
-                attackAnimTime += dt
-                if (attackAnimTime >= ATTACK_ANIM_DURATION) {
-                    isAttacking = false
-                    attackAnimTime = 0f
-                }
+            updateAnimations(dt)
+        }
+    }
+
+    fun updateAnimations(dt: Float) {
+        attackCooldown = (attackCooldown - dt).coerceAtLeast(0f)
+        levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
+        if (isAttacking) {
+            attackAnimTime += dt
+            if (attackAnimTime >= ATTACK_ANIM_DURATION) {
+                isAttacking = false
+                attackAnimTime = 0f
             }
         }
     }

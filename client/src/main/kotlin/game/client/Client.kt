@@ -38,20 +38,25 @@ fun main(args: Array<String>) {
 /** Подключается к серверу; если он недоступен — печатает причину и возвращает null (игра идёт офлайн). */
 private fun connect(endpoint: URI): ServerLink? {
     val link = ServerLink(endpoint)
-    // Заходим сохранённым игроком, чтобы прогресс (золото, опыт, уровень) не терялся;
-    // если такой игрок не найден (база пересоздана) — входим новым и запоминаем его
     val savedId = loadSavedPlayerId()
-    if (savedId != null) {
-        try {
-            link.join(savedId)
-            return link
-        } catch (error: Exception) {
-            System.err.println("Saved player $savedId is gone (${error.message}), joining as a new player")
-        }
-    }
     try {
-        link.join()
-        savePlayerId(link.selfId)
+        if (savedId == null) {
+            link.join()
+            savePlayerId(link.selfId)
+        } else {
+            try {
+                link.join(savedId)
+            } catch (error: GameResponseException) {
+                when (error.status) {
+                    400 -> {
+                        link.join()
+                        savePlayerId(link.selfId)
+                    }
+                    409 -> link.join() // Второе окно входит гостем, сохраняя id первого.
+                    else -> throw error
+                }
+            }
+        }
         return link
     } catch (error: Exception) {
         link.close()
@@ -64,7 +69,7 @@ private fun connect(endpoint: URI): ServerLink? {
 private val playerIdFile = java.nio.file.Path.of(System.getProperty("user.home"), ".game-client-id")
 
 private fun loadSavedPlayerId(): Long? = runCatching {
-    java.nio.file.Files.readString(playerIdFile).trim().toLongOrNull()
+    java.nio.file.Files.readString(playerIdFile).trim().toLongOrNull()?.takeIf { it > 0 }
 }.getOrNull()
 
 private fun savePlayerId(id: Long) {

@@ -24,11 +24,17 @@ class GameController(private val world: GameWorld) {
         consumes = [MediaType.TEXT_PLAIN_VALUE],
         produces = [MediaType.TEXT_PLAIN_VALUE],
     )
+    // Запросы меняют общий мир и должны завершать транзакцию по очереди.
+    @Synchronized
     fun command(@RequestBody message: String): ResponseEntity<String> {
         val request = GameProtocol.parseRequest(message)
             ?: return ResponseEntity.badRequest().body("Bad command")
+        world.updateWorld()
         return when (request) {
             is ClientCommand.Join -> {
+                if (world.isJoined(request.playerId)) {
+                    return ResponseEntity.status(409).body("Player is already connected")
+                }
                 val snapshot = world.join(request.playerId)
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
@@ -49,7 +55,14 @@ class GameController(private val world: GameWorld) {
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
             is ClientCommand.Pose -> {
-                val snapshot = world.setPose(request.playerId, request.x, request.y, request.z, request.yaw)
+                val snapshot = world.setPose(
+                    request.playerId, request.x, request.y, request.z, request.yaw, request.respawnCount,
+                )
+                    ?: return ResponseEntity.badRequest().body("Unknown player")
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
+            }
+            is ClientCommand.Snapshot -> {
+                val snapshot = world.refresh(request.playerId)
                     ?: return ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
@@ -59,11 +72,7 @@ class GameController(private val world: GameWorld) {
                 val snapshot = world.snapshot(request.playerId)
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
-            is ClientCommand.State -> {
-                val snapshot = world.setState(request.playerId, request.hp, request.gold, request.xp)
-                    ?: return ResponseEntity.badRequest().body("Unknown player")
-                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
-            }
+            is ClientCommand.Interact -> respond(world.interact(request.playerId, request.targetId))
             is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId))
             is ClientCommand.Use -> respond(world.use(request.playerId, request.invId))
             is ClientCommand.Sell -> respond(world.sell(request.playerId, request.invId))
