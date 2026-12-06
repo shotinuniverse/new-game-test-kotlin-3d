@@ -2,8 +2,10 @@ package game.client
 
 import game.shared.ChestSnapshot
 import game.shared.GameItems
+import game.shared.GameProtocol
 import game.shared.Leveling
 import game.shared.ShopEntry
+import game.shared.WorldCollision
 import game.shared.WorldSnapshot
 import game.shared.WorldRules
 import org.joml.Matrix4f
@@ -34,7 +36,13 @@ class GameWindow(private val link: ServerLink?) {
     private val serverChests = mutableMapOf<Long, ChestView>()
 
     private class ChestView(saved: ChestSnapshot) :
-        InteractableObject(Vector3f(saved.x, saved.y, saved.z), 1.2f, 0.65f, 0.8f, "Сундук") {
+        InteractableObject(
+            Vector3f(saved.x, saved.y, saved.z),
+            WorldCollision.CHEST.width,
+            WorldCollision.CHEST.height,
+            WorldCollision.CHEST.depth,
+            WorldCollision.CHEST.name,
+        ) {
         val id = saved.id
 
         override fun draw(playerPos: Vector3f) {
@@ -102,15 +110,13 @@ class GameWindow(private val link: ServerLink?) {
 
             Chunk.createGround()
 
-            interactables.add(
-                InteractableObject(Vector3f(3f, 0f, -3f), 1.5f, 1.5f, 1.5f, "Тестовый куб")
-            )
-            interactables.add(
-                InteractableObject(Vector3f(-4f, 1.5f, -5f), 1.0f, 1.0f, 1.0f, "Маленький куб")
-            )
-            interactables.add(
-                InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
-            )
+            for (solid in WorldCollision.CUBES) {
+                interactables.add(
+                    InteractableObject(
+                        Vector3f(solid.x, solid.y, solid.z), solid.width, solid.height, solid.depth, solid.name,
+                    )
+                )
+            }
 
             if (link == null) {
                 spawnCreeps()
@@ -233,6 +239,10 @@ class GameWindow(private val link: ServerLink?) {
                     player.updateRespawn(dt)
                 } else {
                     applySnapshot(link.snapshot)
+                    link.pollNotice()?.let { note ->
+                        displayMessage = note
+                        messageTimer = 2f
+                    }
                     player.updateAnimations(dt)
                     serverCreeps.values.forEach { it.updateVisuals(dt) }
                 }
@@ -591,42 +601,60 @@ class GameWindow(private val link: ServerLink?) {
     }
 
     private fun buyByIndex(index: Int) {
-        val entry = link?.snapshot?.shop?.getOrNull(index) ?: return
+        val server = link ?: return
+        val entry = server.snapshot.shop.getOrNull(index) ?: return
         if (player.gold < entry.price) {
             displayMessage = "Не хватает золота"
             messageTimer = 2f
             return
         }
-        if (link?.buy(entry.itemId) == true) {
-            displayMessage = "Куплено: ${entry.name}"
-            messageTimer = 2f
-        } else {
+        val queued = server.offer(
+            GameProtocol.buyRequest(server.selfId, entry.itemId),
+            "Куплено: ${entry.name}",
+            "Покупка не удалась",
+        )
+        if (!queued) {
             displayMessage = "Покупка не удалась"
             messageTimer = 2f
         }
     }
 
     private fun useItem(invId: Long) {
-        if (link?.use(invId) == true) {
-            displayMessage = "Зелье использовано"
-        } else {
+        val server = link ?: return
+        val queued = server.offer(
+            GameProtocol.useRequest(server.selfId, invId),
+            "Зелье использовано",
+            "Не удалось использовать предмет",
+        )
+        if (!queued) {
             displayMessage = "Не удалось использовать предмет"
+            messageTimer = 2f
         }
-        messageTimer = 2f
         menu = null
     }
 
     private fun sellItem(invId: Long) {
+        val server = link ?: return
         val entry = shopEntryOf(invId) ?: return
-        if (link?.sell(invId) == true) {
-            displayMessage = "Продано: +${entry.sellPrice} золота"
+        val queued = server.offer(
+            GameProtocol.sellRequest(server.selfId, invId),
+            "Продано: +${entry.sellPrice} золота",
+            "Не удалось продать предмет",
+        )
+        if (!queued) {
+            displayMessage = "Не удалось продать предмет"
             messageTimer = 2f
         }
         menu = null
     }
 
     private fun dropItem(invId: Long) {
-        link?.drop(invId)
+        val server = link ?: return
+        server.offer(
+            GameProtocol.dropRequest(server.selfId, invId),
+            "Предмет выброшен",
+            "Не удалось выбросить предмет",
+        )
         menu = null
     }
 

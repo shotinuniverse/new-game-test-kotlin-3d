@@ -61,37 +61,50 @@ data class WorldSnapshot(
 )
 
 sealed class ClientCommand {
-    /** Вход в мир игроком, чья сессия подписала запрос: его прогресс загружается из БД. */
-    data object Join : ClientCommand()
-
-    /** Команда от имени игрока [playerId] — им может быть только владелец токена сессии. */
-    sealed class OfPlayer : ClientCommand() {
-        abstract val playerId: Long
-    }
-
-    data class Move(override val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : OfPlayer()
+    /** Вход в мир; playerId=0 — создаётся новый игрок, иначе прогресс загружается из БД. */
+    data class Join(val playerId: Long = 0) : ClientCommand()
+    data class Register(
+        val username: String,
+        val password: String,
+        val displayName: String,
+    ) : ClientCommand()
+    data class Login(
+        val username: String,
+        val password: String,
+    ) : ClientCommand()
+    data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
     data class Pose(
-        override val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
+        val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
         val respawnCount: Int? = null,
-    ) : OfPlayer()
-    data class Snapshot(override val playerId: Long) : OfPlayer()
+    ) : ClientCommand()
+    data class Snapshot(val playerId: Long) : ClientCommand()
     /** Купить товар у торговца. */
-    data class Buy(override val playerId: Long, val itemId: Long) : OfPlayer()
+    data class Buy(val playerId: Long, val itemId: Long) : ClientCommand()
     /** Использовать предмет из инвентаря. */
-    data class Use(override val playerId: Long, val invId: Long) : OfPlayer()
+    data class Use(val playerId: Long, val invId: Long) : ClientCommand()
     /** Продать предмет торговцу за половину цены. */
-    data class Sell(override val playerId: Long, val invId: Long) : OfPlayer()
+    data class Sell(val playerId: Long, val invId: Long) : ClientCommand()
     /** Выбросить предмет без возврата золота. */
-    data class Drop(override val playerId: Long, val invId: Long) : OfPlayer()
-    data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
-    data class Interact(override val playerId: Long, val targetId: Long) : OfPlayer()
-    data class Leave(override val playerId: Long) : OfPlayer()
+    data class Drop(val playerId: Long, val invId: Long) : ClientCommand()
+    data class Attack(val playerId: Long, val targetId: Long? = null) : ClientCommand()
+    data class Interact(val playerId: Long, val targetId: Long) : ClientCommand()
+    data class Leave(val playerId: Long) : ClientCommand()
 }
 
 object GameProtocol {
     const val PATH = "/game"
 
-    fun joinRequest(): String = "JOIN"
+    /** Заголовок с секретом сессии. Без него команда от имени игрока не выполняется. */
+    const val SESSION_HEADER = "X-Game-Session"
+
+    fun joinRequest(playerId: Long = 0): String =
+        if (playerId == 0L) "JOIN" else "JOIN $playerId"
+
+    fun registerRequest(username: String, password: String, displayName: String): String =
+        "REGISTER $username $password $displayName"
+
+    fun loginRequest(username: String, password: String): String =
+        "LOGIN $username $password"
 
     fun moveRequest(playerId: Long, forward: Int, strafe: Int, turn: Int): String {
         require(forward in -1..1 && strafe in -1..1 && turn in -1..1) {
@@ -100,7 +113,10 @@ object GameProtocol {
         return "MOVE $playerId $forward $strafe $turn"
     }
 
-    /** Итоговое положение игрока: его физику считает клиент (коллизии, прыжок), сервер её запоминает. */
+    /**
+     * Желаемое положение. Сервер принимает только ту часть шага, которую игрок
+     * успевает пройти без пересечения препятствий.
+     */
     fun poseRequest(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int? = null): String =
         "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}" +
             (respawnCount?.let { " $it" } ?: "")
@@ -125,7 +141,13 @@ object GameProtocol {
     fun parseRequest(message: String): ClientCommand? {
         val parts = message.trim().split(' ')
         return when (parts.firstOrNull()) {
-            "JOIN" -> if (parts.size == 1) ClientCommand.Join else null
+            "JOIN" -> when (parts.size) {
+                1 -> ClientCommand.Join()
+                2 -> parts[1].toLongOrNull()?.let { ClientCommand.Join(it) }
+                else -> null
+            }
+            "REGISTER" -> parseRegister(parts)
+            "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
             "SNAPSHOT" -> {
@@ -144,6 +166,16 @@ object GameProtocol {
             }
             else -> null
         }
+    }
+
+    private fun parseRegister(parts: List<String>): ClientCommand.Register? {
+        if (parts.size < 4) return null
+        return ClientCommand.Register(parts[1], parts[2], parts.drop(3).joinToString(" "))
+    }
+
+    private fun parseLogin(parts: List<String>): ClientCommand.Login? {
+        if (parts.size != 3) return null
+        return ClientCommand.Login(parts[1], parts[2])
     }
 
     fun encodeSnapshot(snapshot: WorldSnapshot): String = buildString {

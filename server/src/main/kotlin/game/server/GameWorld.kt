@@ -6,6 +6,7 @@ import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
+import game.server.entities.Player
 import game.shared.ChestSnapshot
 import game.shared.EntitySnapshot
 import game.shared.GameItems
@@ -14,11 +15,16 @@ import game.shared.Leveling
 import game.shared.PlayerSnapshot
 import game.shared.ShopEntry
 import game.shared.WorldSnapshot
+import game.shared.WorldCollision
 import game.shared.WorldRules
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Duration
 import java.time.ZonedDateTime
+import java.util.HexFormat
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.atan2
@@ -31,9 +37,15 @@ class GameWorld(
     private val itemRepo: ItemRepository,
     private val inventoryRepo: InventoryRepository,
 ) {
+    private val lock = Any()
     private val players = LinkedHashMap<Long, SimPlayer>()
+    private val sessionByPlayer = HashMap<Long, String>()
+    private val random = SecureRandom()
     private val creep = SimCreep()
-    private var chest = ChestSnapshot(1001L, -5f, 0f, 0f, isOpen = false)
+    private var chest = ChestSnapshot(
+        1001L, WorldCollision.CHEST.x, WorldCollision.CHEST.y, WorldCollision.CHEST.z, isOpen = false,
+    )
+    private var nextId = 1L
     private var clock: () -> Long = System::nanoTime
     private var lastTickAt: Long? = null
     // Время последней уборки лога движения по clock(); null — уборки ещё не было
@@ -48,14 +60,73 @@ class GameWorld(
             .map { SimShopItem(it.id, it.type, it.name, it.price) }
             .also { shopCache = it }
 
+    /** Общий замок тика и HTTP-команд: мир не пишут два потока сразу. */
+    fun <T> locked(block: () -> T): T = synchronized(lock) { block() }
+
     fun isJoined(playerId: Long): Boolean = players[playerId]?.let { sessionIsActive(it, clock()) } ?: false
 
-    /** Вход в мир: аккаунт игрока уже создан входом через `/auth`, здесь загружается его прогресс. */
+    /** Пришедшая команда — признак, что игрок ещё на связи. Иначе тик снимет его до разбора. */
+    fun noteActivity(token: String?, playerId: Long?) {
+        if (playerId == null || !authorize(token, playerId)) return
+        players[playerId]?.lastSeenAt = clock()
+    }
+
+    /** Команда принадлежит сессии, которая сейчас держит этого игрока в мире. */
+    fun authorize(token: String?, playerId: Long): Boolean {
+        val expected = sessionByPlayer[playerId] ?: return false
+        if (token == null) return false
+        return sameSecret(expected, token)
+    }
+
     @Transactional
-    fun join(playerId: Long): WorldSnapshot? {
-        // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
-        if (playerId in players) leave(playerId)
-        val dbPlayer = playerRepo.findById(playerId).orElse(null) ?: return null
+    fun login(username: String, password: String): Player? {
+        val player = playerRepo.findByUsername(username) ?: return null
+        if (!passwordMatches(player.passwordHash, password)) return null
+        val token = player.sessionToken ?: newToken()
+        return playerRepo.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
+    }
+
+    @Transactional
+    fun register(username: String, password: String, displayName: String): Player? {
+        if (playerRepo.existsByUsername(username)) return null
+        val player = Player(
+            username = username,
+            passwordHash = hashPassword(password),
+            displayName = displayName,
+            sessionToken = newToken(),
+        )
+        return playerRepo.save(player)
+    }
+
+    sealed interface JoinResult {
+        data class Ok(val snapshot: WorldSnapshot, val token: String) : JoinResult
+        data object Unknown : JoinResult
+        data object Unauthorized : JoinResult
+        data object Conflict : JoinResult
+    }
+
+    @Transactional
+    fun join(playerId: Long, token: String?): JoinResult {
+        val dbPlayer = if (playerId == 0L) {
+            // Быстрый вход без аккаунта. Username уникален всегда (в т.ч. после
+            // рестарта на постоянной БД), поэтому строится из времени, а nextId
+            // остаётся видимым номером displayName. Секрет сессии — единственное
+            // доказательство, что следующее окно — то же самое.
+            playerRepo.save(Player(
+                username = "player_${System.nanoTime()}",
+                passwordHash = "",
+                displayName = "Player ${nextId++}",
+                sessionToken = newToken(),
+            ))
+        } else {
+            val stored = playerRepo.findById(playerId).orElse(null) ?: return JoinResult.Unknown
+            if (!sameSecret(stored.sessionToken, token)) return JoinResult.Unauthorized
+            if (isJoined(playerId)) return JoinResult.Conflict
+            // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
+            if (playerId in players) leave(playerId)
+            stored
+        }
+        val session = dbPlayer.sessionToken ?: return JoinResult.Unauthorized
 
         // Инвентарь игрока из базы; бонусы к характеристикам выводятся из его предметов
         val catalog = shopItems()
@@ -85,8 +156,9 @@ class GameWorld(
         )
         players[player.id] = player
         inventories[player.id] = items
+        sessionByPlayer[player.id] = session
 
-        return snapshot(player.id)
+        return JoinResult.Ok(snapshot(player.id), session)
     }
 
     @Transactional
@@ -98,8 +170,16 @@ class GameWorld(
         player.updatedAt = now
         player.yaw += turn * TURN_SPEED * dt
         val yaw = player.yaw
-        player.x = (player.x + (sin(yaw) * forward + cos(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
-        player.z = (player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
+        val nx = (player.x + (sin(yaw) * forward + cos(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
+        val nz = (player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
+        when {
+            !WorldCollision.blocked(nx, player.y, nz) -> {
+                player.x = nx
+                player.z = nz
+            }
+            !WorldCollision.blocked(nx, player.y, player.z) -> player.x = nx
+            !WorldCollision.blocked(player.x, player.y, nz) -> player.z = nz
+        }
 
         movementLogRepo.save(MovementLog(
             playerId = playerId,
@@ -113,11 +193,14 @@ class GameWorld(
     fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
-        player.updatedAt = clock()
-        player.x = x.coerceIn(-LIMIT, LIMIT)
-        player.y = y.coerceIn(-LIMIT, LIMIT)
-        player.z = z.coerceIn(-LIMIT, LIMIT)
+        val now = clock()
+        val elapsed = ((now - player.updatedAt) / 1_000_000_000.0).toFloat()
+        player.updatedAt = now
         player.yaw = yaw
+        val (nx, ny, nz) = WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, elapsed)
+        player.x = nx
+        player.y = ny
+        player.z = nz
 
         movementLogRepo.save(MovementLog(
             playerId = playerId,
@@ -294,12 +377,19 @@ class GameWorld(
     private fun stored(value: Float, fallback: Float = 0f) =
         value.takeIf { it.isFinite() }?.coerceIn(-LIMIT, LIMIT) ?: fallback
 
-    // Вызывается под блокировкой контроллера до транзакции команды.
+    // Вызывается под [locked]: и с тика, и перед командой, чтобы догнать часы тестов.
     internal fun updateWorld() {
         val now = clock()
+        dropExpired(now)
         respawnPlayers(now)
         updateCreep(now)
         pruneMovementLogs(now)
+    }
+
+    /** Молчащий игрок выходит из мира. Прогресс и секрет сессии в базе остаются. */
+    private fun dropExpired(now: Long) {
+        val stale = players.values.filter { now - it.lastSeenAt >= SESSION_TIMEOUT_NANOS }.map { it.id }
+        for (id in stale) leave(id)
     }
 
     private fun updateCreep(now: Long) {
@@ -398,10 +488,30 @@ class GameWorld(
 
     @Transactional
     fun leave(playerId: Long): Boolean {
-        players[playerId]?.let(::saveProgress)
-        players.remove(playerId)
+        val player = players.remove(playerId) ?: return false
+        saveProgress(player)
         inventories.remove(playerId)
+        sessionByPlayer.remove(playerId)
         return true
+    }
+
+    private fun newToken(): String {
+        val bytes = ByteArray(16)
+        random.nextBytes(bytes)
+        return HexFormat.of().formatHex(bytes)
+    }
+
+    private fun hashPassword(password: String) = "hashed_$password"
+
+    private fun passwordMatches(stored: String, password: String) =
+        sameSecret(stored, hashPassword(password))
+
+    private fun sameSecret(stored: String?, presented: String?): Boolean {
+        if (stored == null || presented == null) return false
+        return MessageDigest.isEqual(
+            stored.toByteArray(StandardCharsets.UTF_8),
+            presented.toByteArray(StandardCharsets.UTF_8),
+        )
     }
 
     internal fun setClockForTest(clock: () -> Long) {
@@ -473,7 +583,7 @@ class GameWorld(
         const val MAX_DT = 0.1f
         const val SESSION_TIMEOUT_NANOS = 30_000_000_000L
         // Карта на клиенте — пол от −30 до 30 (Chunk.createGround); дальше её края сервер не пускает
-        const val LIMIT = 30f
+        const val LIMIT = WorldCollision.MAP_LIMIT
 
         // Здоровье и урон игрока растут с уровнем — см. Leveling
         const val ATTACK_RANGE = 2.0f

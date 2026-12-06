@@ -1,6 +1,5 @@
 package game.client
 
-import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.WorldSnapshot
 import java.net.URI
@@ -18,13 +17,11 @@ internal class GameResponseException(val status: Int, body: String) :
 /**
  * HTTP session with the game server. OpenGL code reads [snapshot] and never calls the network directly.
  *
- * Каждая команда подписана токеном сессии [token] — по нему сервер узнаёт игрока.
- *
- * Физику своего персонажа (коллизии, прыжок) считает клиент; серверу он только
- * отправляет итоговое положение через [setPose]. Положение своего персонажа
- * серверными снимками корректируется при смерти и возрождении. Бой и прогресс считаются на сервере.
+ * Положение уходит потоку синхронизации через [setPose]. Сервер сам решает, какую часть шага
+ * принять. Сделки тоже ставятся в очередь: игровой поток не ждёт HTTP.
+ * Бой и прогресс считаются на сервере. Обрыв связи тот же поток чинит повторным JOIN.
  */
-class ServerLink(private val endpoint: URI, private val token: String) : AutoCloseable {
+class ServerLink(private val endpoint: URI) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
     private val actions = ArrayBlockingQueue<Action>(8)
@@ -36,11 +33,23 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     var selfId: Long = -1
         private set
 
+    var sessionToken: String? = null
+        private set
+
+    /** Подставляет сохранённый секрет перед [join] уже существующим id. */
+    fun adoptSession(token: String) {
+        sessionToken = token
+    }
+
+    fun clearSession() {
+        sessionToken = null
+    }
+
     @Volatile
     lateinit var snapshot: WorldSnapshot
 
-    fun join(): WorldSnapshot {
-        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest()))
+    fun join(playerId: Long = 0): WorldSnapshot {
+        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest(playerId)))
         selfId = joined.selfId
         snapshot = joined
         return joined
@@ -79,6 +88,12 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun sell(invId: Long): Boolean = trade("Sell") { GameProtocol.sellRequest(selfId, invId) }
 
     fun drop(invId: Long): Boolean = trade("Drop") { GameProtocol.dropRequest(selfId, invId) }
+
+    /** Ставит сделку в очередь потока синхронизации. Игровой поток отсюда сеть не вызывает. */
+    fun offer(request: String, successNote: String, failureNote: String): Boolean =
+        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote))
+
+    fun pollNotice(): String? = notice.getAndSet(null)
 
     private inline fun trade(what: String, request: () -> String): Boolean = synchronized(exchangeLock) {
         try {
@@ -120,7 +135,9 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
                     }
                     reportedSyncError = false
                 } catch (error: Exception) {
-                    if (running.get() && !reportedSyncError) {
+                    if (running.get() && tryReconnect(error)) {
+                        reportedSyncError = false
+                    } else if (running.get() && !reportedSyncError) {
                         System.err.println("Sync failed: ${error.message}")
                         reportedSyncError = true
                     }
@@ -162,8 +179,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             if (own.isDead || action.respawnCount != own.respawnCount) continue
             try {
                 snapshot = GameProtocol.parseSnapshot(post(action.request))
+                if (action.successNote != null) notice.set(action.successNote)
             } catch (error: GameResponseException) {
                 if (error.status != 400) throw error
+                if (action.failureNote != null) notice.set(action.failureNote)
             }
         }
     }
@@ -182,14 +201,30 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         }
     }
 
+    private fun tryReconnect(error: Exception): Boolean {
+        if (sessionToken == null || selfId <= 0) return false
+        if (error is GameResponseException && error.status != 400) return false
+        val now = System.nanoTime()
+        if (now < reconnectNotBefore) return false
+        reconnectNotBefore = now + 1_000_000_000L
+        return try {
+            join(selfId)
+            true
+        } catch (again: GameResponseException) {
+            again.status == 409
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun post(message: String): String {
-        val request = HttpRequest.newBuilder(endpoint)
+        val builder = HttpRequest.newBuilder(endpoint)
             .timeout(Duration.ofSeconds(5))
-            .header("Authorization", GameApi.authorization(token))
             .header("Content-Type", "text/plain; charset=UTF-8")
-            .POST(HttpRequest.BodyPublishers.ofString(message))
-            .build()
+        sessionToken?.let { builder.header(GameProtocol.SESSION_HEADER, it) }
+        val request = builder.POST(HttpRequest.BodyPublishers.ofString(message)).build()
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
+        response.headers().firstValue(GameProtocol.SESSION_HEADER).ifPresent { sessionToken = it }
         if (response.statusCode() != 200) {
             throw GameResponseException(response.statusCode(), response.body())
         }
@@ -198,7 +233,14 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
 
     // Доступ под exchangeLock.
     private var lastSentPose: Pose? = null
+    private var reconnectNotBefore = 0L
+    private val notice = AtomicReference<String?>(null)
 
     private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float, val respawnCount: Int)
-    private data class Action(val request: String, val respawnCount: Int)
+    private data class Action(
+        val request: String,
+        val respawnCount: Int,
+        val successNote: String? = null,
+        val failureNote: String? = null,
+    )
 }

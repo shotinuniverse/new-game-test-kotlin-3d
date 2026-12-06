@@ -70,6 +70,20 @@ class GameProtocolTest {
     }
 
     @Test
+    fun `register carries the password and login keeps it`() {
+        assertEquals(
+            ClientCommand.Register("hero", "secret", "Hero"),
+            GameProtocol.parseRequest(GameProtocol.registerRequest("hero", "secret", "Hero")),
+        )
+        assertEquals(
+            ClientCommand.Login("hero", "secret"),
+            GameProtocol.parseRequest(GameProtocol.loginRequest("hero", "secret")),
+        )
+        assertEquals(null, GameProtocol.parseRequest("REGISTER hero Hero"))
+        assertEquals(null, GameProtocol.parseRequest("LOGIN hero"))
+    }
+
+    @Test
     fun `trade commands parse player and item ids`() {
         assertEquals(ClientCommand.Buy(1, 3), GameProtocol.parseRequest("BUY 1 3"))
         assertEquals(ClientCommand.Use(1, 7), GameProtocol.parseRequest("USE 1 7"))

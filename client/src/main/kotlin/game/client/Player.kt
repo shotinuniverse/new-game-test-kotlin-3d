@@ -2,6 +2,7 @@ package game.client
 
 import game.shared.Leveling
 import game.shared.PlayerSnapshot
+import game.shared.WorldCollision
 import game.shared.WorldRules
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
@@ -14,8 +15,8 @@ class Player {
         const val PLAYER_HEIGHT = 1.0f
         const val GRAVITY = -20f
         const val JUMP_FORCE = 8.0f
-        const val MOVE_SPEED = 6f
-        const val SPRINT_MULTIPLIER = 1.8f
+        const val MOVE_SPEED = WorldCollision.WALK_SPEED
+        const val SPRINT_MULTIPLIER = WorldCollision.SPRINT_MULTIPLIER
         const val INTERACTION_RANGE = 3f
         const val CYLINDER_SLICES = 16
         const val ATTACK_RANGE = 2.0f

@@ -1,12 +1,9 @@
 package game.server
 
-import game.server.auth.Sessions
 import game.shared.ClientCommand
-import game.shared.GameApi
 import game.shared.GameProtocol
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication
-import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.PostMapping
@@ -22,77 +19,97 @@ fun main(args: Array<String>) {
 }
 
 @RestController
-class GameController(private val world: GameWorld, private val sessions: Sessions) {
+class GameController(private val world: GameWorld) {
     @PostMapping(
         path = [GameProtocol.PATH],
         consumes = [MediaType.TEXT_PLAIN_VALUE],
         produces = [MediaType.TEXT_PLAIN_VALUE],
     )
-    // Запросы меняют общий мир и должны завершать транзакцию по очереди.
-    @Synchronized
+    // Команды и тик делят замок мира: обработчик только разбирает запрос и передаёт его симуляции.
     fun command(
+        @RequestHeader(name = GameProtocol.SESSION_HEADER, required = false) session: String?,
         @RequestBody message: String,
-        @RequestHeader(name = "Authorization", required = false) authorization: String?,
-    ): ResponseEntity<String> {
+    ): ResponseEntity<String> = world.locked {
         val request = GameProtocol.parseRequest(message)
-            ?: return ResponseEntity.badRequest().body("Bad command")
-        // Игрок определяется токеном сессии в заголовке Authorization: без него игра недоступна
-        val playerId = sessions.playerId(GameApi.bearerToken(authorization))
-            ?: return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized")
+            ?: return@locked ResponseEntity.badRequest().body("Bad command")
+        val actor = request.actorId()
+        world.noteActivity(session, actor)
         world.updateWorld()
-        return when (request) {
-            ClientCommand.Join -> join(playerId)
-            is ClientCommand.OfPlayer -> execute(request, playerId)
+        if (actor != null && !world.authorize(session, actor)) {
+            return@locked ResponseEntity.status(401).body("Session is not valid")
         }
-    }
-
-    private fun join(playerId: Long): ResponseEntity<String> {
-        if (world.isJoined(playerId)) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body("Player is already connected")
-        }
-        val snapshot = world.join(playerId) ?: return ResponseEntity.badRequest().body("Unknown player")
-        return ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
-    }
-
-    /** Команда идёт от имени игрока из сессии: чужой id в ней отклоняется. */
-    private fun execute(request: ClientCommand.OfPlayer, playerId: Long): ResponseEntity<String> {
-        if (request.playerId != playerId) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Session belongs to another player")
-        }
-        return when (request) {
+        when (request) {
+            is ClientCommand.Join -> when (val joined = world.join(request.playerId, session)) {
+                is GameWorld.JoinResult.Ok -> withSession(joined.token, GameProtocol.encodeSnapshot(joined.snapshot))
+                GameWorld.JoinResult.Unknown -> ResponseEntity.badRequest().body("Unknown player")
+                GameWorld.JoinResult.Unauthorized -> ResponseEntity.status(401).body("Session is not valid")
+                GameWorld.JoinResult.Conflict -> ResponseEntity.status(409).body("Player is already connected")
+            }
+            is ClientCommand.Register -> {
+                val player = world.register(request.username, request.password, request.displayName)
+                    ?: return@locked ResponseEntity.badRequest().body("Username taken")
+                withSession(player.sessionToken, "REGISTERED ${player.id}")
+            }
+            is ClientCommand.Login -> {
+                val player = world.login(request.username, request.password)
+                    ?: return@locked ResponseEntity.badRequest().body("Invalid credentials")
+                withSession(player.sessionToken, "LOGGED ${player.id}")
+            }
             is ClientCommand.Move -> {
-                val snapshot = world.move(playerId, request.forward, request.strafe, request.turn)
-                    ?: return ResponseEntity.badRequest().body("Unknown player")
+                val snapshot = world.move(request.playerId, request.forward, request.strafe, request.turn)
+                    ?: return@locked ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
             is ClientCommand.Pose -> {
                 val snapshot = world.setPose(
-                    playerId, request.x, request.y, request.z, request.yaw, request.respawnCount,
+                    request.playerId, request.x, request.y, request.z, request.yaw, request.respawnCount,
                 )
-                    ?: return ResponseEntity.badRequest().body("Unknown player")
+                    ?: return@locked ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
             is ClientCommand.Snapshot -> {
-                val snapshot = world.refresh(playerId)
-                    ?: return ResponseEntity.badRequest().body("Unknown player")
+                val snapshot = world.refresh(request.playerId)
+                    ?: return@locked ResponseEntity.badRequest().body("Unknown player")
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
             is ClientCommand.Attack -> {
-                if (!world.attack(playerId, request.targetId)) {
-                    return ResponseEntity.badRequest().body("Attack failed")
-                }
-                ResponseEntity.ok(GameProtocol.encodeSnapshot(world.snapshot(playerId)))
+                val ok = world.attack(request.playerId, request.targetId)
+                if (!ok) return@locked ResponseEntity.badRequest().body("Attack failed")
+                val snapshot = world.snapshot(request.playerId)
+                ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
-            is ClientCommand.Interact -> respond(world.interact(playerId, request.targetId))
-            is ClientCommand.Buy -> respond(world.buy(playerId, request.itemId))
-            is ClientCommand.Use -> respond(world.use(playerId, request.invId))
-            is ClientCommand.Sell -> respond(world.sell(playerId, request.invId))
-            is ClientCommand.Drop -> respond(world.drop(playerId, request.invId))
+            is ClientCommand.Interact -> respond(world.interact(request.playerId, request.targetId))
+            is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId))
+            is ClientCommand.Use -> respond(world.use(request.playerId, request.invId))
+            is ClientCommand.Sell -> respond(world.sell(request.playerId, request.invId))
+            is ClientCommand.Drop -> respond(world.drop(request.playerId, request.invId))
             is ClientCommand.Leave -> {
-                if (!world.leave(playerId)) return ResponseEntity.badRequest().body("Unknown player")
+                if (!world.leave(request.playerId)) {
+                    return@locked ResponseEntity.badRequest().body("Unknown player")
+                }
                 ResponseEntity.ok("OK")
             }
         }
+    }
+
+    private fun withSession(token: String?, body: String): ResponseEntity<String> {
+        val response = ResponseEntity.ok()
+        if (token != null) response.header(GameProtocol.SESSION_HEADER, token)
+        return response.body(body)
+    }
+
+    private fun ClientCommand.actorId(): Long? = when (this) {
+        is ClientCommand.Move -> playerId
+        is ClientCommand.Pose -> playerId
+        is ClientCommand.Snapshot -> playerId
+        is ClientCommand.Attack -> playerId
+        is ClientCommand.Interact -> playerId
+        is ClientCommand.Buy -> playerId
+        is ClientCommand.Use -> playerId
+        is ClientCommand.Sell -> playerId
+        is ClientCommand.Drop -> playerId
+        is ClientCommand.Leave -> playerId
+        is ClientCommand.Join, is ClientCommand.Register, is ClientCommand.Login -> null
     }
 
     /** Сделка с предметом: успех отдаёт снимок, отказ — текст причины с кодом 400. */

@@ -1,6 +1,6 @@
 package game.client
 
-import game.shared.GameItems
+import game.shared.WorldCollision
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.glfwGetTime
 import org.lwjgl.opengl.GL11.*
@@ -11,11 +11,11 @@ import org.lwjgl.opengl.GL11.*
  * Прилавок твёрдый; взаимодействие (E) открывает торговлю — его обрабатывает GameWindow.
  */
 class Merchant : InteractableObject(
-    position = Vector3f(GameItems.MERCHANT_X, 0f, GameItems.MERCHANT_Z),
-    width = 2.4f,
-    height = 1f,
-    depth = 0.8f,
-    name = "Торговец",
+    position = Vector3f(WorldCollision.MERCHANT.x, WorldCollision.MERCHANT.y, WorldCollision.MERCHANT.z),
+    width = WorldCollision.MERCHANT.width,
+    height = WorldCollision.MERCHANT.height,
+    depth = WorldCollision.MERCHANT.depth,
+    name = WorldCollision.MERCHANT.name,
 ) {
     override fun draw(playerPos: Vector3f) {
         val x = position.x
