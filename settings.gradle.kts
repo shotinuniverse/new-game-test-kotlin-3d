@@ -6,4 +6,4 @@ pluginManagement {
 }
 
 rootProject.name = "new-game-test-kotlin-3d"
-include("client", "server", "shared")
+include("client", "server", "shared", "launcher")

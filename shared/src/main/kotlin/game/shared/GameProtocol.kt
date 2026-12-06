@@ -61,34 +61,37 @@ data class WorldSnapshot(
 )
 
 sealed class ClientCommand {
-    /** Вход в мир; playerId=0 — создаётся новый игрок, иначе прогресс загружается из БД. */
-    data class Join(val playerId: Long = 0) : ClientCommand()
-    data class Register(
-        val username: String,
-        val password: String,
-        val displayName: String,
-    ) : ClientCommand()
-    data class Login(
-        val username: String,
-        val password: String,
-    ) : ClientCommand()
-    data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
+    /** Вход в мир игроком, чья сессия подписала запрос: его прогресс загружается из БД. */
+    data object Join : ClientCommand()
+
+    /** Регистрация нового аккаунта. */
+    data class Register(val username: String, val password: String, val displayName: String) : ClientCommand()
+
+    /** Вход в существующий аккаунт. */
+    data class Login(val username: String, val password: String) : ClientCommand()
+
+    /** Команда от имени игрока [playerId] — им может быть только владелец токена сессии. */
+    sealed class OfPlayer : ClientCommand() {
+        abstract val playerId: Long
+    }
+
+    data class Move(override val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : OfPlayer()
     data class Pose(
-        val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
+        override val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
         val respawnCount: Int? = null,
-    ) : ClientCommand()
-    data class Snapshot(val playerId: Long) : ClientCommand()
+    ) : OfPlayer()
+    data class Snapshot(override val playerId: Long) : OfPlayer()
     /** Купить товар у торговца. */
-    data class Buy(val playerId: Long, val itemId: Long) : ClientCommand()
+    data class Buy(override val playerId: Long, val itemId: Long) : OfPlayer()
     /** Использовать предмет из инвентаря. */
-    data class Use(val playerId: Long, val invId: Long) : ClientCommand()
+    data class Use(override val playerId: Long, val invId: Long) : OfPlayer()
     /** Продать предмет торговцу за половину цены. */
-    data class Sell(val playerId: Long, val invId: Long) : ClientCommand()
+    data class Sell(override val playerId: Long, val invId: Long) : OfPlayer()
     /** Выбросить предмет без возврата золота. */
-    data class Drop(val playerId: Long, val invId: Long) : ClientCommand()
-    data class Attack(val playerId: Long, val targetId: Long? = null) : ClientCommand()
-    data class Interact(val playerId: Long, val targetId: Long) : ClientCommand()
-    data class Leave(val playerId: Long) : ClientCommand()
+    data class Drop(override val playerId: Long, val invId: Long) : OfPlayer()
+    data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
+    data class Interact(override val playerId: Long, val targetId: Long) : OfPlayer()
+    data class Leave(override val playerId: Long) : OfPlayer()
 }
 
 object GameProtocol {
@@ -141,13 +144,7 @@ object GameProtocol {
     fun parseRequest(message: String): ClientCommand? {
         val parts = message.trim().split(' ')
         return when (parts.firstOrNull()) {
-            "JOIN" -> when (parts.size) {
-                1 -> ClientCommand.Join()
-                2 -> parts[1].toLongOrNull()?.let { ClientCommand.Join(it) }
-                else -> null
-            }
-            "REGISTER" -> parseRegister(parts)
-            "LOGIN" -> parseLogin(parts)
+            "JOIN" -> if (parts.size == 1) ClientCommand.Join else null
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
             "SNAPSHOT" -> {
