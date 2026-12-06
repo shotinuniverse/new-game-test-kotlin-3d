@@ -62,6 +62,7 @@ sealed class ClientCommand {
     ) : ClientCommand()
     data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
     data class Pose(val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float) : ClientCommand()
+    data class Snapshot(val playerId: Long) : ClientCommand()
     /** Итог боя: его весь считает клиент (крипы и награды локальны) и сообщает серверу. */
     data class State(val playerId: Long, val hp: Int, val gold: Int, val xp: Int) : ClientCommand()
     /** Купить товар у торговца. */
@@ -101,6 +102,8 @@ object GameProtocol {
 
     fun leaveRequest(playerId: Long): String = "LEAVE $playerId"
 
+    fun snapshotRequest(playerId: Long): String = "SNAPSHOT $playerId"
+
     fun stateRequest(playerId: Long, hp: Int, gold: Int, xp: Int): String =
         "STATE $playerId $hp $gold $xp"
 
@@ -127,6 +130,10 @@ object GameProtocol {
             "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
+            "SNAPSHOT" -> {
+                if (parts.size != 2) return null
+                ClientCommand.Snapshot(parts[1].toLongOrNull() ?: return null)
+            }
             "STATE" -> parseState(parts)
             "BUY" -> twoIds(parts) { id, arg -> ClientCommand.Buy(id, arg) }
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
