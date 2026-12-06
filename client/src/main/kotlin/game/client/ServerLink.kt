@@ -7,6 +7,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -18,13 +19,12 @@ internal class GameResponseException(val status: Int, body: String) :
  *
  * Физику своего персонажа (коллизии, прыжок) считает клиент; серверу он только
  * отправляет итоговое положение через [setPose]. Положение своего персонажа
- * серверными снимками не затирается — иначе локальная физика не работает.
- * Здоровье, золото и опыт — так же: бой считается на клиенте, итог уходит через [setState].
+ * серверными снимками корректируется при смерти и возрождении. Бой и прогресс считаются на сервере.
  */
 class ServerLink(private val endpoint: URI) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
-    private val state = AtomicReference<State?>(null)
+    private val actions = ArrayBlockingQueue<Action>(8)
     private val running = AtomicBoolean(false)
     private val exchangeLock = Any()
     private var syncThread: Thread? = null
@@ -48,32 +48,24 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
-    fun reportPose(x: Float, y: Float, z: Float, yaw: Float): WorldSnapshot {
-        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw))
+    fun reportPose(
+        x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(),
+    ): WorldSnapshot {
+        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount))
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
-    fun setPose(x: Float, y: Float, z: Float, yaw: Float) {
-        pose.set(Pose(x, y, z, yaw))
+    fun setPose(x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int) {
+        pose.set(Pose(x, y, z, yaw, respawnCount))
     }
 
-    /** Запоминает итог боя для следующей отправки; сам вызов сети не трогает. */
-    fun setState(hp: Int, gold: Int, xp: Int) {
-        state.set(State(hp, gold, xp))
+    fun attack(respawnCount: Int) {
+        actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
     }
 
-    fun reportState(hp: Int, gold: Int, xp: Int): WorldSnapshot {
-        val body = post(GameProtocol.stateRequest(selfId, hp, gold, xp))
-        return GameProtocol.parseSnapshot(body).also { snapshot = it }
-    }
-    fun attack(targetId: Long? = null) = synchronized(exchangeLock) {
-        try {
-            val body = post(GameProtocol.attackRequest(selfId, targetId))
-            snapshot = GameProtocol.parseSnapshot(body)
-        } catch (e: Exception) {
-            System.err.println("Attack failed: ${e.message}")
-        }
+    fun interact(targetId: Long, respawnCount: Int) {
+        actions.offer(Action(GameProtocol.interactRequest(selfId, targetId), respawnCount))
     }
 
     /** Сделки с торговцем: успех обновляет снимок (в нём новый инвентарь), отказ — false. */
@@ -85,19 +77,10 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
 
     fun drop(invId: Long): Boolean = trade("Drop") { GameProtocol.dropRequest(selfId, invId) }
 
-    // Сделки и публикация состояния вызываются одним игровым потоком.
     private inline fun trade(what: String, request: () -> String): Boolean = synchronized(exchangeLock) {
         try {
-            flushPending()
-            val result = GameProtocol.parseSnapshot(post(request()))
-            val own = result.players.first { it.id == selfId }
-            // Баланс из сделки уже сохранён сервером. Следующий STATE не должен его откатить.
-            state.get()?.let { pending ->
-                val updated = pending.copy(gold = own.gold)
-                state.set(updated)
-                lastSentState = updated
-            }
-            snapshot = result
+            flushPose()
+            snapshot = GameProtocol.parseSnapshot(post(request()))
             true
         } catch (e: Exception) {
             System.err.println("$what failed: ${e.message}")
@@ -127,7 +110,10 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
             while (running.get()) {
                 try {
                     synchronized(exchangeLock) {
-                        if (running.get() && !flushPending()) refreshSnapshot()
+                        if (running.get()) {
+                            if (!flushPose()) refreshSnapshot()
+                            flushActions()
+                        }
                     }
                     reportedSyncError = false
                 } catch (error: Exception) {
@@ -146,7 +132,7 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
             Thread.interrupted()
             synchronized(exchangeLock) {
                 try {
-                    flushPending()
+                    flushPose()
                 } catch (error: Exception) {
                     System.err.println("Final sync failed: ${error.message}")
                 } finally {
@@ -156,21 +142,27 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
         }
     }
 
-    private fun flushPending(): Boolean {
-        var sent = false
-        val currentPose = pose.get()
-        if (currentPose != null && currentPose != lastSentPose) {
-            reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw)
-            lastSentPose = currentPose
-            sent = true
+    private fun ownRespawnCount() = snapshot.players.first { it.id == selfId }.respawnCount
+
+    private fun flushPose(): Boolean {
+        val currentPose = pose.get() ?: return false
+        if (currentPose == lastSentPose || currentPose.respawnCount != ownRespawnCount()) return false
+        reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount)
+        lastSentPose = currentPose
+        return true
+    }
+
+    private fun flushActions() {
+        while (true) {
+            val action = actions.poll() ?: return
+            val own = snapshot.players.first { it.id == selfId }
+            if (own.isDead || action.respawnCount != own.respawnCount) continue
+            try {
+                snapshot = GameProtocol.parseSnapshot(post(action.request))
+            } catch (error: GameResponseException) {
+                if (error.status != 400) throw error
+            }
         }
-        val currentState = state.get()
-        if (currentState != null && currentState != lastSentState) {
-            reportState(currentState.hp, currentState.gold, currentState.xp)
-            lastSentState = currentState
-            sent = true
-        }
-        return sent
     }
 
     private fun refreshSnapshot() {
@@ -202,8 +194,7 @@ class ServerLink(private val endpoint: URI) : AutoCloseable {
 
     // Доступ под exchangeLock.
     private var lastSentPose: Pose? = null
-    private var lastSentState: State? = null
 
-    private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float)
-    private data class State(val hp: Int, val gold: Int, val xp: Int)
+    private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float, val respawnCount: Int)
+    private data class Action(val request: String, val respawnCount: Int)
 }

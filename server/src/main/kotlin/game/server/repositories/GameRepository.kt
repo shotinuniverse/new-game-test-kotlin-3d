@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
 import org.springframework.stereotype.Repository
+import org.springframework.transaction.annotation.Transactional
 import java.time.ZonedDateTime
 
 @Repository
@@ -42,6 +43,7 @@ interface MovementLogRepository : JpaRepository<MovementLog, Long> {
     fun findByPlayerIdOrderByCreatedAtDesc(@Param("playerId") playerId: Long, limit: Int): List<MovementLog>
     /** Массово удаляет записи старше [dateTime]; возвращает число удалённых строк. */
     @Modifying
+    @Transactional
     @Query("DELETE FROM MovementLog WHERE createdAt < :dateTime")
     fun deleteByCreatedAtBefore(@Param("dateTime") dateTime: ZonedDateTime): Int
 }

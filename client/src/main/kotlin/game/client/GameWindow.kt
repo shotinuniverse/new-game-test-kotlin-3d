@@ -1,9 +1,11 @@
 package game.client
 
+import game.shared.ChestSnapshot
 import game.shared.GameItems
 import game.shared.Leveling
 import game.shared.ShopEntry
 import game.shared.WorldSnapshot
+import game.shared.WorldRules
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.*
@@ -23,8 +25,40 @@ class GameWindow(private val link: ServerLink?) {
     private var isCrouching = false
     private var lastServerSnapshot: WorldSnapshot? = null
     private val remotePlayers = mutableMapOf<Long, Player>()
+    private val serverCreeps = mutableMapOf<Long, CombatEntity>()
+    private val serverChests = mutableMapOf<Long, ChestView>()
 
-    // Лавка и монеты на земле
+    private class ChestView(saved: ChestSnapshot) :
+        InteractableObject(Vector3f(saved.x, saved.y, saved.z), 1.2f, 0.65f, 0.8f, "Сундук") {
+        val id = saved.id
+
+        override fun draw(playerPos: Vector3f) {
+            super.draw(playerPos)
+            glPushMatrix()
+            glTranslatef(position.x, position.y, position.z)
+            glBegin(GL_QUADS)
+            glColor3f(0.96f, 0.74f, 0.25f)
+            val front = depth / 2f + 0.01f
+            if (!interacted) {
+                glVertex3f(-0.10f, height - 0.23f, front)
+                glVertex3f(0.10f, height - 0.23f, front)
+                glVertex3f(0.10f, height - 0.04f, front)
+                glVertex3f(-0.10f, height - 0.04f, front)
+            } else {
+                // Поднятая крышка за корпусом сундука.
+                glColor3f(0.52f, 0.26f, 0.09f)
+                val back = -depth / 2f
+                glVertex3f(-width / 2f, height, back)
+                glVertex3f(width / 2f, height, back)
+                glVertex3f(width / 2f, height + 0.55f, back - 0.18f)
+                glVertex3f(-width / 2f, height + 0.55f, back - 0.18f)
+            }
+            glEnd()
+            glPopMatrix()
+        }
+    }
+
+    // Лавка и монеты в одиночной игре
     private val merchant = Merchant()
     private val goldDrops = mutableListOf<GoldDrop>()
     private var windowHandle = 0L
@@ -73,14 +107,7 @@ class GameWindow(private val link: ServerLink?) {
                 InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
             )
 
-            // Спавн тестовых крипов
-            spawnCreeps()
-
-            // Сохранённые прогресс, здоровье и положение — с сервера; дальше их считает клиент
-            val server = link
-            server?.snapshot?.players?.find { it.id == server.selfId }?.let { saved ->
-                player.adopt(saved, bonusOfInventory().hp)
-            }
+            if (link == null) spawnCreeps() else applySnapshot(link.snapshot)
 
             var previous = glfwGetTime()
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
@@ -102,9 +129,12 @@ class GameWindow(private val link: ServerLink?) {
                             player.isCrouching = true
                         }
                         GLFW_KEY_E -> when {
+                            action != GLFW_PRESS -> Unit
                             // Открытая панель закрывается той же клавишей, что и открывалась
                             uiMode != UiMode.NONE -> closeUi()
+                            player.isDead -> Unit
                             GameItems.isNearMerchant(player.position.x, player.position.z) -> openUi(UiMode.SHOP)
+                            link != null -> nearbyChest()?.let { link.interact(it.id, player.respawnCount) }
                             else -> {
                                 val nearby = player.getNearbyInteractable(interactables)
                                 if (nearby != null) {
@@ -187,61 +217,31 @@ class GameWindow(private val link: ServerLink?) {
                 val dt = frameSeconds.coerceAtMost(0.1f)
                 previous = now
 
-                // Обновление состояния смерти/возрождения
-                player.updateRespawn(dt)
+                if (link == null) {
+                    player.updateRespawn(dt)
+                } else {
+                    applySnapshot(link.snapshot)
+                    player.updateAnimations(dt)
+                    serverCreeps.values.forEach { it.updateVisuals(dt) }
+                }
 
-                // Бонусы характеристик — из предметов, что игрок держит в инвентаре
-                val bonus = bonusOfInventory()
-                player.applyBonuses(bonus.defense, bonus.damage, bonus.hp)
-
-                // Атака: только без открытой панели
-                if (attackPressed && !player.isDead && uiMode == UiMode.NONE) {
+                if (attackPressed) {
                     attackPressed = false
-                    val hits = player.attack(entities)
-                    hits.forEach { (entity, damage) ->
-                        entity.addDamageNumber(damage)
+                    if (!player.isDead && uiMode == UiMode.NONE) {
+                        if (link == null) attackOffline()
+                        else if (player.swingSword()) link.attack(player.respawnCount)
                     }
-                    // Золото с убийства падает монетой на месте крипа
-                    hits.forEach { (entity, _) ->
-                        if (entity.isDead) goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
-                    }
-                    link?.attack()
                 }
 
-                // Если игрок жив и не занят интерфейсом — обычная физика
                 if (!player.isDead && uiMode == UiMode.NONE) {
-                    player.update(dt, input, interactables + merchant)
-                    link?.setPose(player.position.x, player.position.y, player.position.z, player.yaw)
-                } else if (player.isDead) {
-                    // Таймер возрождения — позиция не обновляется
-                    messageTimer = player.respawnTimer
-                    displayMessage = "Возрождение через ${player.respawnTimer.toInt()} сек..."
+                    val solids = interactables + merchant + serverChests.values
+                    player.update(dt, input, solids)
+                    link?.setPose(
+                        player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount,
+                    )
                 }
 
-                // Обновление крипов
-                for (entity in entities) {
-                    entity.update(dt, player.position)
-
-                    // Крипы атакуют игрока
-                    if (!player.isDead) {
-                        val damage = entity.tryAttack(player)
-                        if (damage > 0) {
-                            player.takeDamage(damage)
-                            if (player.hp <= 0) {
-                                player.hp = 0
-                                player.isDead = true
-                                player.respawnTimer = Player.RESPAWN_TIME
-                            }
-                        }
-                    }
-                }
-
-                // Монеты подобраны при подходе
-                player.pickUpGold(goldDrops)
-
-                // Прогресс, здоровье и смерть клиент считает сам и отдаёт серверу командой
-                // STATE (снимок их не затирает: иначе урон от крипов откатывается, а опыт сбрасывается)
-                link?.setState(player.hp, player.gold, player.xp)
+                if (link == null) updateOfflineCombat(dt)
 
                 // FPS в заголовке
                 fpsFrames++
@@ -303,28 +303,74 @@ class GameWindow(private val link: ServerLink?) {
         }
     }
 
+    private fun attackOffline() {
+        for ((entity, damage) in player.attack(entities)) {
+            entity.addDamageNumber(damage)
+            if (entity.isDead) goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
+        }
+    }
+
+    private fun updateOfflineCombat(dt: Float) {
+        for (entity in entities) {
+            entity.update(dt, player.position)
+            if (player.isDead) continue
+            val damage = entity.tryAttack(player)
+            if (damage > 0) {
+                player.takeDamage(damage)
+                if (player.hp == 0) {
+                    player.isDead = true
+                    player.respawnTimer = Player.RESPAWN_TIME
+                }
+            }
+        }
+        player.pickUpGold(goldDrops)
+    }
+
+    private fun applySnapshot(frame: WorldSnapshot) {
+        if (frame === lastServerSnapshot) return
+        for (saved in frame.players) {
+            if (saved.id == frame.selfId) {
+                if (lastServerSnapshot == null) player.adopt(saved) else player.applyServerState(saved)
+                if (player.isDead && uiMode != UiMode.NONE) closeUi()
+            } else {
+                remotePlayers.getOrPut(saved.id, ::Player).adopt(saved)
+            }
+        }
+        remotePlayers.keys.retainAll(frame.players.map { it.id }.toSet())
+
+        val creeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE }
+        for (saved in creeps) serverCreeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)
+        serverCreeps.keys.retainAll(creeps.map { it.id }.toSet())
+
+        for (saved in frame.chests) {
+            val chest = serverChests.getOrPut(saved.id) { ChestView(saved) }
+            if (saved.isOpen && !chest.interacted) chest.interact()
+        }
+        serverChests.keys.retainAll(frame.chests.map { it.id }.toSet())
+        lastServerSnapshot = frame
+    }
+
+    private fun nearbyChest(): ChestView? {
+        val range = WorldRules.INTERACTION_RANGE
+        return serverChests.values.firstOrNull { chest ->
+            WorldRules.distanceSquared(
+                player.position.x - chest.position.x,
+                player.position.y - chest.position.y,
+                player.position.z - chest.position.z,
+            ) <= range * range
+        }
+    }
+
     private fun drawScene(cameraPos: Vector3f) {
         Chunk.drawAll()
         for (obj in interactables) obj.draw(player.position)
+        for (chest in serverChests.values) chest.draw(player.position)
         merchant.draw(player.position)
         val time = glfwGetTime().toFloat()
         for (drop in goldDrops) drop.draw(time)
         for (entity in entities) entity.draw(cameraPos)
+        for (entity in serverCreeps.values) entity.draw(cameraPos)
         player.draw(cameraPos)
-        val frame = link?.snapshot
-        if (frame != null && frame !== lastServerSnapshot) {
-            val seen = mutableSetOf<Long>()
-            for (remote in frame.players) {
-                if (remote.id == frame.selfId) continue
-                seen += remote.id
-                remotePlayers.getOrPut(remote.id) { Player() }.apply {
-                    adopt(remote, (remote.maxHp - Leveling.maxHp(remote.level)).coerceAtLeast(0))
-                    isDead = remote.isDead
-                }
-            }
-            remotePlayers.keys.retainAll(seen)
-            lastServerSnapshot = frame
-        }
         for (remote in remotePlayers.values) remote.draw(cameraPos)
 
         glBegin(GL_LINES)
@@ -378,6 +424,11 @@ class GameWindow(private val link: ServerLink?) {
         if (uiMode == UiMode.NONE && !player.isDead) {
             if (GameItems.isNearMerchant(player.position.x, player.position.z)) {
                 uiCentered(w, "E: торговать", h - 110f, 20f, 1f, 0.9f, 0.2f, pulse)
+            } else if (link != null) {
+                nearbyChest()?.let { chest ->
+                    val label = if (chest.interacted) "Сундук открыт" else "E: открыть сундук"
+                    uiCentered(w, label, h - 110f, 18f, 1f, 1f, 0.3f, pulse)
+                }
             } else {
                 val nearby = player.getNearbyInteractable(interactables)
                 if (nearby != null && displayMessage == null) {
@@ -527,15 +578,6 @@ class GameWindow(private val link: ServerLink?) {
         return link.snapshot.shop.find { it.itemId == entry.itemId }
     }
 
-    /** Бонусы характеристик от предметов, что игрок держит: защита, урон, здоровье. */
-    private fun bonusOfInventory(): game.shared.GameItems.Stats {
-        val link = link ?: return game.shared.GameItems.Stats.NONE
-        val shop = link.snapshot.shop
-        return game.shared.GameItems.bonusOf(
-            link.snapshot.inventory.mapNotNull { entry -> shop.find { it.itemId == entry.itemId }?.type },
-        )
-    }
-
     private fun buyByIndex(index: Int) {
         val entry = link?.snapshot?.shop?.getOrNull(index) ?: return
         if (player.gold < entry.price) {
@@ -544,7 +586,6 @@ class GameWindow(private val link: ServerLink?) {
             return
         }
         if (link?.buy(entry.itemId) == true) {
-            player.gold -= entry.price
             displayMessage = "Куплено: ${entry.name}"
             messageTimer = 2f
         } else {
@@ -554,11 +595,8 @@ class GameWindow(private val link: ServerLink?) {
     }
 
     private fun useItem(invId: Long) {
-        val type = itemTypeOf(invId) ?: return
         if (link?.use(invId) == true) {
-            val restored = player.heal(GameItems.statsOf(type).heal)
-            link.setState(player.hp, player.gold, player.xp)
-            displayMessage = if (restored > 0) "Восстановлено $restored здоровья" else "Здоровье уже полное"
+            displayMessage = "Зелье использовано"
         } else {
             displayMessage = "Не удалось использовать предмет"
         }
@@ -569,7 +607,6 @@ class GameWindow(private val link: ServerLink?) {
     private fun sellItem(invId: Long) {
         val entry = shopEntryOf(invId) ?: return
         if (link?.sell(invId) == true) {
-            player.gold += entry.sellPrice
             displayMessage = "Продано: +${entry.sellPrice} золота"
             messageTimer = 2f
         }

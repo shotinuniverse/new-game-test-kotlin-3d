@@ -1,5 +1,6 @@
 package game.client
 
+import game.shared.EntitySnapshot
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.PI
@@ -64,7 +65,17 @@ class CombatEntity {
         ATTACK
     }
 
-    fun update(dt: Float, playerPos: Vector3f? = null) {
+    fun applyServerState(saved: EntitySnapshot) {
+        if (hp > saved.hp) addDamageNumber(hp - saved.hp)
+        if (isDead != saved.isDead) deathTime = 0f
+        position.set(saved.x, saved.y, saved.z)
+        yaw = saved.yaw
+        hp = saved.hp
+        maxHp = saved.maxHp
+        isDead = saved.isDead
+    }
+
+    fun updateVisuals(dt: Float) {
         // Числа урона обновляются и у мёртвого крипа: иначе последний удар
         // замирает над трупом, пока крип не перестаёт рисоваться
         val updated = mutableListOf<DamageNumber>()
@@ -76,9 +87,12 @@ class CombatEntity {
         }
         damageNumbers.clear()
         damageNumbers.addAll(updated)
+        if (isDead) deathTime += dt
+    }
 
+    fun update(dt: Float, playerPos: Vector3f? = null) {
+        updateVisuals(dt)
         if (isDead) {
-            deathTime += dt
             // Через RESPAWN_TIME секунд крип возрождается
             if (deathTime >= RESPAWN_TIME) {
                 isDead = false

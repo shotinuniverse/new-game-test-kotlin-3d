@@ -34,25 +34,19 @@ class ServerLinkTest {
     }
 
     @Test
-    fun `state goes to the server once per change`() {
-        val link = link()
+    fun `combat and chest commands follow the queued pose`() {
         try {
-            link.join()
-            link.startSync()
-            assertEquals(listOf("JOIN"), writes())
-
-            link.setState(90, 15, 25)
-            await { "STATE 1 90 15 25" in requests }
-            // Пока итог боя не менялся, повторов нет
-            link.setState(90, 15, 25)
-            Thread.sleep(300)
-            assertEquals(listOf("JOIN", "STATE 1 90 15 25"), writes())
-
-            link.setState(0, 30, 50)
-            await { "STATE 1 0 30 50" in requests }
-            assertEquals(listOf("JOIN", "STATE 1 90 15 25", "STATE 1 0 30 50"), writes())
+            link().use { link ->
+                link.join()
+                link.setPose(0f, 0f, 10f, 0f, 0)
+                link.attack(respawnCount = 0)
+                link.interact(1001, respawnCount = 0)
+                link.startSync()
+                await { "INTERACT 1 1001" in requests }
+            }
+            assertEquals(listOf("JOIN", "POSE 1 0.0000 0.0000 10.0000 0.0000 0",
+                "ATTACK 1", "INTERACT 1 1001", "LEAVE 1"), writes())
         } finally {
-            link.close()
             stub.stop(0)
         }
     }
@@ -72,19 +66,17 @@ class ServerLinkTest {
     }
 
     @Test
-    fun `purchase flushes pose and state and keeps the balance when closing`() {
+    fun `purchase flushes pose and receives the new balance and inventory`() {
         try {
             link().use { link ->
                 link.join()
-                link.setPose(0f, 0f, 10f, 0f)
-                link.setState(90, 200, 25)
-                link.startSync()
+                link.setPose(0f, 0f, 10f, 0f, 0)
                 assertTrue(link.buy(1))
-                link.setState(85, 100, 25)
+                assertEquals(100, link.snapshot.players.single().gold)
+                assertEquals(7L, link.snapshot.inventory.single().invId)
             }
             assertEquals(
-                listOf("JOIN", "POSE 1 0.0000 0.0000 10.0000 0.0000", "STATE 1 90 200 25",
-                    "BUY 1 1", "STATE 1 85 100 25", "LEAVE 1"),
+                listOf("JOIN", "POSE 1 0.0000 0.0000 10.0000 0.0000 0", "BUY 1 1", "LEAVE 1"),
                 writes(),
             )
         } finally {
