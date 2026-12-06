@@ -52,6 +52,7 @@ internal fun relaunch(install: Install, version: String, log: Path): Boolean {
             stream.filter { it.toString().endsWith(".jar") }
                 .map { it.toString() }
                 .reduce { a, b -> "$a;$b" }
+                ?.orElseThrow { IOException("No JARs in $lib") }
         }
         ProcessBuilder(
             javaBin(gui = true), "-D$GENERATION=${generation + 1}",
@@ -84,6 +85,7 @@ internal class GameRunner(private val install: Install, private val gameEndpoint
             stream.filter { it.toString().endsWith(".jar") }
                 .map { it.toString() }
                 .reduce { a, b -> "$a;$b" }
+                ?.orElseThrow { IOException("No JARs in $lib") }
         }
         ProcessBuilder(
             javaBin(gui = true), "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
