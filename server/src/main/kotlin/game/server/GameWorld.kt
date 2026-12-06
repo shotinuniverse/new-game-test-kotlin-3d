@@ -2,10 +2,13 @@ package game.server
 
 import game.server.entities.Inventory
 import game.server.entities.MovementLog
+import game.server.entities.PurchaseRequest
+import game.server.entities.PurchaseRequestKey
 import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
+import game.server.repositories.PurchaseRequestRepository
 import game.server.entities.Player
 import game.shared.ChestSnapshot
 import game.shared.EntitySnapshot
@@ -36,6 +39,7 @@ class GameWorld(
     private val movementLogRepo: MovementLogRepository,
     private val itemRepo: ItemRepository,
     private val inventoryRepo: InventoryRepository,
+    private val purchaseRepo: PurchaseRequestRepository,
 ) {
     private val lock = Any()
     private val players = LinkedHashMap<Long, SimPlayer>()
@@ -185,6 +189,7 @@ class GameWorld(
             playerId = playerId,
             x = player.x, y = player.y, z = player.z, yaw = player.yaw
         ))
+        saveProgress(player)
 
         return snapshot(playerId)
     }
@@ -206,6 +211,7 @@ class GameWorld(
             playerId = playerId,
             x = player.x, y = player.y, z = player.z, yaw = player.yaw
         ))
+        saveProgress(player)
 
         return snapshot(playerId)
     }
@@ -283,8 +289,11 @@ class GameWorld(
 
     /** Купить товар у торговца: золото списывается, предмет кладётся в инвентарь (и в базу). */
     @Transactional
-    fun buy(playerId: Long, itemId: Long): Outcome {
+    fun buy(playerId: Long, itemId: Long, requestKey: String? = null): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
+        if (requestKey != null && purchaseRepo.existsById(PurchaseRequestKey(playerId, requestKey))) {
+            return Outcome.Ok(snapshot(playerId))
+        }
         if (player.isDead) return Outcome.Refused("Player is dead")
         val item = shopItems().find { it.id == itemId } ?: return Outcome.Refused("Unknown item")
         if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
@@ -297,6 +306,9 @@ class GameWorld(
         updateMaxHp(player)
         player.hp += player.maxHp - previousMaxHp
         saveProgress(player)
+        if (requestKey != null) {
+            purchaseRepo.save(PurchaseRequest(PurchaseRequestKey(playerId, requestKey), item.id))
+        }
         return Outcome.Ok(snapshot(playerId))
     }
 
@@ -516,6 +528,13 @@ class GameWorld(
 
     internal fun setClockForTest(clock: () -> Long) {
         this.clock = clock
+    }
+
+    /** Память процесса пропала, база — нет. Так тест изображает аварийную остановку. */
+    internal fun discardMemoryForTest() {
+        players.clear()
+        inventories.clear()
+        sessionByPlayer.clear()
     }
 
     internal fun snapshot(selfId: Long) = WorldSnapshot(

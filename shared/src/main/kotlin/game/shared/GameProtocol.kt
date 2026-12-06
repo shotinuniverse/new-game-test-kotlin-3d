@@ -78,8 +78,11 @@ sealed class ClientCommand {
         val respawnCount: Int? = null,
     ) : ClientCommand()
     data class Snapshot(val playerId: Long) : ClientCommand()
-    /** Купить товар у торговца. */
-    data class Buy(val playerId: Long, val itemId: Long) : ClientCommand()
+    /**
+     * Купить товар у торговца.
+     * [requestKey] делает повтор того же запроса бесплатным: ответ мог потеряться.
+     */
+    data class Buy(val playerId: Long, val itemId: Long, val requestKey: String? = null) : ClientCommand()
     /** Использовать предмет из инвентаря. */
     data class Use(val playerId: Long, val invId: Long) : ClientCommand()
     /** Продать предмет торговцу за половину цены. */
@@ -125,7 +128,8 @@ object GameProtocol {
 
     fun snapshotRequest(playerId: Long): String = "SNAPSHOT $playerId"
 
-    fun buyRequest(playerId: Long, itemId: Long): String = "BUY $playerId $itemId"
+    fun buyRequest(playerId: Long, itemId: Long, requestKey: String? = null): String =
+        if (requestKey == null) "BUY $playerId $itemId" else "BUY $playerId $itemId $requestKey"
 
     fun useRequest(playerId: Long, invId: Long): String = "USE $playerId $invId"
 
@@ -154,7 +158,7 @@ object GameProtocol {
                 if (parts.size != 2) return null
                 ClientCommand.Snapshot(parts[1].toLongOrNull() ?: return null)
             }
-            "BUY" -> twoIds(parts) { id, arg -> ClientCommand.Buy(id, arg) }
+            "BUY" -> parseBuy(parts)
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
             "SELL" -> twoIds(parts) { id, arg -> ClientCommand.Sell(id, arg) }
             "DROP" -> twoIds(parts) { id, arg -> ClientCommand.Drop(id, arg) }
@@ -353,6 +357,15 @@ object GameProtocol {
         )
     }
 
+    private fun parseBuy(parts: List<String>): ClientCommand.Buy? {
+        if (parts.size !in 3..4) return null
+        val playerId = parts[1].toLongOrNull() ?: return null
+        val itemId = parts[2].toLongOrNull() ?: return null
+        val requestKey = if (parts.size == 4) parts[3] else null
+        if (requestKey != null && !REQUEST_KEY.matches(requestKey)) return null
+        return ClientCommand.Buy(playerId, itemId, requestKey)
+    }
+
     /** Команда вида `VERB <playerId> <id>`: идентификаторы должны быть числами. */
     private inline fun twoIds(parts: List<String>, build: (Long, Long) -> ClientCommand): ClientCommand? {
         if (parts.size != 3) return null
@@ -375,4 +388,6 @@ object GameProtocol {
     private fun coordinate(token: String): Float? = token.toFloatOrNull()?.takeIf { it.isFinite() }
 
     private fun format(value: Float): String = String.format(Locale.US, "%.4f", value)
+
+    private val REQUEST_KEY = Regex("^[A-Za-z0-9_-]{8,64}$")
 }

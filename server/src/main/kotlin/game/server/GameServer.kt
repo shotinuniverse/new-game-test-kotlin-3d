@@ -79,7 +79,7 @@ class GameController(private val world: GameWorld) {
                 ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
             }
             is ClientCommand.Interact -> respond(world.interact(request.playerId, request.targetId))
-            is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId))
+            is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId, request.requestKey))
             is ClientCommand.Use -> respond(world.use(request.playerId, request.invId))
             is ClientCommand.Sell -> respond(world.sell(request.playerId, request.invId))
             is ClientCommand.Drop -> respond(world.drop(request.playerId, request.invId))

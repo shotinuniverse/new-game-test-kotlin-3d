@@ -88,6 +88,10 @@ class GameProtocolTest {
     @Test
     fun `trade commands parse player and item ids`() {
         assertEquals(ClientCommand.Buy(1, 3), GameProtocol.parseRequest("BUY 1 3"))
+        assertEquals(ClientCommand.Buy(1, 3, "retrykey01"), GameProtocol.parseRequest("BUY 1 3 retrykey01"))
+        assertEquals("BUY 1 3 retrykey01", GameProtocol.buyRequest(1, 3, "retrykey01"))
+        assertEquals(null, GameProtocol.parseRequest("BUY 1 3 bad key"))
+        assertEquals(null, GameProtocol.parseRequest("BUY 1 3 short"))
         assertEquals(ClientCommand.Use(1, 7), GameProtocol.parseRequest("USE 1 7"))
         assertEquals(ClientCommand.Sell(1, 7), GameProtocol.parseRequest("SELL 1 7"))
         assertEquals(ClientCommand.Drop(1, 7), GameProtocol.parseRequest("DROP 1 7"))

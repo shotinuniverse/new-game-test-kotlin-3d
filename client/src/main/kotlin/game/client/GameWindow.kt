@@ -246,6 +246,10 @@ class GameWindow(private val link: ServerLink?) {
                 if (!player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
                     player.update(dt, input, solids)
+                }
+                // Лавка и инвентарь движение останавливают, но точку всё равно нужно слать:
+                // сервер догоняет её несколькими позами, и второй игрок видит, где мы стоим.
+                if (!player.isDead) {
                     link?.setPose(
                         player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount,
                     )
@@ -596,11 +600,7 @@ class GameWindow(private val link: ServerLink?) {
             messageTimer = 2f
             return
         }
-        val queued = server.offer(
-            GameProtocol.buyRequest(server.selfId, entry.itemId),
-            "Куплено: ${entry.name}",
-            "Покупка не удалась",
-        )
+        val queued = server.offerBuy(entry.itemId, "Куплено: ${entry.name}", "Покупка не удалась")
         if (!queued) {
             displayMessage = "Покупка не удалась"
             messageTimer = 2f

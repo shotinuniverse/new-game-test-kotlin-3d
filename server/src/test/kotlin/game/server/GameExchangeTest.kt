@@ -3,10 +3,13 @@ package game.server
 import game.server.entities.Inventory
 import game.server.entities.Item
 import game.server.entities.Player
+import game.server.entities.PurchaseRequest
+import game.server.entities.PurchaseRequestKey
 import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
+import game.server.repositories.PurchaseRequestRepository
 import game.shared.GameProtocol
 import game.shared.Leveling
 import game.shared.WorldCollision
@@ -28,10 +31,11 @@ class GameExchangeTest {
     private val nextPlayerId = AtomicLong()
     private val dbPlayers = LinkedHashMap<Long, game.server.entities.Player>()
     private val dbInventory = LinkedHashMap<Long, Inventory>()
+    private val dbPurchases = LinkedHashMap<PurchaseRequestKey, PurchaseRequest>()
     private val nextInvId = AtomicLong()
     private val logPrunes = mutableListOf<ZonedDateTime>()
     private val sessions = HashMap<Long, String>()
-    private val world = GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo())
+    private val world = GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo())
         .also { it.setClockForTest(clock::get) }
     private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
 
@@ -329,6 +333,44 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `pose is restored after a crash without leave`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        approach(me, 12.5f, 0.75f, -22.25f, 1.25f)
+        world.discardMemoryForTest()
+
+        val rejoined = exchange(GameProtocol.joinRequest(me)).self()
+        assertEquals(12.5f, rejoined.x, 0.05f)
+        assertEquals(0.75f, rejoined.y, 0.05f)
+        assertEquals(-22.25f, rejoined.z, 0.05f)
+        assertEquals(1.25f, rejoined.yaw, 0.001f)
+    }
+
+    @Test
+    fun `the same purchase key charges once and survives a crash`() {
+        val me = joinWithProgress(gold = 200)
+        approach(me, 0f, 0f, 8.9f)
+        val key = "retrykey01"
+
+        val first = snapshot(exchange(GameProtocol.buyRequest(me, 1, key)))
+        assertEquals(100, first.players.first { it.id == me }.gold)
+        assertEquals(1, first.inventory.size)
+
+        val repeated = snapshot(exchange(GameProtocol.buyRequest(me, 1, key)))
+        assertEquals(100, repeated.players.first { it.id == me }.gold)
+        assertEquals(1, repeated.inventory.size)
+
+        world.discardMemoryForTest()
+        exchange(GameProtocol.joinRequest(me))
+        val afterCrash = snapshot(exchange(GameProtocol.buyRequest(me, 1, key)))
+        assertEquals(100, afterCrash.players.first { it.id == me }.gold)
+        assertEquals(1, afterCrash.inventory.size)
+
+        val another = snapshot(exchange(GameProtocol.buyRequest(me, 1, "retrykey02")))
+        assertEquals(0, another.players.first { it.id == me }.gold)
+        assertEquals(2, another.inventory.size)
+    }
+
+    @Test
     fun `pose far from the centre is kept and restored on rejoin`() {
         val me = snapshot(exchange("JOIN")).selfId
 
@@ -353,6 +395,21 @@ class GameExchangeTest {
         assertEquals(30f, edge.x, 0.05f)
         assertEquals(-30f, edge.y, 0.05f)
         assertEquals(30f, edge.z, 0.05f)
+    }
+
+    @Test
+    fun `a player stepping off the platform is visible to the other`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        val other = snapshot(exchange("JOIN")).selfId
+        approach(me, 3f, 1.6f, 3f)
+        clock.addAndGet(50_000_000L)
+        val posed = exchange(GameProtocol.poseRequest(me, 0f, 0f, 8f, 0f)).self()
+        val moved = sq(posed.x - 3f) + sq(posed.z - 3f)
+        assertTrue(moved > 0.25f) { "stuck on the platform at ${posed.x},${posed.y},${posed.z}" }
+        val seen = snapshot(exchange(GameProtocol.snapshotRequest(other))).players.first { it.id == me }
+        assertEquals(posed.x, seen.x, 0.001f)
+        assertEquals(posed.y, seen.y, 0.001f)
+        assertEquals(posed.z, seen.z, 0.001f)
     }
 
     @Test
@@ -556,6 +613,18 @@ class GameExchangeTest {
                 Item(id = 3, name = "Зелье здоровья", type = "potion", price = 50),
                 Item(id = 4, name = "Кольцо", type = "ring", price = 200),
             )
+            else -> error("$method is not stubbed: ${args?.contentToString()}")
+        }
+    }
+
+    private fun purchaseRepo(): PurchaseRequestRepository = stub(PurchaseRequestRepository::class.java) { method, args ->
+        when (method) {
+            "existsById" -> dbPurchases.containsKey(args!![0] as PurchaseRequestKey)
+            "save" -> {
+                val row = args!![0] as PurchaseRequest
+                dbPurchases[row.id] = row
+                row
+            }
             else -> error("$method is not stubbed: ${args?.contentToString()}")
         }
     }
