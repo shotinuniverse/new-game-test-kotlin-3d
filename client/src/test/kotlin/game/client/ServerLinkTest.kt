@@ -14,12 +14,19 @@ import kotlin.test.assertTrue
  */
 class ServerLinkTest {
     private val requests = CopyOnWriteArrayList<String>()
+    private var failSnapshots = 0
 
     // Заглушка отвечает снимком с одним живым игроком, а на LEAVE — как настоящий сервер, «OK»
     private val stub = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { http ->
         http.createContext(GameProtocol.PATH) { exchange ->
             val body = exchange.requestBody.reader().readText()
             requests += body
+            if (body.startsWith("SNAPSHOT") && failSnapshots > 0) {
+                failSnapshots--
+                exchange.sendResponseHeaders(400, -1)
+                exchange.close()
+                return@createContext
+            }
             val response = when {
                 body.startsWith("LEAVE") -> "OK"
                 body.startsWith("BUY") -> "1\n1 0 0 10 0 90 100 100 25 0 1\nI 7 1"
@@ -27,6 +34,7 @@ class ServerLinkTest {
                 else -> "1\n1 0 0 0 0 100 100 0 0 0 1"
             }
             val bytes = response.toByteArray()
+            exchange.responseHeaders.add("X-Game-Session", "stub-token")
             exchange.sendResponseHeaders(200, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
@@ -61,6 +69,21 @@ class ServerLinkTest {
             }
             assertEquals(listOf("JOIN", "LEAVE 1"), writes())
         } finally {
+            stub.stop(0)
+        }
+    }
+
+    @Test
+    fun `a dropped session joins again without blocking the caller`() {
+        failSnapshots = 1
+        try {
+            link().use { link ->
+                link.join()
+                link.startSync()
+                await { requests.count { it.startsWith("JOIN") } >= 2 }
+            }
+        } finally {
+            failSnapshots = 0
             stub.stop(0)
         }
     }

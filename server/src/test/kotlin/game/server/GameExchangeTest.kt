@@ -9,6 +9,7 @@ import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
 import game.shared.GameProtocol
 import game.shared.Leveling
+import game.shared.WorldCollision
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -29,6 +30,7 @@ class GameExchangeTest {
     private val dbInventory = LinkedHashMap<Long, Inventory>()
     private val nextInvId = AtomicLong()
     private val logPrunes = mutableListOf<ZonedDateTime>()
+    private val sessions = HashMap<Long, String>()
     private val world = GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo())
         .also { it.setClockForTest(clock::get) }
     private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
@@ -60,7 +62,8 @@ class GameExchangeTest {
         val joined = snapshot(exchange("JOIN"))
         val other = snapshot(exchange("JOIN")).selfId
 
-        val posed = snapshot(exchange(GameProtocol.poseRequest(joined.selfId, 1.5f, 0.75f, -2.25f, 1.25f)))
+        approach(joined.selfId, 1.5f, 0.75f, -2.25f, 1.25f)
+        val posed = snapshot(exchange(GameProtocol.snapshotRequest(joined.selfId)))
         val me = posed.players.first { it.id == joined.selfId }
         assertEquals(1.5f, me.x, 0.001f)
         assertEquals(0.75f, me.y, 0.001f)
@@ -71,23 +74,17 @@ class GameExchangeTest {
         val seenByOther = snapshot(exchange(GameProtocol.moveRequest(other, 0, 0, 0)))
         assertEquals(me, seenByOther.players.first { it.id == joined.selfId })
 
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("POSE 99 1 0 0 0"))
-            .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("POSE 1 a 0 0 0"))
-            .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("POSE 1 NaN 0 0 0"))
-            .andExpect(status().isBadRequest)
+        perform("POSE 99 1 0 0 0").andExpect(status().isUnauthorized)
+        perform("POSE 1 a 0 0 0").andExpect(status().isBadRequest)
+        perform("POSE 1 NaN 0 0 0").andExpect(status().isBadRequest)
     }
 
     @Test
     fun `unknown player and malformed command are rejected`() {
         exchange("JOIN")
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("MOVE 99 1 0 0"))
-            .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HELLO"))
-            .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("MOVE 1 2 0 0"))
-            .andExpect(status().isBadRequest)
+        perform("MOVE 99 1 0 0").andExpect(status().isUnauthorized)
+        perform("HELLO").andExpect(status().isBadRequest)
+        perform("MOVE 1 2 0 0").andExpect(status().isBadRequest)
         refuse("STATE 1 90 500 999")
         refuse("ATTACK 1 invalid")
     }
@@ -97,9 +94,7 @@ class GameExchangeTest {
         val joined = snapshot(exchange("JOIN"))
         val body = exchange(GameProtocol.leaveRequest(joined.selfId))
         assertEquals("OK", body)
-        mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.moveRequest(joined.selfId, 0, 0, 0)),
-        ).andExpect(status().isBadRequest)
+        perform(GameProtocol.moveRequest(joined.selfId, 0, 0, 0)).andExpect(status().isUnauthorized)
         val other = snapshot(exchange("JOIN"))
         assertTrue(other.players.none { it.id == joined.selfId })
     }
@@ -110,8 +105,8 @@ class GameExchangeTest {
         val second = snapshot(exchange("JOIN")).selfId
         val creep = snapshot(exchange(GameProtocol.snapshotRequest(first))).entities.single()
         refuse(GameProtocol.attackRequest(first, creep.id))
-        exchange(GameProtocol.poseRequest(first, creep.x, creep.y, creep.z, 0f))
-        exchange(GameProtocol.poseRequest(second, creep.x, creep.y, creep.z, 0f))
+        approach(first, creep.x, creep.y, creep.z)
+        approach(second, creep.x, creep.y, creep.z)
 
         fun attack(id: Long) = snapshot(exchange(GameProtocol.attackRequest(id, creep.id))).entities.single()
         assertEquals(55, attack(first).hp)
@@ -149,10 +144,10 @@ class GameExchangeTest {
         val second = snapshot(exchange("JOIN")).selfId
         val chest = joined.chests.single()
         refuse(GameProtocol.interactRequest(first, chest.id))
-        exchange(GameProtocol.poseRequest(first, chest.x, chest.y + 4f, chest.z, 0f))
+        approach(first, chest.x, chest.y + 4f, chest.z + 1f)
         refuse(GameProtocol.interactRequest(first, chest.id))
-        exchange(GameProtocol.poseRequest(first, chest.x, chest.y, chest.z, 0f))
-        exchange(GameProtocol.poseRequest(second, chest.x, chest.y, chest.z, 0f))
+        approach(first, chest.x, chest.y, chest.z + 1f)
+        approach(second, chest.x, chest.y, chest.z + 1f)
         refuse(GameProtocol.interactRequest(first, chest.id + 1))
         val opened = snapshot(exchange(GameProtocol.interactRequest(first, chest.id)))
         assertTrue(opened.chests.single().isOpen)
@@ -168,15 +163,14 @@ class GameExchangeTest {
 
     @Test
     fun `join with unknown id is rejected`() {
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(99L)))
-            .andExpect(status().isBadRequest)
+        perform(GameProtocol.joinRequest(99L)).andExpect(status().isBadRequest)
     }
 
     @Test
     fun `snapshot refresh sees other players without updating pose`() {
         val me = snapshot(exchange("JOIN")).selfId
         val other = snapshot(exchange("JOIN")).selfId
-        exchange(GameProtocol.poseRequest(other, 5f, 0f, -2f, 0f))
+        approach(other, 5f, 0f, -2f)
 
         val refreshed = snapshot(exchange(GameProtocol.snapshotRequest(me)))
         assertEquals(0f, refreshed.players.first { it.id == me }.x)
@@ -188,12 +182,13 @@ class GameExchangeTest {
     @Test
     fun `already connected player cannot join again`() {
         val me = snapshot(exchange("JOIN")).selfId
-        exchange(GameProtocol.poseRequest(me, 5f, 0f, 2f, 0f))
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(me)))
-            .andExpect(status().isConflict)
+        approach(me, 5f, 0f, 2f)
+        val other = snapshot(exchange("JOIN")).selfId
+        perform(GameProtocol.joinRequest(me)).andExpect(status().isConflict)
         assertEquals(5f, exchange(GameProtocol.snapshotRequest(me)).self().x)
 
         clock.addAndGet(30_000_000_000L)
+        assertTrue(snapshot(exchange(GameProtocol.snapshotRequest(other))).players.none { it.id == me })
         assertEquals(5f, exchange(GameProtocol.joinRequest(me)).self().x)
     }
 
@@ -201,7 +196,7 @@ class GameExchangeTest {
     fun `buy takes gold and the item stays in the inventory across rejoin`() {
         val me = joinWithProgress(gold = 200)
         // Торговец стоит в (0, 10), подходим к нему
-        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        approach(me, 0f, 0f, 8.9f)
 
         // Первая покупка: списано 100, в инвентаре броня
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 1)))
@@ -215,8 +210,7 @@ class GameExchangeTest {
         assertEquals(2, second.inventory.size)
 
         // Денег больше нет — торговец отказывает
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.buyRequest(me, 1)))
-            .andExpect(status().isBadRequest)
+        perform(GameProtocol.buyRequest(me, 1)).andExpect(status().isBadRequest)
 
         // Инвентарь — в базе: после перезахода предметы на месте
         exchange(GameProtocol.leaveRequest(me))
@@ -228,18 +222,17 @@ class GameExchangeTest {
     @Test
     fun `sell refunds half the price but only near the merchant`() {
         val me = joinWithProgress(gold = 200)
-        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        approach(me, 0f, 0f, 8.9f)
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 2)))
         assertEquals(50, bought.players.first { it.id == me }.gold)
         val invId = bought.inventory.single().invId
 
-        // Далеко от торговца продать нельзя
-        exchange(GameProtocol.poseRequest(me, 20f, 0f, 20f, 0f))
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.sellRequest(me, invId)))
-            .andExpect(status().isBadRequest)
+        // Далеко от торговца продать нельзя. Назад к спавну — прямой путь, без прилавка и крипа.
+        approach(me, 0f, 0f, 0f)
+        perform(GameProtocol.sellRequest(me, invId)).andExpect(status().isBadRequest)
 
         // У прилавка — половина цены
-        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        approach(me, 0f, 0f, 8.9f)
         val sold = snapshot(exchange(GameProtocol.sellRequest(me, invId)))
         assertEquals(50 + 75, sold.players.first { it.id == me }.gold)
         assertTrue(sold.inventory.isEmpty())
@@ -248,7 +241,7 @@ class GameExchangeTest {
     @Test
     fun `using a potion consumes it and saves healing on the server`() {
         val me = joinWithProgress(hp = 40, gold = 100)
-        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        approach(me, 0f, 0f, 8.9f)
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 3)))
         assertEquals(50, bought.players.first { it.id == me }.gold)
         val invId = bought.inventory.single().invId
@@ -264,7 +257,7 @@ class GameExchangeTest {
     @Test
     fun `drop removes the item without any refund`() {
         val me = joinWithProgress(gold = 200)
-        exchange(GameProtocol.poseRequest(me, 0f, 0f, 10f, 0f))
+        approach(me, 0f, 0f, 8.9f)
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 4)))
         assertEquals(0, bought.players.first { it.id == me }.gold)
         assertEquals(120, bought.players.first { it.id == me }.maxHp)
@@ -278,14 +271,10 @@ class GameExchangeTest {
     @Test
     fun `trade commands with unknown players or items are rejected`() {
         val me = snapshot(exchange("JOIN")).selfId
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.buyRequest(99L, 1L)))
-            .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.buyRequest(me, 99L)))
-            .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.useRequest(me, 42L)))
-            .andExpect(status().isBadRequest)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("BUY $me x"))
-            .andExpect(status().isBadRequest)
+        perform(GameProtocol.buyRequest(99L, 1L)).andExpect(status().isUnauthorized)
+        perform(GameProtocol.buyRequest(me, 99L)).andExpect(status().isBadRequest)
+        perform(GameProtocol.useRequest(me, 42L)).andExpect(status().isBadRequest)
+        perform("BUY $me x").andExpect(status().isBadRequest)
     }
 
     @Test
@@ -311,7 +300,7 @@ class GameExchangeTest {
         val me = joinWithProgress(hp = 10)
         val observer = snapshot(exchange("JOIN")).selfId
         val creep = snapshot(exchange(GameProtocol.snapshotRequest(me))).entities.single()
-        exchange(GameProtocol.poseRequest(me, creep.x, creep.y, creep.z, 0f, respawnCount = 0))
+        walkIntoAttackRange(me)
         clock.addAndGet(100_000_000L)
         val dead = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.first { it.id == me }
         assertTrue(dead.isDead)
@@ -319,8 +308,8 @@ class GameExchangeTest {
         assertEquals(Leveling.RESPAWN_SECONDS, dead.respawnTimer, 0.001f)
         refuse(GameProtocol.attackRequest(me))
         val posed = exchange(GameProtocol.poseRequest(me, 0f, 0f, 0f, 0f, respawnCount = 0)).self()
-        assertEquals(creep.x, posed.x)
-        assertEquals(creep.z, posed.z)
+        assertEquals(dead.x, posed.x, 0.001f)
+        assertEquals(dead.z, posed.z, 0.001f)
 
         clock.addAndGet(9_000_000_000L)
         val waiting = exchange(GameProtocol.snapshotRequest(me)).self()
@@ -335,6 +324,7 @@ class GameExchangeTest {
         assertEquals(1, revived.respawnCount)
         assertEquals(0f, revived.x)
         assertEquals(0f, revived.z)
+        clock.addAndGet(250_000_000L)
         assertEquals(1f, exchange(GameProtocol.poseRequest(me, 1f, 0f, 0f, 0f, respawnCount = 1)).self().x)
     }
 
@@ -342,47 +332,185 @@ class GameExchangeTest {
     fun `pose far from the centre is kept and restored on rejoin`() {
         val me = snapshot(exchange("JOIN")).selfId
 
-        // Дальше прежнего предела ±7.5: карта на клиенте — ±30
-        val posed = exchange(GameProtocol.poseRequest(me, 12.5f, 0.75f, -22.25f, 1.25f)).self()
-        assertEquals(12.5f, posed.x, 0.001f)
-        assertEquals(0.75f, posed.y, 0.001f)
-        assertEquals(-22.25f, posed.z, 0.001f)
-
-        // А за краем карты — обрезается до края
-        val edge = exchange(GameProtocol.poseRequest(me, 99f, -99f, 40f, 0f)).self()
-        assertEquals(30f, edge.x, 0.001f)
-        assertEquals(-30f, edge.y, 0.001f)
-        assertEquals(30f, edge.z, 0.001f)
-
-        exchange(GameProtocol.poseRequest(me, 12.5f, 0.75f, -22.25f, 1.25f))
+        approach(me, 12.5f, 0.75f, -22.25f, 1.25f)
         exchange(GameProtocol.leaveRequest(me))
         val rejoined = exchange(GameProtocol.joinRequest(me)).self()
-        assertEquals(12.5f, rejoined.x, 0.001f)
-        assertEquals(0.75f, rejoined.y, 0.001f)
-        assertEquals(-22.25f, rejoined.z, 0.001f)
+        assertEquals(12.5f, rejoined.x, 0.05f)
+        assertEquals(0.75f, rejoined.y, 0.05f)
+        assertEquals(-22.25f, rejoined.z, 0.05f)
         assertEquals(1.25f, rejoined.yaw, 0.001f)
+
+        clock.addAndGet(50_000_000L)
+        val nudged = exchange(GameProtocol.poseRequest(me, 99f, -99f, 40f, 0f)).self()
+        val step = kotlin.math.sqrt(
+            (nudged.x - rejoined.x) * (nudged.x - rejoined.x) + (nudged.z - rejoined.z) * (nudged.z - rejoined.z),
+        )
+        val budget = WorldCollision.MAX_HORIZONTAL_SPEED * 0.05f + WorldCollision.POSE_SLACK + 0.05f
+        assertTrue(step <= budget) { "Teleport step $step, budget $budget" }
+
+        approach(me, 40f, -40f, 40f)
+        val edge = exchange(GameProtocol.snapshotRequest(me)).self()
+        assertEquals(30f, edge.x, 0.05f)
+        assertEquals(-30f, edge.y, 0.05f)
+        assertEquals(30f, edge.z, 0.05f)
+    }
+
+    @Test
+    fun `a pose into a cube stops outside it`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        approach(me, 3f, 0f, -1.2f)
+        clock.addAndGet(250_000_000L)
+        val stopped = exchange(GameProtocol.poseRequest(me, 3f, 0f, -3f, 0f)).self()
+        assertTrue(stopped.z > -2.15f && stopped.z < -1.2f) { "z=${stopped.z}" }
+        assertTrue(!WorldCollision.blocked(stopped.x, stopped.y, stopped.z))
+    }
+
+    @Test
+    fun `login checks the password and a saved id without that session is rejected`() {
+        val registered = exchange(GameProtocol.registerRequest("hero", "secret", "Hero"))
+        assertTrue(registered.startsWith("REGISTERED "))
+        val id = registered.substringAfter(' ').trim().toLong()
+        perform(GameProtocol.loginRequest("hero", "nope")).andExpect(status().isBadRequest)
+        assertEquals("LOGGED $id", exchange(GameProtocol.loginRequest("hero", "secret")))
+
+        val joined = exchange(GameProtocol.joinRequest(id)).self()
+        assertEquals(id, joined.id)
+        mvc.perform(
+            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.moveRequest(id, 1, 0, 0)),
+        ).andExpect(status().isUnauthorized)
+
+        val token = sessions[id]
+        sessions.remove(id)
+        perform(GameProtocol.joinRequest(id)).andExpect(status().isUnauthorized)
+        sessions[id] = token!!
     }
 
     private fun joinWithProgress(hp: Int = 100, gold: Int = 0, xp: Int = 0): Long {
-        val stored = playerRepo().save(Player(username = "test", passwordHash = "", displayName = "Test",
-            gold = gold, hp = hp, xp = xp))
+        val token = "tok-${System.nanoTime()}"
+        val stored = playerRepo().save(Player(
+            username = "test-$token", passwordHash = "", displayName = "Test",
+            gold = gold, hp = hp, xp = xp, sessionToken = token,
+        ))
+        sessions[stored.id] = token
         return snapshot(exchange(GameProtocol.joinRequest(stored.id))).selfId
     }
 
     private fun refuse(message: String) {
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(message))
-            .andExpect(status().isBadRequest)
+        perform(message).andExpect(status().isBadRequest)
+    }
+
+    /** Подходит к крипу так, чтобы следующий тик уже бил, а этот шаг игрока ещё не убил.
+     *  Удар считается в начале команды, поза применяется после, поэтому войти в радиус можно живым. */
+    private fun walkIntoAttackRange(id: Long) {
+        val attackRange = 1.45f
+        repeat(40) {
+            val snap = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+            val here = snap.players.first { it.id == id }
+            val creep = snap.entities.single()
+            val dx = creep.x - here.x
+            val dz = creep.z - here.z
+            if (dx * dx + dz * dz <= attackRange * attackRange) {
+                assertTrue(!here.isDead)
+                return
+            }
+            clock.addAndGet(250_000_000L)
+            val distance = kotlin.math.sqrt(dx * dx + dz * dz).coerceAtLeast(0.001f)
+            val scale = minOf(1f, 2.2f / distance)
+            exchange(GameProtocol.poseRequest(id, here.x + dx * scale, here.y, here.z + dz * scale, 0f))
+        }
+        assertTrue(false) { "player did not enter creep attack range" }
+    }
+
+    /** Доводит игрока до точки короткими шагами: один POSE дальше бега сервер не переносит.
+     *  Прямой отрезок упирается в стену — тогда шаг идёт вдоль другой оси. Мёртвого не тащит:
+     *  иначе таймер возрождения сгорит, пока цикл всё ещё целится в точку. */
+    private fun approach(id: Long, x: Float, y: Float, z: Float, yaw: Float = 0f) {
+        val tx = x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+        val ty = y.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+        val tz = z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+        repeat(80) {
+            val here = exchange(GameProtocol.snapshotRequest(id)).self()
+            if (here.isDead) return
+            val dx = tx - here.x
+            val dy = ty - here.y
+            val dz = tz - here.z
+            if (dx * dx + dy * dy + dz * dz < 0.0016f) return
+            clock.addAndGet(250_000_000L)
+            val (gx, gy, gz) = nextGoal(here.x, here.y, here.z, tx, ty, tz)
+            exchange(GameProtocol.poseRequest(id, gx, gy, gz, yaw))
+        }
+        val here = exchange(GameProtocol.snapshotRequest(id)).self()
+        if (here.isDead) return
+        assertEquals(tx, here.x, 0.05f)
+        assertEquals(ty, here.y, 0.05f)
+        assertEquals(tz, here.z, 0.05f)
+    }
+
+    /** Куда слать следующий POSE, чтобы он и приблизил к цели, и не упёрся в ту же стену. */
+    private fun nextGoal(
+        x: Float,
+        y: Float,
+        z: Float,
+        tx: Float,
+        ty: Float,
+        tz: Float,
+    ): Triple<Float, Float, Float> {
+        val elapsed = 0.25f
+        fun progress(goalX: Float, goalY: Float, goalZ: Float): Float {
+            val (nx, ny, nz) = WorldCollision.resolvePose(x, y, z, goalX, goalY, goalZ, elapsed)
+            val before = sq(tx - x) + sq(ty - y) + sq(tz - z)
+            val after = sq(tx - nx) + sq(ty - ny) + sq(tz - nz)
+            return before - after
+        }
+        if (progress(tx, ty, tz) > 0.02f) return Triple(tx, ty, tz)
+        val dx = tx - x
+        val dz = tz - z
+        val len = kotlin.math.sqrt(dx * dx + dz * dz).coerceAtLeast(0.001f)
+        val px = dz / len * 2f
+        val pz = -dx / len * 2f
+        return listOf(
+            Triple(tx, ty, z),
+            Triple(x, ty, tz),
+            Triple(x + px, ty, z + pz),
+            Triple(x - px, ty, z - pz),
+        ).maxByOrNull { (gx, gy, gz) -> progress(gx, gy, gz) } ?: Triple(tx, ty, tz)
+    }
+
+    private fun sq(value: Float) = value * value
+
+    private fun perform(message: String) = run {
+        val builder = post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
+        commandPlayerId(message)?.let { id -> sessions[id]?.let { builder.header(GameProtocol.SESSION_HEADER, it) } }
+        mvc.perform(builder)
+    }
+
+    private fun commandPlayerId(message: String): Long? {
+        val parts = message.trim().split(' ')
+        if (parts.size < 2) return null
+        return when (parts[0]) {
+            "JOIN", "MOVE", "POSE", "SNAPSHOT", "LEAVE", "ATTACK", "BUY", "USE", "SELL", "DROP", "INTERACT" ->
+                parts[1].toLongOrNull()
+            else -> null
+        }
     }
 
     // Строка снимка о том игроке, от чьего имени пришёл запрос
     private fun String.self() = snapshot(this).let { s -> s.players.first { it.id == s.selfId } }
 
-    private fun exchange(message: String): String =
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(message))
-            .andExpect(status().isOk)
-            .andReturn()
-            .response
-            .contentAsString
+    private fun exchange(message: String): String {
+        val result = perform(message).andExpect(status().isOk).andReturn()
+        val token = result.response.getHeader(GameProtocol.SESSION_HEADER)
+        if (token != null) {
+            val body = result.response.contentAsString
+            val owner = when {
+                body.startsWith("LOGGED ") -> body.substringAfter(' ').trim().toLongOrNull()
+                body.startsWith("REGISTERED ") -> body.substringAfter(' ').trim().toLongOrNull()
+                else -> runCatching { snapshot(body).selfId }.getOrNull() ?: commandPlayerId(message)
+            }
+            if (owner != null) sessions[owner] = token
+        }
+        return result.response.contentAsString
+    }
 
     private fun snapshot(body: String) = GameProtocol.parseSnapshot(body)
 
@@ -402,7 +530,8 @@ class GameExchangeTest {
                 saved
             }
             "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
-            "existsByUsername" -> false
+            "findByUsername" -> dbPlayers.values.find { it.username == args!![0] }
+            "existsByUsername" -> dbPlayers.values.any { it.username == args!![0] }
             else -> error("$method is not stubbed")
         }
     }

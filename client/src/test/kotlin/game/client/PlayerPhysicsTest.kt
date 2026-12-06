@@ -1,5 +1,6 @@
 package game.client
 
+import game.shared.WorldCollision
 import org.joml.Vector3f
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -18,11 +19,9 @@ class PlayerPhysicsTest {
     fun setUp() {
         Chunk.solidChunks.clear()
         Chunk.createGround()
-        cubes = listOf(
-            InteractableObject(Vector3f(3f, 0f, -3f), 1.5f, 1.5f, 1.5f, "Тестовый куб"),
-            InteractableObject(Vector3f(-4f, 1.5f, -5f), 1f, 1f, 1f, "Маленький куб"),
-            InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа"),
-        )
+        cubes = WorldCollision.CUBES.map { solid ->
+            InteractableObject(Vector3f(solid.x, solid.y, solid.z), solid.width, solid.height, solid.depth, solid.name)
+        }
         player = Player()
     }
 
