@@ -86,7 +86,10 @@ class ServerLinkTest {
 
     private fun writes() = requests.filterNot { it.startsWith("SNAPSHOT ") }
 
-    private fun link() = ServerLink(URI.create("http://127.0.0.1:${stub.address.port}${GameProtocol.PATH}"))
+    private fun link() = ServerLink(
+        URI.create("http://127.0.0.1:${stub.address.port}${GameProtocol.PATH}"),
+        token = "test-token",
+    )
 
     private fun await(condition: () -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000L

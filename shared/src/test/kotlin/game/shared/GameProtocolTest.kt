@@ -27,14 +27,12 @@ class GameProtocolTest {
     }
 
     @Test
-    fun `join with and without player id`() {
-        assertEquals(ClientCommand.Join(), GameProtocol.parseRequest("JOIN"))
-        assertEquals(ClientCommand.Join(7), GameProtocol.parseRequest("JOIN 7"))
+    fun `join is a bare command, the player comes from the session token`() {
+        assertEquals(ClientCommand.Join, GameProtocol.parseRequest("JOIN"))
         assertEquals(null, GameProtocol.parseRequest("JOIN x"))
         assertEquals(null, GameProtocol.parseRequest("JOIN 1 2"))
 
         assertEquals("JOIN", GameProtocol.joinRequest())
-        assertEquals("JOIN 7", GameProtocol.joinRequest(7))
     }
 
     @Test

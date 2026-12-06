@@ -16,6 +16,11 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class GameWindow(private val link: ServerLink?) {
+    private companion object {
+        const val OFFLINE_NOTICE = "Без сервера: прогресс не сохраняется"
+        const val OFFLINE_NOTICE_SECONDS = 8f
+    }
+
     private val player = Player()
     private var input = PlayerInput()
     private val interactables = mutableListOf<InteractableObject>()
@@ -107,7 +112,14 @@ class GameWindow(private val link: ServerLink?) {
                 InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
             )
 
-            if (link == null) spawnCreeps() else applySnapshot(link.snapshot)
+            if (link == null) {
+                spawnCreeps()
+                // Без сервера прогресс не сохраняется — игрок должен узнать это сразу, а не по заголовку
+                displayMessage = OFFLINE_NOTICE
+                messageTimer = OFFLINE_NOTICE_SECONDS
+            } else {
+                applySnapshot(link.snapshot)
+            }
 
             var previous = glfwGetTime()
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED)

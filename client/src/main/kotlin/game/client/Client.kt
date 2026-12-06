@@ -1,27 +1,29 @@
 package game.client
 
+import game.shared.GameApi
 import game.shared.GameProtocol
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 
 fun main(args: Array<String>) {
-    val headless = args.firstOrNull() == "--connect"
-    require(args.size <= if (headless) 2 else 1) {
-        "Usage: client [URL] | client --connect [URL]"
-    }
+    val options = Options.parse(args)
     val endpoint = URI.create(
-        (if (headless) args.getOrNull(1) else args.firstOrNull())
-            ?: "http://127.0.0.1:8080${GameProtocol.PATH}",
+        options.url ?: "http://127.0.0.1:8080${GameProtocol.PATH}",
     )
-    val link = connect(endpoint)
+    // Токен сессии выдаёт лаунчер после входа; клиент, запущенный без него, входит гостем
+    val token = options.token ?: System.getenv("GAME_TOKEN")?.takeIf { it.isNotBlank() }
+    val connection = connect(endpoint, token)
+    val link = connection.link
     if (link == null) {
         // Без сервера игра остаётся играбельной: мир и физика локальные
-        check(!headless) { "Server is unavailable at $endpoint" }
+        check(!options.headless) { "Server is unavailable at $endpoint: ${connection.reason}" }
         GameWindow(null).run()
         return
     }
     try {
         val joined = link.snapshot
-        if (headless) {
+        if (options.headless) {
             println(GameProtocol.encodeSnapshot(joined))
             Thread.sleep(100)
             println(GameProtocol.encodeSnapshot(link.move(1, 0, 0)))
@@ -35,44 +37,94 @@ fun main(args: Array<String>) {
     }
 }
 
-/** Подключается к серверу; если он недоступен — печатает причину и возвращает null (игра идёт офлайн). */
-private fun connect(endpoint: URI): ServerLink? {
-    val link = ServerLink(endpoint)
-    val savedId = loadSavedPlayerId()
-    try {
-        if (savedId == null) {
-            link.join()
-            savePlayerId(link.selfId)
-        } else {
-            try {
-                link.join(savedId)
-            } catch (error: GameResponseException) {
-                when (error.status) {
-                    400 -> {
-                        link.join()
-                        savePlayerId(link.selfId)
+/** Аргументы запуска: `client [URL] [--token ТОКЕН]` или `client --connect [URL]`. */
+internal data class Options(val headless: Boolean, val url: String?, val token: String?) {
+    companion object {
+        private const val USAGE = "Usage: client [--token TOKEN] [URL] | client --connect [URL]"
+
+        fun parse(args: Array<String>): Options {
+            var headless = false
+            var url: String? = null
+            var token: String? = null
+            var index = 0
+            while (index < args.size) {
+                when (val argument = args[index]) {
+                    "--connect" -> headless = true
+                    "--token" -> {
+                        index++
+                        token = args.getOrNull(index)?.takeIf { it.isNotEmpty() }
+                            ?: throw IllegalArgumentException(USAGE)
                     }
-                    409 -> link.join() // Второе окно входит гостем, сохраняя id первого.
-                    else -> throw error
+                    else -> {
+                        require(url == null) { USAGE }
+                        url = argument
+                    }
                 }
+                index++
             }
+            return Options(headless, url, token)
         }
-        return link
-    } catch (error: Exception) {
-        link.close()
-        System.err.println("Server is unavailable (${error.message}), starting offline")
-        return null
     }
 }
 
-// Id игрока между запусками лежит в файле рядом с домашней папкой: одна строка, число
-private val playerIdFile = java.nio.file.Path.of(System.getProperty("user.home"), ".game-client-id")
+/** Итог подключения: без [link] игра идёт без сервера, а [reason] объясняет почему. */
+internal data class Connection(val link: ServerLink?, val reason: String?)
 
-private fun loadSavedPlayerId(): Long? = runCatching {
-    java.nio.file.Files.readString(playerIdFile).trim().toLongOrNull()?.takeIf { it > 0 }
-}.getOrNull()
-
-private fun savePlayerId(id: Long) {
-    runCatching { java.nio.file.Files.writeString(playerIdFile, id.toString()) }
-        .onFailure { System.err.println("Could not save player id: ${it.message}") }
+/**
+ * Подключается к серверу: с токеном — под его аккаунтом, без токена — гостем, чья сессия
+ * запоминается в [tokenStore], чтобы следующий запуск продолжил тот же прогресс.
+ * Если войти не удалось, объясняет почему: без сервера игра остаётся играбельной.
+ */
+internal fun connect(endpoint: URI, token: String?, tokenStore: Path = guestTokenFile): Connection {
+    try {
+        if (token != null) {
+            val link = joined(endpoint, token)
+            if (link != null) return Connection(link, null)
+            return offline("session is not valid, sign in again with the launcher")
+        }
+        loadSavedToken(tokenStore)?.let { saved ->
+            val link = joined(endpoint, saved)
+            if (link != null) return Connection(link, null)
+        }
+        // Сохранённой гостевой сессии нет или она кончилась — заводится новая
+        val guest = GameApi(endpoint.resolve("/")).use { it.guest() }
+        runCatching { Files.writeString(tokenStore, guest.token) }
+            .onFailure { System.err.println("Could not save the guest session: ${it.message}") }
+        val link = joined(endpoint, guest.token)
+        if (link != null) return Connection(link, null)
+        return offline("server refused the guest session")
+    } catch (error: Exception) {
+        return offline(
+            if (error is GameResponseException && error.status == 409) {
+                // Аккаунт уже в мире: например, прошлое окно игры закрылось аварийно меньше 30 секунд назад
+                "this account is already in the game"
+            } else {
+                "server is unavailable (${error.message})"
+            },
+        )
+    }
 }
+
+/** Открывает мир под токеном; null, если токен недействителен — истёк или отозван. */
+private fun joined(endpoint: URI, token: String): ServerLink? {
+    val link = ServerLink(endpoint, token)
+    return try {
+        link.join()
+        link
+    } catch (error: GameResponseException) {
+        link.close()
+        if (error.status == 401) null else throw error
+    }
+}
+
+private fun offline(reason: String): Connection {
+    System.err.println("Starting offline: $reason")
+    return Connection(null, reason)
+}
+
+// Гостевой токен между запусками лежит в файле рядом с домашней папкой: одна строка
+private val guestTokenFile = Path.of(System.getProperty("user.home"), ".game-client-session")
+
+private fun loadSavedToken(store: Path): String? = runCatching {
+    Files.readString(store).trim().takeIf { it.isNotEmpty() }
+}.getOrNull()

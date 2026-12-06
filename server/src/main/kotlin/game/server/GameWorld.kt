@@ -6,7 +6,6 @@ import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
-import game.server.entities.Player
 import game.shared.ChestSnapshot
 import game.shared.EntitySnapshot
 import game.shared.GameItems
@@ -35,7 +34,6 @@ class GameWorld(
     private val players = LinkedHashMap<Long, SimPlayer>()
     private val creep = SimCreep()
     private var chest = ChestSnapshot(1001L, -5f, 0f, 0f, isOpen = false)
-    private var nextId = 1L
     private var clock: () -> Long = System::nanoTime
     private var lastTickAt: Long? = null
     // Время последней уборки лога движения по clock(); null — уборки ещё не было
@@ -52,40 +50,12 @@ class GameWorld(
 
     fun isJoined(playerId: Long): Boolean = players[playerId]?.let { sessionIsActive(it, clock()) } ?: false
 
-    @Transactional
-    fun login(username: String): Player? {
-        val player = playerRepo.findByUsername(username) ?: return null
-        player.lastLogin = java.time.ZonedDateTime.now()
-        return playerRepo.save(player)
-    }
-
-    @Transactional
-    fun register(username: String, passwordHash: String, displayName: String): Player? {
-        if (playerRepo.existsByUsername(username)) return null
-        val player = Player(
-            username = username,
-            passwordHash = passwordHash,
-            displayName = displayName,
-        )
-        return playerRepo.save(player)
-    }
-
+    /** Вход в мир: аккаунт игрока уже создан входом через `/auth`, здесь загружается его прогресс. */
     @Transactional
     fun join(playerId: Long): WorldSnapshot? {
-        val dbPlayer = if (playerId == 0L) {
-            // Быстрый вход без аккаунта. Username уникален всегда (в т.ч. после
-            // рестарта на постоянной БД), поэтому строится из времени, а nextId
-            // остаётся видимым номером displayName
-            playerRepo.save(Player(
-                username = "player_${System.nanoTime()}",
-                passwordHash = "",
-                displayName = "Player ${nextId++}",
-            ))
-        } else {
-            // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
-            if (playerId in players) leave(playerId)
-            playerRepo.findById(playerId).orElse(null) ?: return null
-        }
+        // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
+        if (playerId in players) leave(playerId)
+        val dbPlayer = playerRepo.findById(playerId).orElse(null) ?: return null
 
         // Инвентарь игрока из базы; бонусы к характеристикам выводятся из его предметов
         val catalog = shopItems()
