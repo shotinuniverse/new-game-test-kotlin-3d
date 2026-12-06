@@ -75,6 +75,15 @@ class GameWindow(private val link: ServerLink?) {
     private val merchant = Merchant()
     private val goldDrops = mutableListOf<GoldDrop>()
     private var windowHandle = 0L
+    private var isFullscreen = true
+    private val overlayMenu = OverlayMenu(
+        onClose = { isOverlayOpen = false },
+        onSettings = { overlayMenuMode = OverlayMenu.Mode.SETTINGS },
+        onExit = { glfwSetWindowShouldClose(windowHandle, true) },
+        onToggleFullscreen = { toggleFullscreen() },
+    )
+    private var overlayMenuMode = OverlayMenu.Mode.MAIN
+    private var isOverlayOpen = false
 
     // Интерфейс: открытая панель и контекстное меню по правой кнопке
     private enum class UiMode { NONE, SHOP, INVENTORY }
@@ -98,24 +107,21 @@ class GameWindow(private val link: ServerLink?) {
             glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2)
             glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1)
             val baseTitle = "Game - player ${link?.selfId ?: "offline"}"
-            window = glfwCreateWindow(960, 640, baseTitle, 0, 0)
-            check(window != 0L) { "Could not create an OpenGL window" }
-            windowHandle = window
-            glfwMakeContextCurrent(window)
-            glfwSwapInterval(1)
-            GL.createCapabilities()
-            Ui.init()
-            glEnable(GL_DEPTH_TEST)
-            glClearColor(0.08f, 0.11f, 0.16f, 1f)
-
-            Chunk.createGround()
-
-            for (solid in WorldCollision.CUBES) {
-                interactables.add(
-                    InteractableObject(
-                        Vector3f(solid.x, solid.y, solid.z), solid.width, solid.height, solid.depth, solid.name,
-                    )
-                )
+            val monitor = if (isFullscreen) glfwGetPrimaryMonitor() else 0L
+            val windowWidth = if (monitor != 0L) {
+                val vidMode = glfwGetVideoMode(monitor)
+                check(vidMode != null) { "Could not get video mode" }
+                vidMode.width()
+            } else 960
+            val windowHeight = if (monitor != 0L) {
+                val vidMode = glfwGetVideoMode(monitor)
+                check(vidMode != null) { "Could not get video mode" }
+                vidMode.height()
+            } else 640
+            window = if (monitor != 0L) {
+                glfwCreateWindow(windowWidth, windowHeight, baseTitle, monitor, 0)
+            } else {
+                glfwCreateWindow(windowWidth, windowHeight, baseTitle, 0, 0)
             }
 
             if (link == null) {
@@ -791,6 +797,20 @@ class GameWindow(private val link: ServerLink?) {
                 maxHp = 80
             }
             entities.add(entity)
+        }
+    }
+
+    /** Переключение между оконным и полноэкранным режимом. */
+    private fun toggleFullscreen() {
+        isFullscreen = !isFullscreen
+        val monitor = if (isFullscreen) glfwGetPrimaryMonitor() else 0L
+        if (monitor != 0L) {
+            val vidMode = glfwGetVideoMode(monitor)
+            if (vidMode != null) {
+                glfwSetWindowMonitor(windowHandle, monitor, 0, 0, vidMode.width(), vidMode.height(), vidMode.refreshRate())
+            }
+        } else {
+            glfwSetWindowMonitor(windowHandle, 0, 100, 100, 960, 640, 0)
         }
     }
 }
