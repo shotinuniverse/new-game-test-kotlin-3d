@@ -61,8 +61,11 @@ data class WorldSnapshot(
 )
 
 sealed class ClientCommand {
-    /** Вход в мир игроком, чья сессия подписала запрос: его прогресс загружается из БД. */
-    data object Join : ClientCommand()
+    /**
+     * Вход в мир. Без id мир открывается владельцу секрета сессии из [GameProtocol.SESSION_HEADER]
+     * (а тот без секрета получает нового гостя); с id — тем же игроком после обрыва связи.
+     */
+    data class Join(val playerId: Long = 0) : ClientCommand()
 
     /** Регистрация нового аккаунта. */
     data class Register(val username: String, val password: String, val displayName: String) : ClientCommand()
@@ -144,7 +147,13 @@ object GameProtocol {
     fun parseRequest(message: String): ClientCommand? {
         val parts = message.trim().split(' ')
         return when (parts.firstOrNull()) {
-            "JOIN" -> if (parts.size == 1) ClientCommand.Join else null
+            "JOIN" -> when (parts.size) {
+                1 -> ClientCommand.Join()
+                2 -> parts[1].toLongOrNull()?.takeIf { it > 0 }?.let(ClientCommand::Join)
+                else -> null
+            }
+            "REGISTER" -> parseRegister(parts)
+            "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
             "SNAPSHOT" -> {

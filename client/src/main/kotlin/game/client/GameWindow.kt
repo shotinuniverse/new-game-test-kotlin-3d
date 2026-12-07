@@ -123,6 +123,26 @@ class GameWindow(private val link: ServerLink?) {
             } else {
                 glfwCreateWindow(windowWidth, windowHeight, baseTitle, 0, 0)
             }
+            check(window != 0L) { "Could not create an OpenGL window" }
+            windowHandle = window
+            glfwMakeContextCurrent(window)
+            glfwSwapInterval(1)
+            GL.createCapabilities()
+            Ui.init()
+            glEnable(GL_DEPTH_TEST)
+            glClearColor(0.08f, 0.11f, 0.16f, 1f)
+
+            Chunk.createGround()
+
+            interactables.add(
+                InteractableObject(Vector3f(3f, 0f, -3f), 1.5f, 1.5f, 1.5f, "Тестовый куб")
+            )
+            interactables.add(
+                InteractableObject(Vector3f(-4f, 1.5f, -5f), 1.0f, 1.0f, 1.0f, "Маленький куб")
+            )
+            interactables.add(
+                InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
+            )
 
             if (link == null) {
                 spawnCreeps()

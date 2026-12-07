@@ -1,5 +1,7 @@
 package game.server
 
+import game.server.auth.PasswordHash
+import game.server.auth.newSessionToken
 import game.server.entities.Inventory
 import game.server.entities.MovementLog
 import game.server.entities.Player
@@ -71,18 +73,29 @@ class GameWorld(
         players[playerId]?.lastSeenAt = clock()
     }
 
-    /** Команда принадлежит сессии, которая сейчас держит этого игрока в мире. */
+    /** Команда подписана секретом сессии, которая сейчас держит этого игрока в мире. */
     fun authorize(token: String?, playerId: Long): Boolean {
         val expected = sessionByPlayer[playerId] ?: return false
         if (token == null) return false
         return sameSecret(expected, token)
     }
 
+    /**
+     * Команду от имени игрока, который в мире, присылает чужая сессия. Игрока, которого
+     * в мире нет, это не касается: его команда дойдёт до правила игры и получит отказ
+     * «неизвестный игрок» — по нему клиент понимает, что пора войти заново.
+     */
+    fun heldByOther(token: String?, playerId: Long): Boolean {
+        val expected = sessionByPlayer[playerId] ?: return false
+        return !sameSecret(expected, token)
+    }
+
     @Transactional
     fun login(username: String, password: String): Player? {
         val player = playerRepo.findByUsernameIgnoreCase(username) ?: return null
-        if (!passwordMatches(player.passwordHash, password)) return null
-        val token = player.sessionToken ?: newToken()
+        if (!PasswordHash.verify(password, player.passwordHash)) return null
+        // Токен живёт в строке игрока: повторный вход не разрывает сохранённую сессию
+        val token = player.sessionToken ?: newSessionToken()
         return playerRepo.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
     }
 
@@ -91,9 +104,9 @@ class GameWorld(
         if (playerRepo.existsByUsernameIgnoreCase(username)) return null
         val player = Player(
             username = username,
-            passwordHash = hashPassword(password),
+            passwordHash = PasswordHash.hash(password),
             displayName = displayName,
-            sessionToken = newToken(),
+            sessionToken = newSessionToken(),
         )
         return playerRepo.save(player)
     }
@@ -107,24 +120,34 @@ class GameWorld(
 
     @Transactional
     fun join(playerId: Long, token: String?): JoinResult {
-        val dbPlayer = if (playerId == 0L) {
+        val dbPlayer = when {
+            playerId != 0L -> {
+                val stored = playerRepo.findById(playerId).orElse(null) ?: return JoinResult.Unknown
+                if (!sameSecret(stored.sessionToken, token)) return JoinResult.Unauthorized
+                if (isJoined(playerId)) return JoinResult.Conflict
+                // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
+                if (playerId in players) leave(playerId)
+                stored
+            }
+            // Токен однозначно указывает на строку игрока: так в мир входит аккаунт из
+            // лаунчера и гость, чей секрет клиент сохранил. Неизвестный токен — отказ,
+            // иначе чужой или отозванный секрет молча открывал бы нового гостя.
+            token != null -> {
+                val stored = playerRepo.findBySessionToken(token) ?: return JoinResult.Unauthorized
+                if (isJoined(stored.id)) return JoinResult.Conflict
+                if (stored.id in players) leave(stored.id)
+                stored
+            }
             // Быстрый вход без аккаунта. Username уникален всегда (в т.ч. после
             // рестарта на постоянной БД), поэтому строится из времени, а nextId
             // остаётся видимым номером displayName. Секрет сессии — единственное
             // доказательство, что следующее окно — то же самое.
-            playerRepo.save(Player(
+            else -> playerRepo.save(Player(
                 username = "player_${System.nanoTime()}",
                 passwordHash = "",
                 displayName = "Player ${nextId++}",
-                sessionToken = newToken(),
+                sessionToken = newSessionToken(),
             ))
-        } else {
-            val stored = playerRepo.findById(playerId).orElse(null) ?: return JoinResult.Unknown
-            if (!sameSecret(stored.sessionToken, token)) return JoinResult.Unauthorized
-            if (isJoined(playerId)) return JoinResult.Conflict
-            // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
-            if (playerId in players) leave(playerId)
-            stored
         }
         val session = dbPlayer.sessionToken ?: return JoinResult.Unauthorized
 
@@ -500,11 +523,6 @@ class GameWorld(
         random.nextBytes(bytes)
         return HexFormat.of().formatHex(bytes)
     }
-
-    private fun hashPassword(password: String) = "hashed_$password"
-
-    private fun passwordMatches(stored: String, password: String) =
-        sameSecret(stored, hashPassword(password))
 
     private fun sameSecret(stored: String?, presented: String?): Boolean {
         if (stored == null || presented == null) return false

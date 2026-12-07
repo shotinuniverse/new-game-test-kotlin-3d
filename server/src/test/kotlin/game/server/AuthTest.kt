@@ -3,22 +3,17 @@ package game.server
 import game.server.auth.Accounts
 import game.server.auth.AuthController
 import game.server.auth.PasswordHash
-import game.server.auth.Sessions
 import game.server.entities.Inventory
 import game.server.entities.Item
-import game.server.entities.LoginSession
 import game.server.entities.Player
 import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
-import game.server.repositories.SessionRepository
 import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.KeyValues
 import java.lang.reflect.Proxy
-import java.time.ZoneOffset
-import java.time.ZonedDateTime
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -32,19 +27,18 @@ import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
 
 /**
- * Вход через `/auth`: регистрация, пароли, гостевые аккаунты и то, как токен сессии
- * открывает мир в `/game`.
+ * Вход через `/auth`: регистрация, пароли, гостевые аккаунты — и как выданный токен
+ * открывает мир в `/game`. Токен лежит в строке игрока, поэтому один секрет работает
+ * и для лаунчера, и для игровых команд.
  */
 class AuthTest {
     private val nextPlayerId = AtomicLong()
     private val dbPlayers = LinkedHashMap<Long, Player>()
-    private val dbSessions = LinkedHashMap<String, LoginSession>()
 
-    private val sessions = Sessions(sessionRepo())
-    private val accounts = Accounts(playerRepo(), sessions)
+    private val accounts = Accounts(playerRepo())
     private val mvc = MockMvcBuilders.standaloneSetup(
-        AuthController(accounts, sessions),
-        GameController(GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo()), sessions),
+        AuthController(accounts),
+        GameController(GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo())),
     ).build()
 
     @Test
@@ -55,6 +49,7 @@ class AuthTest {
         val playerId = values["playerId"]!!.toLong()
         val token = values["token"]!!
 
+        // Токен из ответа открывает мир: снимок приходит от имени аккаунта
         val joined = GameProtocol.parseSnapshot(exchangeGame(GameProtocol.joinRequest(), token))
         assertEquals(playerId, joined.selfId)
 
@@ -62,16 +57,18 @@ class AuthTest {
         exchangeGame(GameProtocol.poseRequest(playerId, 1f, 0f, 0f, 0f), token)
 
         // Токен другого игрока не командует чужим именем
-        val stranger = sessions.open(42L)
+        val stranger = KeyValues.decode(post(GameApi.GUEST, "", 200))["token"]!!
         mvc.perform(
             post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN)
                 .content(GameProtocol.poseRequest(playerId, 2f, 0f, 0f, 0f))
                 .header("Authorization", GameApi.authorization(stranger)),
-        ).andExpect(status().isForbidden)
+        ).andExpect(status().isUnauthorized)
 
-        // Без токена вообще нельзя
-        mvc.perform(post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN).content("JOIN"))
-            .andExpect(status().isUnauthorized)
+        // Голый вход без секрета — это новый гость, а не аккаунт по одному id
+        val bare = mvc.perform(
+            post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest()),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertTrue(GameProtocol.parseSnapshot(bare).selfId != playerId)
     }
 
     @Test
@@ -111,8 +108,9 @@ class AuthTest {
             .andExpect(status().isOk)
         mvc.perform(get(GameApi.ME).header("Authorization", GameApi.authorization(token)))
             .andExpect(status().isUnauthorized)
+        // Отозванный токен не открывает и мир
         mvc.perform(
-            post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN).content("JOIN")
+            post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest())
                 .header("Authorization", GameApi.authorization(token)),
         ).andExpect(status().isUnauthorized)
     }
@@ -125,25 +123,26 @@ class AuthTest {
     }
 
     @Test
+    fun `the same token resumes the world after logout of another account`() {
+        // Сессии независимы: выход одного аккаунта не рвёт сессию другого
+        val first = KeyValues.decode(post(GameApi.REGISTER, "username=eve\npassword=pass1234\n", 200))
+        val second = KeyValues.decode(post(GameApi.REGISTER, "username=frank\npassword=pass1234\n", 200))
+        mvc.perform(post(GameApi.LOGOUT).header("Authorization", GameApi.authorization(first["token"]!!)))
+            .andExpect(status().isOk)
+
+        val joined = GameProtocol.parseSnapshot(
+            exchangeGame(GameProtocol.joinRequest(), second["token"]!!),
+        )
+        assertEquals(second["playerId"]!!.toLong(), joined.selfId)
+    }
+
+    @Test
     fun `password hash verifies the right password only`() {
         val hash = PasswordHash.hash("s3cret!")
         assertTrue(PasswordHash.verify("s3cret!", hash))
         assertFalse(PasswordHash.verify("S3cret!", hash))
         assertFalse(PasswordHash.verify("s3cret!", ""))
         assertFalse(PasswordHash.verify("s3cret!", "plain"))
-    }
-
-    @Test
-    fun `expired session stops working`() {
-        val clocked = Sessions(sessionRepo())
-        var now = ZonedDateTime.of(2026, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)
-        clocked.setClockForTest { now }
-        val token = clocked.open(11L)
-        assertEquals(11L, clocked.playerId(token))
-
-        // Через срок сессия недействительна
-        now = now.plusDays(31)
-        assertNull(clocked.playerId(token))
     }
 
     private fun post(path: String, body: String, expected: Int): String =
@@ -159,7 +158,7 @@ class AuthTest {
             .andExpect(status().isOk)
             .andReturn().response.contentAsString
 
-    // Заглушки вместо базы: игроки и сессии в картах теста
+    // Заглушки вместо базы: игроки в карте теста, инвентарь пуст, лог движения никуда не пишется
     private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
         when (method) {
             "save" -> {
@@ -169,29 +168,13 @@ class AuthTest {
                 saved
             }
             "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
+            "findBySessionToken" -> dbPlayers.values.find { it.sessionToken == args!![0] }
             "findByUsernameIgnoreCase" -> dbPlayers.values.find {
                 it.username.equals(args!![0] as String, ignoreCase = true)
             }
             "existsByUsernameIgnoreCase" -> dbPlayers.values.any {
                 it.username.equals(args!![0] as String, ignoreCase = true)
             }
-            else -> error("$method is not stubbed")
-        }
-    }
-
-    private fun sessionRepo(): SessionRepository = stub(SessionRepository::class.java) { method, args ->
-        when (method) {
-            "save" -> {
-                val saved = args!![0] as LoginSession
-                dbSessions[saved.tokenHash] = saved
-                saved
-            }
-            "findById" -> java.util.Optional.ofNullable(dbSessions[args!![0] as String])
-            "deleteById" -> {
-                dbSessions.remove(args!![0] as String)
-                Unit
-            }
-            "deleteByExpiresAtBefore" -> 0
             else -> error("$method is not stubbed")
         }
     }

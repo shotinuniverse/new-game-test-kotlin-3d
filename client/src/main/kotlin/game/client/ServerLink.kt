@@ -51,8 +51,9 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     @Volatile
     lateinit var snapshot: WorldSnapshot
 
-    fun join(): WorldSnapshot {
-        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest()))
+    /** Без id в мир входит владелец секрета из [adoptSession]; с id — тот же игрок после обрыва связи. */
+    fun join(playerId: Long = 0): WorldSnapshot {
+        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest(playerId)))
         selfId = joined.selfId
         snapshot = joined
         return joined

@@ -27,12 +27,15 @@ class GameProtocolTest {
     }
 
     @Test
-    fun `join is a bare command, the player comes from the session token`() {
-        assertEquals(ClientCommand.Join, GameProtocol.parseRequest("JOIN"))
+    fun `join is a bare command or names the returning player`() {
+        assertEquals(ClientCommand.Join(), GameProtocol.parseRequest("JOIN"))
+        assertEquals(ClientCommand.Join(7), GameProtocol.parseRequest("JOIN 7"))
         assertEquals(null, GameProtocol.parseRequest("JOIN x"))
         assertEquals(null, GameProtocol.parseRequest("JOIN 1 2"))
 
         assertEquals("JOIN", GameProtocol.joinRequest())
+        assertEquals("JOIN 7", GameProtocol.joinRequest(7))
+        assertEquals("JOIN", GameProtocol.joinRequest(0))
     }
 
     @Test

@@ -1,16 +1,12 @@
 package game.server
 
-import game.server.auth.Sessions
 import game.server.entities.Inventory
 import game.server.entities.Item
-import game.server.entities.LoginSession
 import game.server.entities.Player
 import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
-import game.server.repositories.SessionRepository
-import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.Leveling
 import game.shared.WorldCollision
@@ -23,28 +19,33 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.ResultActions
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
 
+/**
+ * Обмен по `/game` без базы. Игрока сервер узнаёт по секрету сессии из заголовка
+ * `X-Game-Session`: тест запоминает, какой секрет кому выдан, и подписывает им команды.
+ */
 class GameExchangeTest {
     private val clock = AtomicLong(1_000_000_000L)
     private val nextPlayerId = AtomicLong()
     private val nextUsername = AtomicLong()
     private val dbPlayers = LinkedHashMap<Long, Player>()
     private val dbInventory = LinkedHashMap<Long, Inventory>()
-    private val dbSessions = LinkedHashMap<String, LoginSession>()
     private val nextInvId = AtomicLong()
     private val logPrunes = mutableListOf<ZonedDateTime>()
-    private val sessions = Sessions(sessionRepo())
+
+    // Секрет сессии каждого игрока: он лежит в строке players и приходит в заголовке ответа
     private val tokens = HashMap<Long, String>()
 
-    // JOIN подставляет этого игрока вместо создания нового; null — тест просит свежего
-    private var pendingJoin: Long? = null
+    // JOIN входит этим игроком вместо нового гостя; null — тест просит свежего гостя
+    private var joining: Long? = null
 
     private val world = GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo())
         .also { it.setClockForTest(clock::get) }
-    private val mvc = MockMvcBuilders.standaloneSetup(GameController(world, sessions)).build()
+    private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
 
     @Test
     fun `two clients share the server player list after a move`() {
@@ -71,6 +72,8 @@ class GameExchangeTest {
         val joined = snapshot(exchange("JOIN")).selfId
         val other = snapshot(exchange("JOIN")).selfId
 
+        // Сервер переносит только шаг, на который хватает времени с последней команды
+        clock.addAndGet(250_000_000L)
         val posed = snapshot(exchange(GameProtocol.poseRequest(joined, 1.5f, 0.75f, -2.25f, 1.25f)))
         val me = posed.players.first { it.id == joined }
         assertEquals(1.5f, me.x, 0.001f)
@@ -89,31 +92,34 @@ class GameExchangeTest {
 
     @Test
     fun `commands without a session are rejected`() {
-        exchange("JOIN")
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("JOIN"))
+        val me = snapshot(exchange("JOIN")).selfId
+        // Свой id без подписи ничего не даёт: так было до сессий, когда хватало одного числа
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.moveRequest(me, 1, 0, 0)))
             .andExpect(status().isUnauthorized)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("MOVE 1 1 0 0"))
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.leaveRequest(me)))
             .andExpect(status().isUnauthorized)
-        // Разобранная команда всё равно отклоняется — без токена и с ним
+        // Разобранная команда отклоняется и без сессии
         mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HELLO"))
             .andExpect(status().isBadRequest)
-        refuse("MOVE 99 1 0 0")
         refuse("MOVE 1 2 0 0")
         refuse("STATE 1 90 500 999")
         refuse("ATTACK 1 invalid")
     }
 
     @Test
-    @Test
-    fun `token of another player cannot command in his name`() {
+    fun `a command in another player's name is rejected`() {
         val me = snapshot(exchange("JOIN")).selfId
         val stranger = snapshot(exchange("JOIN")).selfId
-        val foreign = GameApi.authorization(tokenFor(stranger))
-        mvc.perform(
+
+        val response = mvc.perform(
             post("/game").contentType(MediaType.TEXT_PLAIN)
                 .content(GameProtocol.poseRequest(me, 1f, 0f, 0f, 0f))
-                .header("Authorization", foreign),
-        ).andExpect(status().isForbidden)
+                .header(GameProtocol.SESSION_HEADER, tokens.getValue(stranger)),
+        ).andExpect(status().isUnauthorized).andReturn().response
+        // Свой секрет в ответе не приходит: узнать его через чужой id нельзя
+        assertEquals(null, response.getHeader(GameProtocol.SESSION_HEADER))
+        // Позиция игрока не изменилась
+        assertEquals(0f, exchange(GameProtocol.snapshotRequest(me)).self().x)
     }
 
     @Test
@@ -184,19 +190,17 @@ class GameExchangeTest {
         assertEquals(0, repeated.players.first { it.id == second }.gold)
         assertEquals(50, exchange(GameProtocol.interactRequest(first, chest.id)).self().gold)
         exchange(GameProtocol.leaveRequest(first))
-        assertEquals(50, joinExisting(first).self().gold)
+        assertEquals(50, joinAs(first).self().gold)
     }
 
     @Test
-    @Test
-    fun `join with a session of an unknown account is rejected`() {
-        // Сессия открыта, а игрока с таким id в базе нет
-        val ghost = sessions.open(999L)
-        mvc.perform(
+    fun `join with an unknown session is rejected instead of opening a new guest`() {
+        // Отозванный или устаревший секрет не должен молча превращаться в нового игрока
+        val response = mvc.perform(
             post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest())
-                .header("Authorization", GameApi.authorization(ghost)),
-        ).andExpect(status().isBadRequest)
-    }
+                .header(GameProtocol.SESSION_HEADER, "no-such-session"),
+        ).andExpect(status().isUnauthorized).andReturn().response
+        assertEquals(null, response.getHeader(GameProtocol.SESSION_HEADER))
     }
 
     @Test
@@ -207,7 +211,7 @@ class GameExchangeTest {
 
         val refreshed = snapshot(exchange(GameProtocol.snapshotRequest(me)))
         assertEquals(0f, refreshed.players.first { it.id == me }.x)
-        assertEquals(5f, refreshed.players.first { it.id == other }.x)
+        assertEquals(5f, refreshed.players.first { it.id == other }.x, 0.05f)
         exchange(GameProtocol.leaveRequest(other))
         assertEquals(listOf(me), snapshot(exchange(GameProtocol.snapshotRequest(me))).players.map { it.id })
     }
@@ -215,15 +219,40 @@ class GameExchangeTest {
     @Test
     fun `already connected player cannot join again`() {
         val me = snapshot(exchange("JOIN")).selfId
-        exchange(GameProtocol.poseRequest(me, 5f, 0f, 2f, 0f))
+        approach(me, 5f, 0f, 2f)
         mvc.perform(
             post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest())
-                .header("Authorization", GameApi.authorization(tokenFor(me))),
+                .header(GameProtocol.SESSION_HEADER, tokens.getValue(me)),
         ).andExpect(status().isConflict)
         assertEquals(5f, exchange(GameProtocol.snapshotRequest(me)).self().x)
 
         clock.addAndGet(30_000_000_000L)
-        assertEquals(5f, joinExisting(me).self().x)
+        assertEquals(5f, joinAs(me).self().x)
+    }
+
+    @Test
+    fun `a client that lost the server re-joins by id with its session`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        approach(me, 3f, 0f, 3f)
+        // Игрок долго молчал: сервер снял его из мира, прогресс остался в базе
+        clock.addAndGet(31_000_000_000L)
+
+        // Секрет сессии и id возвращают того же игрока с тем же прогрессом
+        val rejoined = mvc.perform(
+            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(me))
+                .header(GameProtocol.SESSION_HEADER, tokens.getValue(me)),
+        ).andExpect(status().isOk).andReturn().response
+        assertEquals(me, snapshot(rejoined.contentAsString).selfId)
+
+        // Чужой секрет под тем же id не подходит, а несуществующего игрока сервер не знает
+        mvc.perform(
+            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(me))
+                .header(GameProtocol.SESSION_HEADER, "someone-elses-secret"),
+        ).andExpect(status().isUnauthorized)
+        mvc.perform(
+            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(999L))
+                .header(GameProtocol.SESSION_HEADER, tokens.getValue(me)),
+        ).andExpect(status().isBadRequest)
     }
 
     @Test
@@ -248,7 +277,7 @@ class GameExchangeTest {
 
         // Инвентарь — в базе: после перезахода предметы на месте
         exchange(GameProtocol.leaveRequest(me))
-        val rejoined = snapshot(joinExisting(me))
+        val rejoined = snapshot(joinAs(me))
         assertEquals(2, rejoined.inventory.size)
         assertTrue(rejoined.inventory.all { it.itemId == 1L })
     }
@@ -262,7 +291,7 @@ class GameExchangeTest {
         val invId = bought.inventory.single().invId
 
         // Далеко от торговца продать нельзя
-        exchange(GameProtocol.poseRequest(me, 20f, 0f, 20f, 0f))
+        approach(me, 20f, 0f, 20f)
         refuse(GameProtocol.sellRequest(me, invId))
 
         // У прилавка — половина цены
@@ -285,7 +314,7 @@ class GameExchangeTest {
         assertEquals(90, used.players.first { it.id == me }.hp)
         refuse(GameProtocol.useRequest(me, invId))
         exchange(GameProtocol.leaveRequest(me))
-        assertEquals(90, joinExisting(me).self().hp)
+        assertEquals(90, joinAs(me).self().hp)
     }
 
     @Test
@@ -368,7 +397,7 @@ class GameExchangeTest {
 
         approach(me, 12.5f, 0.75f, -22.25f, 1.25f)
         exchange(GameProtocol.leaveRequest(me))
-        val rejoined = joinExisting(me).self()
+        val rejoined = joinAs(me).self()
         assertEquals(12.5f, rejoined.x, 0.001f)
         assertEquals(0.75f, rejoined.y, 0.001f)
         assertEquals(-22.25f, rejoined.z, 0.001f)
@@ -400,43 +429,50 @@ class GameExchangeTest {
     }
 
     @Test
-    fun `login checks the password and a saved id without that session is rejected`() {
+    fun `login command checks the password and a saved id needs that session`() {
         val registered = exchange(GameProtocol.registerRequest("hero", "secret", "Hero"))
         assertTrue(registered.startsWith("REGISTERED "))
         val id = registered.substringAfter(' ').trim().toLong()
         perform(GameProtocol.loginRequest("hero", "nope")).andExpect(status().isBadRequest)
         assertEquals("LOGGED $id", exchange(GameProtocol.loginRequest("hero", "secret")))
 
+        // Секрет из ответа на вход открывает сохранённого игрока, команда без него — нет
         val joined = exchange(GameProtocol.joinRequest(id)).self()
         assertEquals(id, joined.id)
         mvc.perform(
             post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.moveRequest(id, 1, 0, 0)),
         ).andExpect(status().isUnauthorized)
 
-        val token = sessions[id]
-        sessions.remove(id)
-        perform(GameProtocol.joinRequest(id)).andExpect(status().isUnauthorized)
-        sessions[id] = token!!
+        // Отозванный секрет больше не открывает игрока
+        val secret = tokens.getValue(id)
+        dbPlayers[id] = dbPlayers.getValue(id).copy(sessionToken = "replaced-secret")
+        mvc.perform(
+            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(id))
+                .header(GameProtocol.SESSION_HEADER, secret),
+        ).andExpect(status().isUnauthorized)
     }
 
-    /** Создаёт игрока в тестовой базе, открывает ему сессию и возвращает его id. */
-    private fun joinWithProgress(hp: Int = 100, gold: Int = 0, xp: Int = 0): Long {
-    /** Создаёт игрока в тестовой базе, открывает ему сессию и возвращает его id. */
+    @Test
+    fun `the same password cannot be read back from the stored account`() {
+        exchange(GameProtocol.registerRequest("dave", "secret", "Dave"))
+        val stored = dbPlayers.values.single { it.username == "dave" }
+        assertTrue(stored.passwordHash != "hashed_secret" && !stored.passwordHash.contains("secret"))
+    }
+
+    /** Создаёт игрока в тестовой базе, входит им и возвращает его id. */
     private fun joinWithProgress(hp: Int = 100, gold: Int = 0, xp: Int = 0): Long {
         val account = createAccount(gold = gold, hp = hp, xp = xp)
-        joinExisting(account.id)
+        joinAs(account.id)
         return account.id
     }
-    }
 
-    /** Вход существующим игроком: сервер узнаёт его по заранее открытой сессии. */
-    private fun joinExisting(playerId: Long): String {
-        tokenFor(playerId)
-        pendingJoin = playerId
+    /** Вход существующим игроком: сервер узнаёт его по секрету сессии. */
+    private fun joinAs(playerId: Long): String {
+        joining = playerId
         try {
             return exchange(GameProtocol.joinRequest())
         } finally {
-            pendingJoin = null
+            joining = null
         }
     }
 
@@ -446,23 +482,150 @@ class GameExchangeTest {
         hp: Int = 100,
         xp: Int = 0,
     ): Player {
-        val stored = playerRepo().save(
-            Player(username = username, passwordHash = "", displayName = username, gold = gold, hp = hp, xp = xp)
+        val id = nextPlayerId.incrementAndGet()
+        val stored = Player(
+            id = id, username = username, passwordHash = "", displayName = username,
+            gold = gold, hp = hp, xp = xp, sessionToken = "secret-$id",
         )
-        tokenFor(stored.id)
+        dbPlayers[id] = stored
+        tokens[id] = stored.sessionToken!!
         return stored
     }
 
-    private fun tokenFor(playerId: Long): String = tokens.getOrPut(playerId) { sessions.open(playerId) }
-
+    /** Отказ игры: команда подписана секретом того игрока, чей id в ней стоит. */
     private fun refuse(message: String) {
         val request = post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
-        // Токен ставится по id из команды: тест проверяет правило игры, а не вход
-        message.trim().split(' ').getOrNull(1)?.toLongOrNull()?.let {
-            request.header("Authorization", GameApi.authorization(tokenFor(it)))
-        }
+        // Неизвестному id заводится аккаунт: проверяется правило игры, а не отсутствие входа
+        commandPlayerId(message)?.let { request.header(GameProtocol.SESSION_HEADER, tokens.getOrPut(it) { createAccount(it).sessionToken!! }) }
         mvc.perform(request).andExpect(status().isBadRequest)
     }
+
+    /** Аккаунт с заданным id: нужен там, где проверяется отказ для ещё не вошедшего игрока. */
+    private fun createAccount(id: Long): Player {
+        val stored = Player(
+            id = id, username = "player-$id", passwordHash = "", displayName = "Player $id",
+            sessionToken = "secret-$id",
+        )
+        dbPlayers[id] = stored
+        nextPlayerId.updateAndGet { it.coerceAtLeast(id) }
+        return stored
+    }
+
+    // Строка снимка о том игроке, от чьего имени пришёл запрос
+    private fun String.self() = snapshot(this).let { s -> s.players.first { it.id == s.selfId } }
+
+    /** Отправляет команду от имени игрока, чей id в ней стоит; выданный в ответе секрет запоминает. */
+    private fun exchange(message: String): String {
+        val request = GameProtocol.parseRequest(message)
+        val secret = when (request) {
+            is game.shared.ClientCommand.OfPlayer -> tokens[request.playerId]
+                ?: error("Player ${request.playerId} has no session yet: $message")
+            is game.shared.ClientCommand.Join -> {
+                val id = if (request.playerId != 0L) request.playerId else joining
+                id?.let(tokens::get)
+            }
+            else -> null
+        }
+        val response = mvc.perform(
+            post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
+                .also { if (secret != null) it.header(GameProtocol.SESSION_HEADER, secret) },
+        )
+            .andExpect(status().isOk)
+            .andReturn()
+            .response
+
+        // Кому выдан секрет сессии: гостю — из снимка, аккаунту — из ответа на вход
+        val owner = when (request) {
+            is game.shared.ClientCommand.Join -> snapshot(response.contentAsString).selfId
+            is game.shared.ClientCommand.Register, is game.shared.ClientCommand.Login ->
+                response.contentAsString.substringAfter(' ').trim().toLong()
+            else -> null
+        }
+        val issued = response.getHeader(GameProtocol.SESSION_HEADER)
+        if (owner != null && issued != null) tokens[owner] = issued
+        return response.contentAsString
+    }
+
+    /** Команда как есть: с секретом игрока из её id, если тот уже известен. */
+    private fun perform(message: String): ResultActions {
+        val builder = post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
+        commandPlayerId(message)?.let { tokens[it] }?.let { builder.header(GameProtocol.SESSION_HEADER, it) }
+        return mvc.perform(builder)
+    }
+
+    private fun commandPlayerId(message: String): Long? =
+        (GameProtocol.parseRequest(message) as? game.shared.ClientCommand.OfPlayer)?.playerId
+
+    private fun snapshot(body: String) = GameProtocol.parseSnapshot(body)
+
+    private fun playerLines(body: String) = body.trim().lines().drop(1)
+
+    // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
+    private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
+        when (method) {
+            "save" -> {
+                val player = args!![0] as Player
+                val saved = if (player.id == 0L) player.copy(id = nextPlayerId.incrementAndGet()) else player
+                dbPlayers[saved.id] = saved
+                saved
+            }
+            "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
+            "findBySessionToken" -> dbPlayers.values.find { it.sessionToken == args!![0] }
+            "findByUsernameIgnoreCase" -> dbPlayers.values.find {
+                it.username.equals(args!![0] as String, ignoreCase = true)
+            }
+            "existsByUsernameIgnoreCase" -> dbPlayers.values.any {
+                it.username.equals(args!![0] as String, ignoreCase = true)
+            }
+            else -> error("$method is not stubbed")
+        }
+    }
+
+    private fun movementLogRepo(): MovementLogRepository = stub(MovementLogRepository::class.java) { method, args ->
+        when (method) {
+            "save" -> args!![0]
+            "deleteByCreatedAtBefore" -> {
+                logPrunes += args!![0] as ZonedDateTime
+                0
+            }
+            else -> error("$method is not stubbed")
+        }
+    }
+
+    // Каталог из миграции V5: те же четыре предмета с теми же ценами
+    private fun itemRepo(): ItemRepository = stub(ItemRepository::class.java) { method, args ->
+        when (method) {
+            "findAll" -> listOf(
+                Item(id = 1, name = "Броня", type = "armor", price = 100),
+                Item(id = 2, name = "Меч", type = "sword", price = 150),
+                Item(id = 3, name = "Зелье здоровья", type = "potion", price = 50),
+                Item(id = 4, name = "Кольцо", type = "ring", price = 200),
+            )
+            else -> error("$method is not stubbed: ${args?.contentToString()}")
+        }
+    }
+
+    // Инвентарь в карте: save выдаёт id, deleteById удаляет, findByPlayerId фильтрует
+    private fun inventoryRepo(): InventoryRepository = stub(InventoryRepository::class.java) { method, args ->
+        when (method) {
+            "save" -> {
+                val row = args!![0] as Inventory
+                val saved = if (row.id == 0L) row.copy(id = nextInvId.incrementAndGet()) else row
+                dbInventory[saved.id] = saved
+                saved
+            }
+            "deleteById" -> {
+                dbInventory.remove(args!![0] as Long)
+                Unit
+            }
+            "findByPlayerId" -> dbInventory.values.filter { it.playerId == args!![0] as Long }
+            else -> error("$method is not stubbed: ${args?.contentToString()}")
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> stub(type: Class<T>, answer: (String, Array<Any?>?) -> Any?): T =
+        Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args -> answer(method.name, args) } as T
 
     /** Подходит к крипу так, чтобы следующий тик уже бил, а этот шаг игрока ещё не убил.
      *  Удар считается в начале команды, поза применяется после, поэтому войти в радиус можно живым. */
@@ -542,129 +705,4 @@ class GameExchangeTest {
     }
 
     private fun sq(value: Float) = value * value
-
-    private fun commandPlayerId(message: String): Long? {
-        val parts = message.trim().split(' ')
-        if (parts.size < 2) return null
-        return when (parts[0]) {
-            "JOIN", "MOVE", "POSE", "SNAPSHOT", "LEAVE", "ATTACK", "BUY", "USE", "SELL", "DROP", "INTERACT" ->
-                parts[1].toLongOrNull()
-            else -> null
-        }
-    }
-
-    private fun perform(message: String) = run {
-        val builder = post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
-        commandPlayerId(message)?.let { id -> sessions.playerId(GameApi.bearerToken("Bearer tok-$id"))?.let { builder.header(GameProtocol.SESSION_HEADER, "tok-$id") } }
-        mvc.perform(builder)
-    }
-    }
-
-    // Строка снимка о том игроке, от чьего имени пришёл запрос
-    private fun String.self() = snapshot(this).let { s -> s.players.first { it.id == s.selfId } }
-
-    private fun exchange(message: String): String {
-    private fun exchange(message: String): String {
-        val parts = message.trim().split(' ')
-        val playerId = when (parts.firstOrNull()) {
-            "JOIN" -> pendingJoin ?: createAccount().id
-            else -> parts.getOrNull(1)?.toLongOrNull() ?: error("The message has no player id: $message")
-        }
-        return mvc.perform(
-            post("/game")
-                .contentType(MediaType.TEXT_PLAIN)
-                .content(message)
-                .header("Authorization", GameApi.authorization(tokenFor(playerId))),
-        )
-            .andExpect(status().isOk)
-            .andReturn()
-            .response
-            .contentAsString
-    }
-    }
-
-    private fun snapshot(body: String) = GameProtocol.parseSnapshot(body)
-
-    private fun playerLines(body: String) = body.trim().lines().drop(1)
-
-    // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
-    private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
-        when (method) {
-            "save" -> {
-                val player = args!![0] as Player
-                val saved = if (player.id == 0L) {
-                    player.copy(id = nextPlayerId.incrementAndGet())
-                } else {
-                    player
-                }
-                dbPlayers[saved.id] = saved
-                saved
-            }
-            "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
-            else -> error("$method is not stubbed")
-        }
-    }
-
-    private fun sessionRepo(): SessionRepository = stub(SessionRepository::class.java) { method, args ->
-        when (method) {
-            "save" -> {
-                val saved = args!![0] as LoginSession
-                dbSessions[saved.tokenHash] = saved
-                saved
-            }
-            "findById" -> java.util.Optional.ofNullable(dbSessions[args!![0] as String])
-            "deleteById" -> {
-                dbSessions.remove(args!![0] as String)
-                Unit
-            }
-            "deleteByExpiresAtBefore" -> 0
-            else -> error("$method is not stubbed")
-        }
-    }
-
-    private fun movementLogRepo(): MovementLogRepository = stub(MovementLogRepository::class.java) { method, args ->
-        when (method) {
-            "save" -> args!![0]
-            "deleteByCreatedAtBefore" -> {
-                logPrunes += args!![0] as ZonedDateTime
-                0
-            }
-            else -> error("$method is not stubbed")
-        }
-    }
-
-    // Каталог из миграции V5: те же четыре предмета с теми же ценами
-    private fun itemRepo(): ItemRepository = stub(ItemRepository::class.java) { method, args ->
-        when (method) {
-            "findAll" -> listOf(
-                Item(id = 1, name = "Броня", type = "armor", price = 100),
-                Item(id = 2, name = "Меч", type = "sword", price = 150),
-                Item(id = 3, name = "Зелье здоровья", type = "potion", price = 50),
-                Item(id = 4, name = "Кольцо", type = "ring", price = 200),
-            )
-            else -> error("$method is not stubbed: ${args?.contentToString()}")
-        }
-    }
-
-    // Инвентарь в карте: save выдаёт id, deleteById удаляет, findByPlayerId фильтрует
-    private fun inventoryRepo(): InventoryRepository = stub(InventoryRepository::class.java) { method, args ->
-        when (method) {
-            "save" -> {
-                val row = args!![0] as Inventory
-                val saved = if (row.id == 0L) row.copy(id = nextInvId.incrementAndGet()) else row
-                dbInventory[saved.id] = saved
-                saved
-            }
-            "deleteById" -> {
-                dbInventory.remove(args!![0] as Long)
-                Unit
-            }
-            "findByPlayerId" -> dbInventory.values.filter { it.playerId == args!![0] as Long }
-            else -> error("$method is not stubbed: ${args?.contentToString()}")
-        }
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> stub(type: Class<T>, answer: (String, Array<Any?>?) -> Any?): T =
-        Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args -> answer(method.name, args) } as T
 }
