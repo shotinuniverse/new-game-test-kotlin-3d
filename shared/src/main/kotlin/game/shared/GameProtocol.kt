@@ -61,37 +61,40 @@ data class WorldSnapshot(
 )
 
 sealed class ClientCommand {
-    /** Вход в мир; playerId=0 — создаётся новый игрок, иначе прогресс загружается из БД. */
-    data class Join(val playerId: Long = 0) : ClientCommand()
-    data class Register(
-        val username: String,
-        val password: String,
-        val displayName: String,
-    ) : ClientCommand()
-    data class Login(
-        val username: String,
-        val password: String,
-    ) : ClientCommand()
-    data class Move(val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : ClientCommand()
-    data class Pose(
-        val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
-        val respawnCount: Int? = null,
-    ) : ClientCommand()
-    data class Snapshot(val playerId: Long) : ClientCommand()
     /**
-     * Купить товар у торговца.
-     * [requestKey] делает повтор того же запроса бесплатным: ответ мог потеряться.
+     * Вход в мир. Без id мир открывается владельцу секрета сессии из [GameProtocol.SESSION_HEADER]
+     * (а тот без секрета получает нового гостя); с id — тем же игроком после обрыва связи.
      */
-    data class Buy(val playerId: Long, val itemId: Long, val requestKey: String? = null) : ClientCommand()
+    data class Join(val playerId: Long = 0) : ClientCommand()
+
+    /** Регистрация нового аккаунта. */
+    data class Register(val username: String, val password: String, val displayName: String) : ClientCommand()
+
+    /** Вход в существующий аккаунт. */
+    data class Login(val username: String, val password: String) : ClientCommand()
+
+    /** Команда от имени игрока [playerId] — им может быть только владелец токена сессии. */
+    sealed class OfPlayer : ClientCommand() {
+        abstract val playerId: Long
+    }
+
+    data class Move(override val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : OfPlayer()
+    data class Pose(
+        override val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
+        val respawnCount: Int? = null,
+    ) : OfPlayer()
+    data class Snapshot(override val playerId: Long) : OfPlayer()
+    /** Купить товар у торговца. */
+    data class Buy(override val playerId: Long, val itemId: Long) : OfPlayer()
     /** Использовать предмет из инвентаря. */
-    data class Use(val playerId: Long, val invId: Long) : ClientCommand()
+    data class Use(override val playerId: Long, val invId: Long) : OfPlayer()
     /** Продать предмет торговцу за половину цены. */
-    data class Sell(val playerId: Long, val invId: Long) : ClientCommand()
+    data class Sell(override val playerId: Long, val invId: Long) : OfPlayer()
     /** Выбросить предмет без возврата золота. */
-    data class Drop(val playerId: Long, val invId: Long) : ClientCommand()
-    data class Attack(val playerId: Long, val targetId: Long? = null) : ClientCommand()
-    data class Interact(val playerId: Long, val targetId: Long) : ClientCommand()
-    data class Leave(val playerId: Long) : ClientCommand()
+    data class Drop(override val playerId: Long, val invId: Long) : OfPlayer()
+    data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
+    data class Interact(override val playerId: Long, val targetId: Long) : OfPlayer()
+    data class Leave(override val playerId: Long) : OfPlayer()
 }
 
 object GameProtocol {
@@ -128,8 +131,7 @@ object GameProtocol {
 
     fun snapshotRequest(playerId: Long): String = "SNAPSHOT $playerId"
 
-    fun buyRequest(playerId: Long, itemId: Long, requestKey: String? = null): String =
-        if (requestKey == null) "BUY $playerId $itemId" else "BUY $playerId $itemId $requestKey"
+    fun buyRequest(playerId: Long, itemId: Long): String = "BUY $playerId $itemId"
 
     fun useRequest(playerId: Long, invId: Long): String = "USE $playerId $invId"
 
@@ -147,7 +149,7 @@ object GameProtocol {
         return when (parts.firstOrNull()) {
             "JOIN" -> when (parts.size) {
                 1 -> ClientCommand.Join()
-                2 -> parts[1].toLongOrNull()?.let { ClientCommand.Join(it) }
+                2 -> parts[1].toLongOrNull()?.takeIf { it > 0 }?.let(ClientCommand::Join)
                 else -> null
             }
             "REGISTER" -> parseRegister(parts)
@@ -158,7 +160,7 @@ object GameProtocol {
                 if (parts.size != 2) return null
                 ClientCommand.Snapshot(parts[1].toLongOrNull() ?: return null)
             }
-            "BUY" -> parseBuy(parts)
+            "BUY" -> twoIds(parts) { id, arg -> ClientCommand.Buy(id, arg) }
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
             "SELL" -> twoIds(parts) { id, arg -> ClientCommand.Sell(id, arg) }
             "DROP" -> twoIds(parts) { id, arg -> ClientCommand.Drop(id, arg) }
@@ -357,15 +359,6 @@ object GameProtocol {
         )
     }
 
-    private fun parseBuy(parts: List<String>): ClientCommand.Buy? {
-        if (parts.size !in 3..4) return null
-        val playerId = parts[1].toLongOrNull() ?: return null
-        val itemId = parts[2].toLongOrNull() ?: return null
-        val requestKey = if (parts.size == 4) parts[3] else null
-        if (requestKey != null && !REQUEST_KEY.matches(requestKey)) return null
-        return ClientCommand.Buy(playerId, itemId, requestKey)
-    }
-
     /** Команда вида `VERB <playerId> <id>`: идентификаторы должны быть числами. */
     private inline fun twoIds(parts: List<String>, build: (Long, Long) -> ClientCommand): ClientCommand? {
         if (parts.size != 3) return null
@@ -388,6 +381,4 @@ object GameProtocol {
     private fun coordinate(token: String): Float? = token.toFloatOrNull()?.takeIf { it.isFinite() }
 
     private fun format(value: Float): String = String.format(Locale.US, "%.4f", value)
-
-    private val REQUEST_KEY = Regex("^[A-Za-z0-9_-]{8,64}$")
 }

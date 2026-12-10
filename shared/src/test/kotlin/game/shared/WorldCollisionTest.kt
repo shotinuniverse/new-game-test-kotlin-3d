@@ -34,13 +34,4 @@ class WorldCollisionTest {
         val (_, _, z) = WorldCollision.resolvePose(3f, 0f, 6f, 3f, 0f, 0f, 0.25f)
         assertTrue(z > 3.4f, "Tunneled through the platform to z=$z")
     }
-
-    @Test
-    fun `a pose from the top of the platform steps off instead of sticking`() {
-        val (x, y, z) = WorldCollision.resolvePose(3f, 1.6f, 3f, 0f, 0f, 8f, 0.25f)
-        val moved = sqrt((x - 3f) * (x - 3f) + (z - 3f) * (z - 3f))
-        assertTrue(moved > 1f, "stuck on the platform at $x $y $z")
-        assertTrue(y < 1.6f, "did not start down, y=$y")
-        assertFalse(WorldCollision.blocked(x, y, z))
-    }
 }

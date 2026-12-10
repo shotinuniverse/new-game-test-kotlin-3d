@@ -1,15 +1,14 @@
 package game.server
 
+import game.server.auth.PasswordHash
+import game.server.auth.newSessionToken
 import game.server.entities.Inventory
 import game.server.entities.MovementLog
-import game.server.entities.PurchaseRequest
-import game.server.entities.PurchaseRequestKey
+import game.server.entities.Player
 import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
-import game.server.repositories.PurchaseRequestRepository
-import game.server.entities.Player
 import game.shared.ChestSnapshot
 import game.shared.EntitySnapshot
 import game.shared.GameItems
@@ -39,7 +38,6 @@ class GameWorld(
     private val movementLogRepo: MovementLogRepository,
     private val itemRepo: ItemRepository,
     private val inventoryRepo: InventoryRepository,
-    private val purchaseRepo: PurchaseRequestRepository,
 ) {
     private val lock = Any()
     private val players = LinkedHashMap<Long, SimPlayer>()
@@ -75,29 +73,40 @@ class GameWorld(
         players[playerId]?.lastSeenAt = clock()
     }
 
-    /** Команда принадлежит сессии, которая сейчас держит этого игрока в мире. */
+    /** Команда подписана секретом сессии, которая сейчас держит этого игрока в мире. */
     fun authorize(token: String?, playerId: Long): Boolean {
         val expected = sessionByPlayer[playerId] ?: return false
         if (token == null) return false
         return sameSecret(expected, token)
     }
 
+    /**
+     * Команду от имени игрока, который в мире, присылает чужая сессия. Игрока, которого
+     * в мире нет, это не касается: его команда дойдёт до правила игры и получит отказ
+     * «неизвестный игрок» — по нему клиент понимает, что пора войти заново.
+     */
+    fun heldByOther(token: String?, playerId: Long): Boolean {
+        val expected = sessionByPlayer[playerId] ?: return false
+        return !sameSecret(expected, token)
+    }
+
     @Transactional
     fun login(username: String, password: String): Player? {
-        val player = playerRepo.findByUsername(username) ?: return null
-        if (!passwordMatches(player.passwordHash, password)) return null
-        val token = player.sessionToken ?: newToken()
+        val player = playerRepo.findByUsernameIgnoreCase(username) ?: return null
+        if (!PasswordHash.verify(password, player.passwordHash)) return null
+        // Токен живёт в строке игрока: повторный вход не разрывает сохранённую сессию
+        val token = player.sessionToken ?: newSessionToken()
         return playerRepo.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
     }
 
     @Transactional
     fun register(username: String, password: String, displayName: String): Player? {
-        if (playerRepo.existsByUsername(username)) return null
+        if (playerRepo.existsByUsernameIgnoreCase(username)) return null
         val player = Player(
             username = username,
-            passwordHash = hashPassword(password),
+            passwordHash = PasswordHash.hash(password),
             displayName = displayName,
-            sessionToken = newToken(),
+            sessionToken = newSessionToken(),
         )
         return playerRepo.save(player)
     }
@@ -111,24 +120,34 @@ class GameWorld(
 
     @Transactional
     fun join(playerId: Long, token: String?): JoinResult {
-        val dbPlayer = if (playerId == 0L) {
+        val dbPlayer = when {
+            playerId != 0L -> {
+                val stored = playerRepo.findById(playerId).orElse(null) ?: return JoinResult.Unknown
+                if (!sameSecret(stored.sessionToken, token)) return JoinResult.Unauthorized
+                if (isJoined(playerId)) return JoinResult.Conflict
+                // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
+                if (playerId in players) leave(playerId)
+                stored
+            }
+            // Токен однозначно указывает на строку игрока: так в мир входит аккаунт из
+            // лаунчера и гость, чей секрет клиент сохранил. Неизвестный токен — отказ,
+            // иначе чужой или отозванный секрет молча открывал бы нового гостя.
+            token != null -> {
+                val stored = playerRepo.findBySessionToken(token) ?: return JoinResult.Unauthorized
+                if (isJoined(stored.id)) return JoinResult.Conflict
+                if (stored.id in players) leave(stored.id)
+                stored
+            }
             // Быстрый вход без аккаунта. Username уникален всегда (в т.ч. после
             // рестарта на постоянной БД), поэтому строится из времени, а nextId
             // остаётся видимым номером displayName. Секрет сессии — единственное
             // доказательство, что следующее окно — то же самое.
-            playerRepo.save(Player(
+            else -> playerRepo.save(Player(
                 username = "player_${System.nanoTime()}",
                 passwordHash = "",
                 displayName = "Player ${nextId++}",
-                sessionToken = newToken(),
+                sessionToken = newSessionToken(),
             ))
-        } else {
-            val stored = playerRepo.findById(playerId).orElse(null) ?: return JoinResult.Unknown
-            if (!sameSecret(stored.sessionToken, token)) return JoinResult.Unauthorized
-            if (isJoined(playerId)) return JoinResult.Conflict
-            // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
-            if (playerId in players) leave(playerId)
-            stored
         }
         val session = dbPlayer.sessionToken ?: return JoinResult.Unauthorized
 
@@ -189,7 +208,6 @@ class GameWorld(
             playerId = playerId,
             x = player.x, y = player.y, z = player.z, yaw = player.yaw
         ))
-        saveProgress(player)
 
         return snapshot(playerId)
     }
@@ -211,7 +229,6 @@ class GameWorld(
             playerId = playerId,
             x = player.x, y = player.y, z = player.z, yaw = player.yaw
         ))
-        saveProgress(player)
 
         return snapshot(playerId)
     }
@@ -289,11 +306,8 @@ class GameWorld(
 
     /** Купить товар у торговца: золото списывается, предмет кладётся в инвентарь (и в базу). */
     @Transactional
-    fun buy(playerId: Long, itemId: Long, requestKey: String? = null): Outcome {
+    fun buy(playerId: Long, itemId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
-        if (requestKey != null && purchaseRepo.existsById(PurchaseRequestKey(playerId, requestKey))) {
-            return Outcome.Ok(snapshot(playerId))
-        }
         if (player.isDead) return Outcome.Refused("Player is dead")
         val item = shopItems().find { it.id == itemId } ?: return Outcome.Refused("Unknown item")
         if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
@@ -306,9 +320,6 @@ class GameWorld(
         updateMaxHp(player)
         player.hp += player.maxHp - previousMaxHp
         saveProgress(player)
-        if (requestKey != null) {
-            purchaseRepo.save(PurchaseRequest(PurchaseRequestKey(playerId, requestKey), item.id))
-        }
         return Outcome.Ok(snapshot(playerId))
     }
 
@@ -513,11 +524,6 @@ class GameWorld(
         return HexFormat.of().formatHex(bytes)
     }
 
-    private fun hashPassword(password: String) = "hashed_$password"
-
-    private fun passwordMatches(stored: String, password: String) =
-        sameSecret(stored, hashPassword(password))
-
     private fun sameSecret(stored: String?, presented: String?): Boolean {
         if (stored == null || presented == null) return false
         return MessageDigest.isEqual(
@@ -528,13 +534,6 @@ class GameWorld(
 
     internal fun setClockForTest(clock: () -> Long) {
         this.clock = clock
-    }
-
-    /** Память процесса пропала, база — нет. Так тест изображает аварийную остановку. */
-    internal fun discardMemoryForTest() {
-        players.clear()
-        inventories.clear()
-        sessionByPlayer.clear()
     }
 
     internal fun snapshot(selfId: Long) = WorldSnapshot(

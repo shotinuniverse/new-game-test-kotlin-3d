@@ -18,6 +18,11 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class GameWindow(private val link: ServerLink?) {
+    private companion object {
+        const val OFFLINE_NOTICE = "Без сервера: прогресс не сохраняется"
+        const val OFFLINE_NOTICE_SECONDS = 8f
+    }
+
     private val player = Player()
     private var input = PlayerInput()
     private val interactables = mutableListOf<InteractableObject>()
@@ -70,6 +75,15 @@ class GameWindow(private val link: ServerLink?) {
     private val merchant = Merchant()
     private val goldDrops = mutableListOf<GoldDrop>()
     private var windowHandle = 0L
+    private var isFullscreen = true
+    private val overlayMenu = OverlayMenu(
+        onClose = { isOverlayOpen = false },
+        onSettings = { overlayMenuMode = OverlayMenu.Mode.SETTINGS },
+        onExit = { glfwSetWindowShouldClose(windowHandle, true) },
+        onToggleFullscreen = { toggleFullscreen() },
+    )
+    private var overlayMenuMode = OverlayMenu.Mode.MAIN
+    private var isOverlayOpen = false
 
     // Интерфейс: открытая панель и контекстное меню по правой кнопке
     private enum class UiMode { NONE, SHOP, INVENTORY }
@@ -93,7 +107,22 @@ class GameWindow(private val link: ServerLink?) {
             glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2)
             glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1)
             val baseTitle = "Game - player ${link?.selfId ?: "offline"}"
-            window = glfwCreateWindow(960, 640, baseTitle, 0, 0)
+            val monitor = if (isFullscreen) glfwGetPrimaryMonitor() else 0L
+            val windowWidth = if (monitor != 0L) {
+                val vidMode = glfwGetVideoMode(monitor)
+                check(vidMode != null) { "Could not get video mode" }
+                vidMode.width()
+            } else 960
+            val windowHeight = if (monitor != 0L) {
+                val vidMode = glfwGetVideoMode(monitor)
+                check(vidMode != null) { "Could not get video mode" }
+                vidMode.height()
+            } else 640
+            window = if (monitor != 0L) {
+                glfwCreateWindow(windowWidth, windowHeight, baseTitle, monitor, 0)
+            } else {
+                glfwCreateWindow(windowWidth, windowHeight, baseTitle, 0, 0)
+            }
             check(window != 0L) { "Could not create an OpenGL window" }
             windowHandle = window
             glfwMakeContextCurrent(window)
@@ -105,15 +134,24 @@ class GameWindow(private val link: ServerLink?) {
 
             Chunk.createGround()
 
-            for (solid in WorldCollision.CUBES) {
-                interactables.add(
-                    InteractableObject(
-                        Vector3f(solid.x, solid.y, solid.z), solid.width, solid.height, solid.depth, solid.name,
-                    )
-                )
-            }
+            interactables.add(
+                InteractableObject(Vector3f(3f, 0f, -3f), 1.5f, 1.5f, 1.5f, "Тестовый куб")
+            )
+            interactables.add(
+                InteractableObject(Vector3f(-4f, 1.5f, -5f), 1.0f, 1.0f, 1.0f, "Маленький куб")
+            )
+            interactables.add(
+                InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
+            )
 
-            if (link == null) spawnCreeps() else applySnapshot(link.snapshot)
+            if (link == null) {
+                spawnCreeps()
+                // Без сервера прогресс не сохраняется — игрок должен узнать это сразу, а не по заголовку
+                displayMessage = OFFLINE_NOTICE
+                messageTimer = OFFLINE_NOTICE_SECONDS
+            } else {
+                applySnapshot(link.snapshot)
+            }
 
             var previous = glfwGetTime()
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
@@ -246,10 +284,6 @@ class GameWindow(private val link: ServerLink?) {
                 if (!player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
                     player.update(dt, input, solids)
-                }
-                // Лавка и инвентарь движение останавливают, но точку всё равно нужно слать:
-                // сервер догоняет её несколькими позами, и второй игрок видит, где мы стоим.
-                if (!player.isDead) {
                     link?.setPose(
                         player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount,
                     )
@@ -600,7 +634,11 @@ class GameWindow(private val link: ServerLink?) {
             messageTimer = 2f
             return
         }
-        val queued = server.offerBuy(entry.itemId, "Куплено: ${entry.name}", "Покупка не удалась")
+        val queued = server.offer(
+            GameProtocol.buyRequest(server.selfId, entry.itemId),
+            "Куплено: ${entry.name}",
+            "Покупка не удалась",
+        )
         if (!queued) {
             displayMessage = "Покупка не удалась"
             messageTimer = 2f
@@ -779,6 +817,20 @@ class GameWindow(private val link: ServerLink?) {
                 maxHp = 80
             }
             entities.add(entity)
+        }
+    }
+
+    /** Переключение между оконным и полноэкранным режимом. */
+    private fun toggleFullscreen() {
+        isFullscreen = !isFullscreen
+        val monitor = if (isFullscreen) glfwGetPrimaryMonitor() else 0L
+        if (monitor != 0L) {
+            val vidMode = glfwGetVideoMode(monitor)
+            if (vidMode != null) {
+                glfwSetWindowMonitor(windowHandle, monitor, 0, 0, vidMode.width(), vidMode.height(), vidMode.refreshRate())
+            }
+        } else {
+            glfwSetWindowMonitor(windowHandle, 0, 100, 100, 960, 640, 0)
         }
     }
 }

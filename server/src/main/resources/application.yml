@@ -2,6 +2,12 @@ server:
   # По умолчанию только этот компьютер. Для второго клиента в сети: GAME_BIND_ADDRESS=0.0.0.0
   address: ${GAME_BIND_ADDRESS:127.0.0.1}
 
+# Опубликованные сборки для лаунчера (архив и manifest.txt): их кладёт сюда
+# `gradlew :launcher:publishUpdate`, сервер только раздаёт. Путь — от рабочей папки сервера.
+game:
+  updates:
+    dir: ${GAME_UPDATES_DIR:./updates}
+
 spring:
   datasource:
     # Встроенная файловая база: сервер стартует без внешних зависимостей,
