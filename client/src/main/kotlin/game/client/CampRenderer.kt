@@ -8,13 +8,15 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object CampRenderer {
-    private val canvas = TerrainColor(0.82f, 0.27f, 0.12f)
+    private val canvas = TerrainColor(0.245f, 0.315f, 0.277f)
+    private val braid = TerrainColor(0.83f, 0.69f, 0.43f)
     private val wood = TerrainColor(0.34f, 0.18f, 0.09f)
     private val stone = TerrainColor(0.44f, 0.40f, 0.37f)
     private val flame = TerrainColor(1f, 0.34f, 0.03f)
     private val ember = TerrainColor(1f, 0.88f, 0.2f)
 
     fun draw(time: Float) {
+        Weathering.begin()
         for (tent in WorldCollision.tents) {
             glPushMatrix()
             glTranslatef(tent.x, tent.y, tent.z)
@@ -32,13 +34,14 @@ internal object CampRenderer {
                 canvas.paint(if (side < 0) 1.12f else 0.67f)
                 glVertex3f(-1.1f,0f,side); glVertex3f(1.1f,0f,side)
                 glVertex3f(1.1f,1f,0f); glVertex3f(-1.1f,1f,0f)
-                ember.paint(0.94f)
+                braid.paint(0.94f)
                 glVertex3f(-1.1f,0.14f,side*0.87f); glVertex3f(1.1f,0.14f,side*0.87f)
                 glVertex3f(1.1f,0.21f,side*0.8f); glVertex3f(-1.1f,0.21f,side*0.8f)
             }
             glEnd()
             glPopMatrix()
         }
+        Weathering.end()
         glPushMatrix()
         glTranslatef(CreepCamp.X,0f,CreepCamp.Z)
         glBegin(GL_TRIANGLES)

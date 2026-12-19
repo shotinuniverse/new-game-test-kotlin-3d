@@ -322,7 +322,7 @@ class GameExchangeTest {
     @Test
     fun `a client that lost the server re-joins by id with its session`() {
         val me = snapshot(exchange("JOIN")).selfId
-        approach(me, 3f, 0f, 3f)
+        approach(me, 2f, 0f, 3f)
         // Игрок долго молчал: сервер снял его из мира, прогресс остался в базе
         clock.addAndGet(31_000_000_000L)
 
@@ -486,6 +486,55 @@ class GameExchangeTest {
         clock.addAndGet(600_000_000_000L)
         exchange(GameProtocol.moveRequest(me, 0, 0, 0))
         assertEquals(2, logPrunes.size)
+    }
+
+    @Test
+    fun `two observers see a final laboratory choice that survives reconnect`() {
+        val lab = game.shared.Laboratory
+        val station = game.shared.Laboratory.Station.RETORT
+        val account = createAccount()
+        dbPlayers[account.id] = account.copy(
+            laboratory = lab.SAMPLED,
+            x = station.x,
+            y = game.shared.Terrain.height(station.x,station.z),
+            z = station.z,
+        )
+        val me = account.id
+        joinAs(me)
+        val observer = snapshot(exchange("JOIN")).selfId
+        clock.addAndGet(150_000_000L)
+        val action = GameProtocol.interactRequest(me,station.id)
+        assertEquals(lab.CONNECTED,exchange(action).self().laboratory)
+        val xp = exchange(action).self().xp
+        assertEquals(35,xp)
+        clock.addAndGet(200_000_000L)
+        val view = snapshot(exchange(GameProtocol.snapshotRequest(observer)))
+        assertEquals(lab.CONNECTED,view.players.first { it.id == me }.laboratory)
+        assertEquals(lab.UNSTARTED,view.players.first { it.id == observer }.laboratory)
+        exchange(GameProtocol.leaveRequest(me))
+        val rejoined = joinAs(me).self()
+        assertEquals(lab.CONNECTED,rejoined.laboratory)
+        assertEquals(xp,rejoined.xp)
+    }
+
+    @Test
+    fun `front guard reduces creep damage prevents attacks and expires without input`() {
+        val me = joinWithProgress()
+        walkIntoAttackRange(me)
+        val frame = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        val hero = frame.players.first { it.id == me }
+        val creep = frame.entities.single { it.id == 1000L }
+        val yaw = kotlin.math.atan2(creep.x - hero.x, hero.z - creep.z)
+        fun guard(held: Boolean) = exchange(GameProtocol.poseRequest(me,hero.x,hero.y,hero.z,yaw,0,held)).self()
+        assertTrue(guard(true).blocking)
+        refuse(GameProtocol.attackRequest(me))
+        clock.addAndGet(100_000_000L)
+        val hit = exchange(GameProtocol.snapshotRequest(me)).self()
+        assertEquals(hero.hp - 3, hit.hp)
+        assertTrue(!guard(false).blocking)
+        assertTrue(guard(true).blocking)
+        clock.addAndGet(700_000_000L)
+        assertTrue(!exchange(GameProtocol.snapshotRequest(me)).self().blocking)
     }
 
     @Test

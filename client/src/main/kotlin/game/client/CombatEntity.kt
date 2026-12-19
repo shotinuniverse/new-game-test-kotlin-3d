@@ -1,6 +1,7 @@
 package game.client
 
 import game.shared.EntitySnapshot
+import game.shared.CreepNavigation
 import game.shared.CreepCamp
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.glfwGetTime
@@ -13,9 +14,15 @@ import kotlin.math.atan2
  * Отрисовывается как маленький зелёный куб с полоской HP.
  */
 class CombatEntity {
+    var guardian = false
+        private set
+    private var windup = false
+    private var windupLeft = 0f
     private val home = Vector3f()
 
     fun spawn(slot: CreepCamp.Spawn) {
+        navigation.reset()
+        guardian = slot.id == game.shared.Laboratory.GUARDIAN
         home.set(slot.x, 0f, slot.z)
         position.set(home)
         maxHp = CreepCamp.HP
@@ -76,6 +83,8 @@ class CombatEntity {
     }
 
     fun applyServerState(saved: EntitySnapshot) {
+        guardian = saved.id == game.shared.Laboratory.GUARDIAN
+        windup = saved.windup
         if (isDead != saved.isDead) deathTime = 0f
         position.set(saved.x, saved.y, saved.z)
         yaw = saved.yaw
@@ -101,10 +110,13 @@ class CombatEntity {
 
     fun update(dt: Float, playerPos: Vector3f? = null, detectionRange: Float = CHASE_RANGE) {
         updateVisuals(dt)
+        windupLeft -= dt
+        if (isDead) windup = false
         if (isDead) {
             // Через RESPAWN_TIME секунд крип возрождается
             if (deathTime >= RESPAWN_TIME) {
                 isDead = false
+                navigation.reset()
                 position.set(home)
                 yaw = 0f
                 attackCooldown = 0f
@@ -161,9 +173,7 @@ class CombatEntity {
 
                 if (dist > 0.1f && aiTimer > 0f) {
                     val speed = MOVE_SPEED * 0.5f * dt
-                    position.x += (dx / dist) * speed
-                    position.z += (dz / dist) * speed
-                    yaw = kotlin.math.atan2(dx, dz)
+                    moveToward(wanderTarget.x,wanderTarget.z,speed)
                 }
 
                 // Если игрок появился рядом — прерываем патруль
@@ -180,14 +190,15 @@ class CombatEntity {
                 // Запоминаем позицию игрока
                 lastKnownPlayerPos.set(pp)
 
-                if (distToPlayer < ATTACK_RANGE) {
+                if (distToPlayer < ATTACK_RANGE && navigation.canReach(position.x,position.z,pp.x,pp.z)) {
                     // Игрок в зоне атаки — атакуем
                     aiState = AIState.ATTACK
                     aiTimer = 0.5f
                 } else if (distToPlayer > LOSE_PLAYER_RANGE) {
                     // Игрок слишком далеко — теряем его
-                    aiState = AIState.IDLE
-                    aiTimer = 3f
+                    aiState = AIState.WANDER
+                    wanderTarget.set(home)
+                    aiTimer = LOSE_PLAYER_RANGE / MOVE_SPEED + 6f
                 } else {
                     // Преследуем игрока
                     val dx = pp.x - position.x
@@ -196,15 +207,13 @@ class CombatEntity {
 
                     if (dist > 0.1f) {
                         val speed = MOVE_SPEED * dt
-                        position.x += (dx / dist) * speed
-                        position.z += (dz / dist) * speed
-                        yaw = kotlin.math.atan2(dx, dz)
+                        moveToward(pp.x,pp.z,speed)
                     }
                 }
             }
             AIState.ATTACK -> {
                 // Атакуем игрока
-                if (distToPlayer > ATTACK_RANGE * 1.5f) {
+                if (distToPlayer > ATTACK_RANGE * 1.5f || !navigation.canReach(position.x,position.z,pp.x,pp.z)) {
                     // Игрок ушёл — продолжаем преследование
                     aiState = AIState.CHASE
                     aiTimer = 0f
@@ -236,20 +245,42 @@ class CombatEntity {
      * Проверяет, может ли крип атаковать игрока.
      * Возвращает урон, если атака возможна.
      */
+    private val navigation = CreepNavigation()
+
+    private fun moveToward(x: Float, z: Float, speed: Float) {
+        val (nextX,nextZ) = navigation.step(position.x,position.z,x,z,speed)
+        if (nextX != position.x || nextZ != position.z)
+            yaw = atan2(nextX-position.x,nextZ-position.z)
+        position.x = nextX
+        position.z = nextZ
+    }
+
     fun tryAttack(player: Player): Int {
         if (isDead || attackCooldown > 0f) return 0
         val dist = kotlin.math.sqrt(
             (position.x - player.position.x) * (position.x - player.position.x) +
             (position.z - player.position.z) * (position.z - player.position.z)
         )
-        if (dist <= ATTACK_RANGE) {
+        val inReach = navigation.canReach(position.x,position.z,player.position.x,player.position.z)
+        if (guardian && windup) {
+            if (windupLeft > 0f) return 0
+            windup = false
+            attackCooldown = 1f
+            return if (inReach && dist <= 1.7f) 18 else 0
+        }
+        if (dist <= ATTACK_RANGE && inReach) {
+            if (guardian) {
+                windup = true
+                windupLeft = 0.75f
+                return 0
+            }
             attackCooldown = 1.0f
             return ATTACK_DAMAGE
         }
         return 0
     }
 
-    fun draw(cameraPos: Vector3f) {
+    fun drawBody() {
         if (isDead && deathTime > 1f) return // Не рисуем сразу после смерти
 
         glPushMatrix()
@@ -267,14 +298,21 @@ class CombatEntity {
         } else {
             // Живой крип — зелёный
             drawCreepBody()
-            // Полоска HP над крипом
-            glRotatef((yaw + atan2(cameraPos.x - position.x, cameraPos.z - position.z)) * 180f / PI.toFloat(), 0f, 1f, 0f)
-            drawHealthBar()
         }
 
         glPopMatrix()
 
-        // Числа урона
+    }
+
+    fun drawOverhead(cameraPos: Vector3f) {
+        if (isDead && deathTime > 1f) return
+        if (!isDead) {
+            glPushMatrix()
+            glTranslatef(position.x, position.y, position.z)
+            glRotatef(atan2(cameraPos.x - position.x, cameraPos.z - position.z) * 180f / PI.toFloat(), 0f, 1f, 0f)
+            drawHealthBar()
+            glPopMatrix()
+        }
         drawDamageNumbers(cameraPos)
     }
 
@@ -283,7 +321,17 @@ class CombatEntity {
         glPushMatrix()
         glTranslatef(0f, sway + 0.04f, 0f)
         glRotatef(sway * 90f, 0f, 0f, 1f)
+        if (windup) glRotatef(-24f,1f,0f,0f)
         ObjModels.draw(ObjModels.Asset.CREEP)
+        if (windup) {
+            glColor3f(1f,0.48f,0.13f)
+            glBegin(GL_LINE_LOOP)
+            for (i in 0..23) {
+                val a = i * PI.toFloat()/12f
+                glVertex3f(kotlin.math.cos(a)*0.62f,1.65f,kotlin.math.sin(a)*0.62f)
+            }
+            glEnd()
+        }
         glPopMatrix()
     }
 

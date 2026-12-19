@@ -10,6 +10,7 @@ import game.shared.AdventureState
 import game.shared.CombatEvent
 import game.shared.CombatKind
 import game.shared.FirstQuest
+import game.shared.Laboratory
 import game.shared.QuestTarget
 import game.shared.QuestType
 import game.shared.Skill
@@ -26,6 +27,23 @@ import org.lwjgl.opengl.GL11.*
 import org.lwjgl.system.MemoryStack
 import kotlin.math.cos
 import kotlin.math.sin
+
+internal fun drawActors(
+    terrain: TerrainChunks, time: Float, camera: Vector3f, player: Player,
+    remotes: Collection<Player>, localCreeps: Collection<CombatEntity>, serverCreeps: Collection<CombatEntity>
+) {
+    for (entity in localCreeps) entity.drawBody()
+    for (entity in serverCreeps) entity.drawBody()
+    player.drawBody()
+    for (remote in remotes) remote.drawBody()
+
+    // Depth-free labels must follow the transparent lake, which can overwrite them.
+    terrain.drawWater(time, camera)
+    for (entity in localCreeps) entity.drawOverhead(camera)
+    for (entity in serverCreeps) entity.drawOverhead(camera)
+    for (remote in remotes) remote.drawOverHeadBars(camera)
+    player.drawOverHeadBars(camera)
+}
 
 class GameWindow(
     private val link: ServerLink?,
@@ -86,8 +104,30 @@ class GameWindow(
     private var focusHits = 0
     private val adventure: AdventureSnapshot?
         get() = if (link == null) offlineAdventure.snapshot(player.level) else lastServerSnapshot?.adventure
+    private var localLaboratory = 0
+    private val labStage get() = lastServerSnapshot?.players
+        ?.firstOrNull { it.id == lastServerSnapshot?.selfId }?.laboratory ?: localLaboratory
+
+    private fun nearbyStation() = Laboratory.Station.entries.firstOrNull {
+        it.near(player.position.x,player.position.y,player.position.z)
+    }
+
+    private fun interactLaboratory(station: Laboratory.Station) {
+        if (link != null) link.interact(station.id,player.respawnCount)
+        else {
+            val next = Laboratory.next(localLaboratory,station,entities.any { it.guardian && it.isDead })
+            if (next != localLaboratory) {
+                if (next == Laboratory.SOLD) player.gold += 45
+                if (next == Laboratory.CONNECTED) player.gainXp(35)
+                localLaboratory = next
+            }
+        }
+        showNotice(Laboratory.journal(labStage))
+    }
+
     private var mapOpen = false
     private var mapDragging = false
+    private val camera = FollowCamera()
     private var previousMouseX: Float? = null
     private var isOverlayOpen = mainMenu
     private val overlayMenu = OverlayMenu(
@@ -134,22 +174,22 @@ class GameWindow(
             GL.createCapabilities()
             Ui.init()
             glEnable(GL_DEPTH_TEST)
-            glClearColor(0.75f, 0.88f, 0.95f, 1f)
+            glClearColor(0.34f, 0.42f, 0.43f, 1f)
             MemoryStack.stackPush().use { stack ->
-                glFogfv(GL_FOG_COLOR, stack.floats(0.75f, 0.88f, 0.95f, 1f))
+                glFogfv(GL_FOG_COLOR, stack.floats(0.34f, 0.42f, 0.43f, 1f))
             }
             glFogi(GL_FOG_MODE, GL_LINEAR)
             glFogf(GL_FOG_START, 12f)
             glFogf(GL_FOG_END, 39f)
 
             interactables.add(
-                InteractableObject(Vector3f(3f, 0f, -3f), 1.5f, 1.5f, 1.5f, "Тестовый куб")
+                InteractableObject(Vector3f(3f, 0f, -3f), 1.5f, 1.5f, 1.5f, "Ящик Академии")
             )
             interactables.add(
-                InteractableObject(Vector3f(-4f, 1.5f, -5f), 1.0f, 1.0f, 1.0f, "Маленький куб")
+                InteractableObject(Vector3f(-4f, 1.5f, -5f), 1.0f, 1.0f, 1.0f, "Ящик с реагентами")
             )
             interactables.add(
-                InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
+                InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Груз лаборатории")
             )
 
             if (link == null) {
@@ -166,6 +206,7 @@ class GameWindow(
 
             // Флаг атаки — устанавливается callback'ами, проверяется в main loop
             var attackPressed = false
+            var attacking = false
 
             glfwSetKeyCallback(window) { _, key, _, action, _ ->
                 if (key == GLFW_KEY_F11 && action == GLFW_PRESS) {
@@ -208,6 +249,7 @@ class GameWindow(
                             // Открытая панель закрывается той же клавишей, что и открывалась
                             uiMode != UiMode.NONE -> closeUi()
                             player.isDead -> Unit
+                            nearbyStation() != null -> nearbyStation()?.let(::interactLaboratory)
                             GameItems.isNearMerchant(player.position.x, player.position.z) -> {
                                 talkToMerchant()
                                 openUi(UiMode.SHOP)
@@ -227,7 +269,7 @@ class GameWindow(
                             uiMode == UiMode.INVENTORY -> closeUi()
                             uiMode == UiMode.NONE -> openUi(UiMode.INVENTORY)
                         }
-                        GLFW_KEY_Q -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) attackPressed = true
+
                         GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.SKILLS)
                         GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
                         in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
@@ -263,19 +305,21 @@ class GameWindow(
                     worldMap.pan(x - cursorX, y - cursorY, w, h)
                 }
                 cursorX = x
+                val dy = y - cursorY
                 cursorY = y
                 val px = previousMouseX
                 if (px != null && !mapOpen && !isOverlayOpen && uiMode == UiMode.NONE) {
                     // Мышь вращает камеру только без панели: в интерфейсе курсор свободный.
-                    // Вертикальная игнорируется: это ММО-РПГ, наклона камеры мышью нет.
-                    val dx = xpos.toFloat() - px
-                    player.yaw += dx * 0.003f * graphics.sensitivity
+                    camera.rotate(player, x - px, dy, graphics.sensitivity)
                 }
                 previousMouseX = x
             }
 
             glfwSetMouseButtonCallback(window) { _, button, action, _ ->
-                if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE) dressing.dragging = false
+                if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE) {
+                    dressing.dragging = false
+                    attacking = false
+                }
                 if (mapOpen) {
                     if (button == GLFW_MOUSE_BUTTON_LEFT) mapDragging = action == GLFW_PRESS
                     return@glfwSetMouseButtonCallback
@@ -292,12 +336,14 @@ class GameWindow(
                         } else Unit
                         uiMode != UiMode.NONE && button == GLFW_MOUSE_BUTTON_LEFT -> handleUiClick()
                         uiMode == UiMode.INVENTORY && button == GLFW_MOUSE_BUTTON_RIGHT -> openMenuAtCursor()
-                        uiMode == UiMode.NONE && button == GLFW_MOUSE_BUTTON_RIGHT -> attackPressed = true
+                        uiMode == UiMode.NONE && button == GLFW_MOUSE_BUTTON_LEFT -> {
+                            attackPressed = true
+                            attacking = true
+                        }
                     }
                 }
             }
 
-            var cameraHeightOffset = 0.96f
             glfwSetScrollCallback(window) { _, _, yoffset ->
                 if (isOverlayOpen) return@glfwSetScrollCallback
                 if (mapOpen) {
@@ -308,8 +354,7 @@ class GameWindow(
                     dressing.scroll(-yoffset.toInt())
                     return@glfwSetScrollCallback
                 }
-                cameraHeightOffset -= yoffset.toFloat() * 0.3f
-                cameraHeightOffset = cameraHeightOffset.coerceIn(0.5f, 8f)
+                if (uiMode == UiMode.NONE) camera.zoom(yoffset.toFloat())
             }
 
             var fpsFrames = 0
@@ -335,11 +380,15 @@ class GameWindow(
                 }
 
                 val canFight = !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE
+                val wasBlocking = player.blocking
+                player.blocking = canFight && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS
+                if (!canFight) attacking = false
                 if (player.isDead) player.combo.reset()
-                else if (!canFight) player.combo.cancel()
-                else {
-                    val held = glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS ||
-                        glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS
+                else if (!canFight || player.blocking) {
+                    player.combo.cancel()
+                    player.combo.advance(dt)
+                } else {
+                    val held = attacking
                     if (player.combo.advance(dt, held)) {
                         if (link == null) attackOffline() else link.attack(player.respawnCount)
                     }
@@ -350,8 +399,10 @@ class GameWindow(
                 if (!mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
                     player.update(dt, input, solids)
+                }
+                if (canFight || wasBlocking) {
                     link?.setPose(
-                        player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount,
+                        player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount, player.blocking,
                     )
                 }
 
@@ -379,12 +430,10 @@ class GameWindow(
                     if (messageTimer <= 0f) displayMessage = null
                 }
 
-                // Камера как в ММО: вращение вокруг персонажа по yaw,
-                // высота и положение — колёсиком мыши (cameraHeightOffset).
-                val camX = player.position.x - sin(player.yaw) * 4f
-                val camY = player.eyeHeight() + cameraHeightOffset
-                val camZ = player.position.z + cos(player.yaw) * 4f
-                val cameraPos = Vector3f(camX, camY, camZ)
+                val target = if (mainMenu) Vector3f(-6f,0.9f,-16f) else
+                    Vector3f(player.position.x, player.eyeHeight() - 0.27f * player.crouchAmount, player.position.z)
+                val cameraPos = if (mainMenu) Vector3f(0.32f*sin(now.toFloat()*0.16f),1.75f,-7f)
+                    else camera.eye(target, player.yaw)
 
                 MemoryStack.stackPush().use { stack ->
                     val width = stack.mallocInt(1)
@@ -404,7 +453,7 @@ class GameWindow(
                         val viewMatrix = Matrix4f()
                         viewMatrix.lookAt(
                             cameraPos,
-                            Vector3f(player.position.x, player.eyeHeight(), player.position.z),
+                            target,
                             Vector3f(0f, 1f, 0f)
                         )
                         glLoadMatrixf(viewMatrix.get(matrix))
@@ -548,7 +597,9 @@ class GameWindow(
             val damage = entity.tryAttack(player)
             if (damage > 0) {
                 val taken = player.takeDamage(damage, offlineAdventure.passive(Skill.GUARD)) { reduced ->
-                    offlineAdventure.absorb(reduced).also {
+                    val blocked = if (player.blocking && !entity.guardian) WorldRules.blockedDamage(reduced, player.yaw,
+                        entity.position.x-player.position.x, entity.position.z-player.position.z) else 0
+                    (blocked + offlineAdventure.absorb(reduced - blocked)).also {
                         if (it > 0) recordLocal(CombatKind.ABSORBED, it, y = player.position.y + 1.75f)
                     }
                 }
@@ -582,7 +633,7 @@ class GameWindow(
         }
         for (saved in frame.players) {
             if (saved.id == frame.selfId) {
-                if (lastServerSnapshot == null) player.adopt(saved) else player.applyServerState(saved)
+                if (lastServerSnapshot == null) player.initializeLocal(saved) else player.applyServerState(saved)
                 link?.pendingWardrobe?.let { player.wardrobe = it }
                 if (player.isDead && uiMode != UiMode.NONE) closeUi()
             } else {
@@ -600,7 +651,9 @@ class GameWindow(
             if (saved.isOpen && !chest.interacted) chest.interact()
         }
         serverChests.keys.retainAll(frame.chests.map { it.id }.toSet())
+        val beforeLab = labStage
         lastServerSnapshot = frame
+        if (beforeLab != labStage) showNotice(Laboratory.journal(labStage))
     }
 
     private fun nearbyChest(): ChestView? {
@@ -617,27 +670,20 @@ class GameWindow(
     private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f) {
         val time = glfwGetTime().toFloat()
         terrain.draw(cameraPos, time, viewProjection)
+        if (mainMenu) {
+            terrain.drawWater(time, cameraPos)
+            return
+        }
         glEnable(GL_FOG)
         CampRenderer.draw(time)
+        LaboratoryRenderer.draw(labStage)
         glDisable(GL_FOG)
         for (obj in interactables) obj.draw(player.position)
         for (chest in serverChests.values) chest.draw(player.position)
         merchant.draw(player.position)
         for (drop in goldDrops) drop.draw(time)
-        for (entity in entities) entity.draw(cameraPos)
-        for (entity in serverCreeps.values) entity.draw(cameraPos)
-        player.draw(cameraPos)
-        for (remote in remotePlayers.values) remote.draw(cameraPos)
-        terrain.drawWater(time, cameraPos)
-        if (!mainMenu) battleFeedback.draw(cameraPos)
-
-        glBegin(GL_LINES)
-        glColor3f(1f, 1f, 0f)
-        val lookX = player.position.x + sin(player.yaw) * 2f
-        val lookZ = player.position.z - cos(player.yaw) * 2f
-        glVertex3f(player.position.x, player.eyeHeight(), player.position.z)
-        glVertex3f(lookX, player.eyeHeight(), lookZ)
-        glEnd()
+        drawActors(terrain, time, cameraPos, player, remotePlayers.values, entities, serverCreeps.values)
+        battleFeedback.draw(cameraPos)
     }
 
     private fun drawUI(windowWidth: Int, windowHeight: Int) {
@@ -658,7 +704,7 @@ class GameWindow(
         val w = windowWidth.toFloat()
         val h = windowHeight.toFloat()
 
-        if (!mainMenu) {
+        if (!mainMenu && !isOverlayOpen) {
             val markers = mapMarkers()
             if (mapOpen) worldMap.drawFull(w, h, markers)
             else if (uiMode == UiMode.INVENTORY) {
@@ -691,6 +737,16 @@ class GameWindow(
         val showHotbar = progression != null && uiMode != UiMode.SHOP
         val vitalsBottom = if (showHotbar && w < 1080f) h - 52f else h
         drawHealthBar(vitalsBottom)
+        nearbyStation()?.let { station ->
+            val prompt = when (station) {
+                Laboratory.Station.KEEPER -> "E — поговорить с лаборантом"
+                Laboratory.Station.SAMPLE -> "E — взять связанные образцы"
+                Laboratory.Station.RETORT -> "E — нагреть образец"
+                Laboratory.Station.BUYER -> "E — продать образцы"
+            }
+            uiCentered(w,prompt,h-142f,18f,1f,0.86f,0.53f)
+        }
+        if (player.blocking && !player.isDead) Ui.text("БЛОК", 22f, vitalsBottom-102f, 17f, 1f, 0.82f, 0.43f)
         if (progression != null) {
             AdventureHud.mana(progression, vitalsBottom)
             if (showHotbar) AdventureHud.hotbar(progression, w, h)
@@ -796,7 +852,7 @@ class GameWindow(
 
         // Подсказка управления
         Ui.text(
-            "WASD движение   |   E взаимодействие   |   I инвентарь   |   M карта   |   K навыки   |   J задания",
+            "ЛКМ атака   |   ПКМ блок   |   E действие   |   I инвентарь   |   M карта   |   K навыки   |   J задания",
             12f, h - 24f, 14f, 0.7f, 0.7f, 0.85f,
         )
 
@@ -897,6 +953,7 @@ class GameWindow(
     }
 
     private fun setPaused(paused: Boolean) {
+        previousMouseX = null
         isOverlayOpen = paused
         input = PlayerInput()
         isCrouching = false
@@ -910,6 +967,7 @@ class GameWindow(
     }
 
     private fun closeUi() {
+        previousMouseX = null
         dressing.dragging = false
         uiMode = UiMode.NONE
         menu = null

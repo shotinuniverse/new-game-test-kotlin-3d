@@ -1,5 +1,7 @@
 package game.client
 
+import org.lwjgl.opengl.GL11.*
+
 internal class OverlayMenu(
     private val mainMenu: Boolean,
     private val onContinue: () -> Unit,
@@ -41,55 +43,52 @@ internal class OverlayMenu(
         }
     }
 
+    private fun scale(w: Float, h: Float) = minOf(1.25f, w / 680f, h / 500f)
+    private fun top(h: Float, count: Int, scale: Float) = (h - (122f + count * 57f) * scale) / 2f
+
+    private fun rowAt(w: Float, h: Float, x: Float, y: Float, count: Int): Int {
+        val k = scale(w,h)
+        if (x !in w*0.074f..(w*0.074f + 320f*k)) return -1
+        val offset = (y - top(h,count,k))/k - 112f
+        return if (offset >= 0f && offset % 57f < 46f) (offset/57f).toInt() else -1
+    }
+
     fun draw(w: Float, h: Float, mouseX: Float, mouseY: Float) {
-        Ui.rect(0f, 0f, w, h, 0f, 0f, 0f, 0.65f)
+        val rows = buttons
+        val k = scale(w,h)
+        val x = w*0.074f
+        val y = top(h,rows.size,k)
+        val selected = rowAt(w,h,mouseX,mouseY,rows.size)
+        if (!mainMenu) Ui.rect(0f,0f,w,h,0.02f,0.015f,0.03f,0.47f)
+        glBegin(GL_QUAD_STRIP)
+        for (i in 0..16) {
+            val fraction = i/16f
+            glColor4f(0.028f,0.022f,0.039f,0.98f*(1f-fraction)*(1f-fraction))
+            glVertex2f(w*fraction,0f)
+            glVertex2f(w*fraction,h)
+        }
+        glEnd()
         val title = when {
             settingsOpen -> "Настройки"
-            mainMenu -> "Главное меню"
+            mainMenu -> "Туманные земли"
             else -> "Пауза"
         }
-        val rows = buttons
-        val x = (w - WIDTH) / 2f
-        val y = top(h, rows.size)
-        val height = panelHeight(rows.size)
-        Ui.rect(x, y, WIDTH, height, 0.05f, 0.07f, 0.1f, 0.95f)
-        Ui.frame(x, y, WIDTH, height, 0.5f, 0.6f, 0.8f, 0.9f)
-        Ui.text(title, x + 20f, y + 16f, 28f, 1f, 1f, 1f)
-        rows.forEachIndexed { index, button ->
-            val rowY = y + HEADER + index * (ROW_HEIGHT + GAP)
-            val hovered = hit(w, rowY, mouseX, mouseY)
-            Ui.rect(x + INSET, rowY, WIDTH - 2 * INSET, ROW_HEIGHT,
-                if (hovered) 0.2f else 0.12f, if (hovered) 0.3f else 0.16f,
-                if (hovered) 0.45f else 0.23f, 0.95f)
-            Ui.text(button.label, (w - Ui.textWidth(button.label, 18f)) / 2f,
-                rowY + 12f, 18f, 1f, 1f, 1f)
+        Ui.text(if (mainMenu) "Г Л А В Н О Е   М Е Н Ю" else "Т У М А Н Н Ы Е   З Е М Л И",
+            x,y,12f*k,0.91f,0.71f,0.43f)
+        Ui.text(title,x,y+23f*k,36f*k,1f,0.93f,0.8f)
+        Ui.rect(x,y+85f*k,320f*k,k,0.86f,0.63f,0.34f,0.65f)
+        rows.forEachIndexed { i, button ->
+            val ry = y + (112f + 57f*i)*k
+            val hot = selected == i
+            Ui.rect(x,ry,320f*k,46f*k,if (hot) 0.36f else 0.065f,0.055f,0.078f,0.88f)
+            if (hot) Ui.frame(x,ry,320f*k,46f*k,0.93f,0.73f,0.45f,0.85f)
+            Ui.rect(x,ry,3f*k,46f*k,0.92f,0.7f,0.37f,if (hot || i == 0) 1f else 0.28f)
+            Ui.text(button.label,x+(if (hot) 25f else 18f)*k,ry+12f*k,18f*k,1f,0.94f,0.84f)
         }
     }
 
     fun click(w: Float, h: Float, mouseX: Float, mouseY: Float) {
         val rows = buttons
-        val firstY = top(h, rows.size) + HEADER
-        rows.forEachIndexed { index, button ->
-            if (hit(w, firstY + index * (ROW_HEIGHT + GAP), mouseX, mouseY)) {
-                button.action()
-                return
-            }
-        }
-    }
-
-    private fun panelHeight(count: Int) = HEADER + count * ROW_HEIGHT + (count - 1) * GAP + INSET
-    private fun top(h: Float, count: Int) = (h - panelHeight(count)) / 2f
-
-    private fun hit(w: Float, y: Float, mouseX: Float, mouseY: Float): Boolean {
-        val x = (w - WIDTH) / 2f + INSET
-        return mouseX in x..(w - x) && mouseY in y..(y + ROW_HEIGHT)
-    }
-
-    private companion object {
-        const val WIDTH = 360f
-        const val HEADER = 60f
-        const val INSET = 20f
-        const val ROW_HEIGHT = 44f
-        const val GAP = 12f
+        rows.getOrNull(rowAt(w,h,mouseX,mouseY,rows.size))?.action?.invoke()
     }
 }

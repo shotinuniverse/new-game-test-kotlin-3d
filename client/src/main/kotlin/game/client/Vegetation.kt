@@ -20,9 +20,11 @@ internal fun drawTuft(x: Int, z: Int) {
         val px = x + rng.nextFloat()
         val pz = z + rng.nextFloat()
         val h = Terrain.height(px,pz)
+        if (px in 11.65f..17.35f && pz in 5.5f..11.5f) return@repeat
         val reeds = h in Terrain.WATER_LEVEL-0.12f..-0.08f
         if ((!reeds && h < -0.03f) || CreepCamp.radius(px,pz) < 4.2f || h > 1.55f) return@repeat
         val path = min(abs(px),abs(pz))
+        if (!reeds && path < 1.01f && max(abs(px),abs(pz)) < 10f) return@repeat
         val growth = if (reeds) 0.65f else (0.07f+0.18f*patch)*(0.65f+0.6f*rng.nextFloat())*
             (path+0.12f).coerceAtMost(1f)
         val dry = rng.nextFloat()*0.33f + patch*0.23f
@@ -62,8 +64,8 @@ internal fun drawTuft(x: Int, z: Int) {
 
 private val bark = TerrainColor(0.36f,0.225f,0.14f)
 private val pineGreen = TerrainColor(0.12f,0.35f,0.21f)
-private val deepGreen = TerrainColor(0.18f,0.39f,0.12f)
-private val springGreen = TerrainColor(0.56f,0.70f,0.20f)
+private val deepGreen = TerrainColor(0.063f,0.129f,0.119f)
+private val springGreen = TerrainColor(0.39f,0.435f,0.192f)
 
 /** Each branch tapers between two rings. The trunk shares the collision centre. */
 private fun branch(x: Float, y: Float, z: Float, tx: Float, ty: Float, tz: Float,
@@ -88,22 +90,22 @@ private fun branch(x: Float, y: Float, z: Float, tx: Float, ty: Float, tz: Float
 
 internal fun drawTree(tree: WorldCollision.Solid) {
     val rng = Random(tree.x.toBits() xor tree.z.toBits())
-    val h = tree.height
-    val pine = h > 4.85f || (tree.x > 0f && rng.nextFloat() < 0.55f)
+    val h = tree.height * 1.65f
+    val pine = tree.height > 4.85f || (tree.x > 0f && rng.nextFloat() < 0.55f)
     val x = tree.x
     val z = tree.z
     val y = tree.y
     branch(x,y,z,x,y+h*0.38f,z,0.225f,0.145f,9)
     branch(x,y+h*0.38f,z,x,y+h*0.96f,z,0.145f,0.019f,9)
     val warmth = rng.nextFloat()*0.27f
-    val spring = if (sin(x*6.81f+z*4.96f) > 0.63f) TerrainColor(0.85f,0.63f,0.17f) else springGreen
+    val spring = if (sin(x*6.81f+z*4.96f) > 0.63f) TerrainColor(0.68f,0.405f,0.127f) else springGreen
     val count = if (pine) 54 else 19
     for (i in 0 until count) {
         val t = i.toFloat()/count
         val a = i*2.39996f+0.29f*rng.nextFloat()
         val dx = cos(a)
         val dz = sin(a)
-        val r = h*(if (pine) 0.245f*(1f-t)+0.025f else 0.265f*sqrt(1f-t))*(0.74f+0.41f*rng.nextFloat())
+        val r = tree.height*1.18f*(if (pine) 0.245f*(1f-t)+0.025f else 0.265f*sqrt(1f-t))*(0.74f+0.41f*rng.nextFloat())
         val level = y+h*(if (pine) 0.34f+t*0.57f else 0.40f+t*0.46f)
         val cy = level+h*(if (pine) 0.045f else 0.125f)
         val cx = x+r*dx

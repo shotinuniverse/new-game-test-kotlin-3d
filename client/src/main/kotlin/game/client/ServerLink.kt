@@ -83,15 +83,15 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     fun reportPose(
-        x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(),
+        x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(), blocking: Boolean = false,
     ): WorldSnapshot {
-        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount))
+        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount, blocking))
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
-    fun setPose(x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int) {
-        pose.set(Pose(x, y, z, yaw, respawnCount))
+    fun setPose(x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int, blocking: Boolean = false) {
+        pose.set(Pose(x, y, z, yaw, respawnCount, blocking))
     }
 
     fun attack(respawnCount: Int) {
@@ -206,8 +206,11 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
 
     private fun flushPose(): Boolean {
         val currentPose = pose.get() ?: return false
-        if (currentPose == lastSentPose || currentPose.respawnCount != ownRespawnCount()) return false
-        reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount)
+        if (currentPose.respawnCount != ownRespawnCount()) return false
+        val now = System.nanoTime()
+        if (currentPose == lastSentPose && (!currentPose.blocking || now - sentAt < 200_000_000L)) return false
+        reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount, currentPose.blocking)
+        sentAt = now
         lastSentPose = currentPose
         return true
     }
@@ -280,6 +283,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     // Доступ под exchangeLock.
+    private var sentAt = 0L
     private var lastSentPose: Pose? = null
     private var reconnectNotBefore = 0L
     private var inflight: Action? = null
@@ -293,7 +297,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         return HexFormat.of().formatHex(bytes)
     }
 
-    private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float, val respawnCount: Int)
+    private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float, val respawnCount: Int, val blocking: Boolean)
     private data class Action(
         val request: String,
         val respawnCount: Int,

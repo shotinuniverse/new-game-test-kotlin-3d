@@ -79,6 +79,8 @@ internal object ObjModels {
     }
 
     fun dispose() {
+        Weathering.dispose()
+        AcademyCargo.dispose()
         lists.values.forEach { glDeleteLists(it, 1) }
         lists.clear()
         if (texture != 0) glDeleteTextures(texture)

@@ -32,12 +32,35 @@ class LandscapeRenderTest {
         glLoadMatrixf(projection.get(FloatArray(16)))
         glMatrixMode(GL_MODELVIEW)
         val terrain = TerrainChunks()
-        fun shot(name: String, eye: Vector3f, look: Vector3f, time: Float): BufferedImage {
+        fun shot(name: String, eye: Vector3f, look: Vector3f, time: Float, player: Player? = null): BufferedImage {
             glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
             val view = Matrix4f().lookAt(eye,look,Vector3f(0f,1f,0f))
             glLoadMatrixf(view.get(FloatArray(16)))
-            terrain.draw(eye,time,Matrix4f(projection).mul(view))
-            terrain.drawWater(time,eye)
+            terrain.draw(eye,time,Matrix4f(projection).mul(view),compileBudget = 64)
+            if (name == "laboratory") LaboratoryRenderer.draw(game.shared.Laboratory.CONNECTED)
+            if (name == "academy") {
+                InteractableObject(Vector3f(3f,0f,-3f)).draw(eye)
+            }
+            if (player == null) terrain.drawWater(time,eye)
+            else drawActors(terrain,time,eye,player,emptyList(),emptyList(),emptyList())
+            if (name == "menu") {
+                Ui.init()
+                glMatrixMode(GL_PROJECTION)
+                glPushMatrix()
+                glLoadIdentity()
+                glOrtho(0.0,w.toDouble(),h.toDouble(),0.0,-1.0,1.0)
+                glMatrixMode(GL_MODELVIEW)
+                glLoadIdentity()
+                glDisable(GL_DEPTH_TEST)
+                glEnable(GL_BLEND)
+                glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA)
+                OverlayMenu(true,{},{},{},GraphicsOptions(),{},{}).draw(w.toFloat(),h.toFloat(),150f,275f)
+                glDisable(GL_BLEND)
+                glEnable(GL_DEPTH_TEST)
+                glMatrixMode(GL_PROJECTION)
+                glPopMatrix()
+                glMatrixMode(GL_MODELVIEW)
+            }
             assertEquals(0,glGetError())
             val data = ByteBuffer.allocateDirect(w*h*4)
             glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,data)
@@ -50,6 +73,7 @@ class LandscapeRenderTest {
             val eye = Vector3f(0f,1.75f,-7f)
             val look = Vector3f(-6f,0.9f,-16f)
             val start = shot("shore",eye,look,5f)
+            shot("menu",eye,look,5f)
             val later = shot("shore-later",eye,look,25f)
             fun changed(rows: IntRange) = rows.sumOf { y ->
                 (280..750).count { x -> start.getRGB(x,y) != later.getRGB(x,y) }
@@ -58,7 +82,44 @@ class LandscapeRenderTest {
             assertTrue(changed(330..375) > 1000, "Water should move at the lake centre")
             shot("woods",Vector3f(-6f,1.5f,1f),Vector3f(-13f,1f,6f),12f)
             shot("spawn",Vector3f(0f,2.2f,4f),Vector3f(0f,1.24f,0f),1f)
+            val hero = Player().apply { position.set(-2f,0f,-7f) }
+            val bars = shot("lake-bars",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)
+            hero.blocking = true
+            shot("guard",Vector3f(-1.3f,1.4f,-5.3f),Vector3f(-2f,0.92f,-7f),5f,hero)
+            val visitor = Player().apply { position.set(1.5f,0f,-2f) }
+            shot("academy",Vector3f(0.45f,1.44f,0.35f),Vector3f(2.2f,0.98f,-2.6f),5f,visitor)
+            shot("laboratory",Vector3f(14.5f,1.65f,4.3f),Vector3f(14.5f,1f,9.5f),5f)
+            val benchmarkTerrain = TerrainChunks()
+            try {
+                val durations = DoubleArray(90) { index ->
+                    val angle = index * 0.045f
+                    val aim = Vector3f(eye.x + kotlin.math.sin(angle),eye.y-0.13f,eye.z-kotlin.math.cos(angle))
+                    val view = Matrix4f().lookAt(eye,aim,Vector3f(0f,1f,0f))
+                    glLoadMatrixf(view.get(FloatArray(16)))
+                    val started = System.nanoTime()
+                    glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
+                    benchmarkTerrain.draw(eye,index/60f,Matrix4f(projection).mul(view))
+                    LaboratoryRenderer.draw(game.shared.Laboratory.CONNECTED)
+                    benchmarkTerrain.drawWater(index/60f,eye)
+                    glFinish()
+                    (System.nanoTime()-started)/1e6
+                }
+                val steady = durations.drop(32).sorted()
+                File("build/landscape-timing.txt").writeText(
+                    "1024x576 OpenGL render, no swap or network\n" +
+                    "cold_ms=${durations.first()} steady_fps=${1000/steady.average()} " +
+                    "p95_ms=${steady[(steady.lastIndex*0.95).toInt()]}\n"
+                )
+            } finally {
+                benchmarkTerrain.dispose()
+            }
+            for (y in h/2-3..h/2+3) for (x in w/2-45..w/2+45) {
+                val color = java.awt.Color(bars.getRGB(x,y))
+                assertTrue(color.green > 150 && color.red < 100, "Lake obscured HP at ($x,$y)")
+            }
         } finally {
+            Ui.dispose()
+            ObjModels.dispose()
             terrain.dispose()
             glfwDestroyWindow(win)
             glfwTerminate()

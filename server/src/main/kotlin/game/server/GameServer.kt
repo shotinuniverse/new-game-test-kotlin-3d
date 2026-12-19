@@ -79,7 +79,7 @@ class GameController(private val world: GameWorld) {
                 }
                 is ClientCommand.Pose -> {
                     val snapshot = world.setPose(
-                        request.playerId, request.x, request.y, request.z, request.yaw, request.respawnCount,
+                        request.playerId, request.x, request.y, request.z, request.yaw, request.respawnCount, request.blocking,
                     )
                         ?: return@locked ResponseEntity.badRequest().body("Unknown player")
                     ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))

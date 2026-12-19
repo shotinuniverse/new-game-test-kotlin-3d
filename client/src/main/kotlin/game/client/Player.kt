@@ -12,7 +12,7 @@ import kotlin.math.sin
 class Player {
 
     companion object {
-        private val sceneryBoxes = (WorldCollision.trees + WorldCollision.tents).map {
+        private val sceneryBoxes = (WorldCollision.trees + WorldCollision.tents + WorldCollision.laboratoryWalls).map {
             CollisionBox(it.minX, it.maxX, it.minY, it.maxY, it.minZ, it.maxZ)
         }
         const val PLAYER_WIDTH = 0.4f
@@ -40,6 +40,7 @@ class Player {
     var yaw = 0f
     var pitch = 0f
     var onGround: Boolean = false
+    var blocking = false
     var isCrouching = false
 
     // HP и прогрессия (правила уровня в Leveling)
@@ -65,6 +66,9 @@ class Player {
     val attackCooldown get() = combo.cooldown
 
     private var animTime = 0f
+    private var landing = 0f
+    var crouchAmount = 0f
+        private set
     private var _lastInput = PlayerInput()
     private val model = SkeletalModel()
     var wardrobe by model::wardrobe
@@ -78,6 +82,7 @@ class Player {
     private var remoteMotion = 0f
     private var remoteVertical = 0f
     private var remote = false
+    private var remoteTarget: PlayerSnapshot? = null
     private var jumpQueued = false
 
     fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
@@ -97,7 +102,7 @@ class Player {
      * Возвращает список нанесённого урона по каждому крипy.
      */
     internal fun attack(entities: List<CombatEntity>, critical: Boolean = false): List<Pair<CombatEntity, Int>> {
-        if (isDead) return emptyList()
+        if (isDead || blocking) return emptyList()
 
         // Урон растёт с уровнем и от предметов (меч, кольцо)
         val baseDamage = Leveling.attackDamage(level) + damageBonus
@@ -137,15 +142,28 @@ class Player {
         }
     }
 
+    fun initializeLocal(saved: PlayerSnapshot) {
+        applyServerState(saved)
+        adoptPose(saved)
+    }
+
     fun adopt(saved: PlayerSnapshot) {
+        val previous = remoteTarget
+        val snap = previous == null || saved.respawnCount != respawnCount || saved.isDead != isDead
         remote = true
-        val dx = saved.x - position.x
-        val dz = saved.z - position.z
-        val dy = saved.y - position.y
+        blocking = saved.blocking
+        val dx = saved.x - (previous?.x ?: saved.x)
+        val dz = saved.z - (previous?.z ?: saved.z)
+        val dy = saved.y - (previous?.y ?: saved.y)
         if (dx * dx + dz * dz > 0.0001f) remoteMotion = 0.18f
         if (kotlin.math.abs(dy) > 0.01f) remoteVertical = kotlin.math.sign(dy) * 0.13f
         applyServerState(saved)
-        adoptPose(saved)
+        remoteTarget = saved
+        if (snap) {
+            adoptPose(saved)
+            remoteMotion = 0f
+            remoteVertical = 0f
+        }
     }
 
     fun applyServerState(saved: PlayerSnapshot) {
@@ -237,6 +255,12 @@ class Player {
 
     fun updateAnimations(dt: Float) {
         if (remote) {
+            remoteTarget?.let { target ->
+                val weight = 1f - kotlin.math.exp(-18f * dt)
+                position.lerp(Vector3f(target.x,target.y,target.z),weight)
+                val delta = target.yaw - yaw
+                yaw += kotlin.math.atan2(kotlin.math.sin(delta),kotlin.math.cos(delta))*weight
+            }
             remoteMotion = (remoteMotion - dt).coerceAtLeast(0f)
             remoteVertical = (remoteVertical - dt * kotlin.math.sign(remoteVertical)).let {
                 if (it * remoteVertical > 0f) it else 0f
@@ -271,6 +295,7 @@ class Player {
     }
 
     fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>) {
+        val wasAirborne = !onGround && velocity.y < -2f
         _lastInput = input
         val allSolids = interactables.map { it.collisionBox } + sceneryBoxes
         val modelBB = ModelRenderer.getBoundingBox()
@@ -420,16 +445,16 @@ class Player {
             onGround = false
         }
 
-        // Обновляем анимационный таймер
-        val hasMovement = input.forward || input.backward || (input.left xor input.right)
-        if (hasMovement && !this.isCrouching) {
-            animTime += dt * if (input.sprint) 14f else 8f
-        } else if (this.isCrouching && hasMovement) {
-            animTime += dt * 5f
-        } else if (!this.isCrouching && !hasMovement) {
-            // Idle анимация всегда идёт
-            animTime += dt * 1f
+        val moving = (input.forward xor input.backward) || (input.left xor input.right)
+        animTime += dt * when {
+            !moving -> 1f
+            isCrouching -> 5f
+            input.sprint -> 13f
+            else -> 8f
         }
+        val target = if (isCrouching && onGround) 1f else 0f
+        crouchAmount += (target - crouchAmount).coerceIn(-6f*dt, 6f*dt)
+        landing = if (wasAirborne && onGround) 1f else (landing - dt*6f).coerceAtLeast(0f)
     }
 
     /**
@@ -476,7 +501,7 @@ class Player {
         return null
     }
 
-    fun draw(cameraPos: Vector3f) {
+    fun drawBody() {
         val x = position.x
         val y = position.y
         val z = position.z
@@ -508,8 +533,6 @@ class Player {
 
         glPopMatrix()
 
-        // Полоски HP/опыта и уровень над головой — повёрнуты к камере, чтобы читаться
-        if (!isDead) drawOverHeadBars(cameraPos)
     }
 
 
@@ -529,7 +552,8 @@ class Player {
     }
 
     /** Полоски HP и опыта, число уровня над головой; повёрнуты к камере, чтобы читаться с любого ракурса. */
-    private fun drawOverHeadBars(cameraPos: Vector3f) {
+    fun drawOverHeadBars(cameraPos: Vector3f) {
+        if (isDead) return
         val barWidth = 1.2f
         val hpHeight = 0.12f
         val xpHeight = 0.07f
@@ -648,8 +672,8 @@ class Player {
 
     private fun animateSkeleton(attackProgress: Float) {
         val moving = if (remote) remoteMotion > 0f else
-            _lastInput.forward || _lastInput.backward || (_lastInput.left xor _lastInput.right)
-        val rising = if (remote) remoteVertical > 0f else !onGround && velocity.y > 0f
+            (_lastInput.forward xor _lastInput.backward) || (_lastInput.left xor _lastInput.right)
+        val rising = if (remote) remoteVertical > 0f else !onGround && velocity.y >= 0f
         val falling = if (remote) remoteVertical < 0f else !onGround && velocity.y < 0f
         val state = when {
             rising -> SkeletalAnimator.State.JUMP
@@ -660,10 +684,9 @@ class Player {
             moving -> SkeletalAnimator.State.WALK
             else -> SkeletalAnimator.State.IDLE
         }
-        val time = if (moving && !remote) animTime * 0.25f else animTime
-        SkeletalAnimator.animate(model, SkeletalAnimator.AnimationParams(
-            state, time, 1f, isCrouching, rising, falling, if (moving) 1f else 0f,
-        ))
-        SkeletalAnimator.attack(model, attackProgress, combo.stage, combo.linkedFromPrevious, combo.linking)
+        val rise = if (remote) { if (rising) 1f else 0f } else (0.5f + velocity.y / 9f).coerceIn(0f,1f)
+        SkeletalAnimator.animate(model, state, if (remote) animTime * 4f else animTime, crouchAmount, landing, rise)
+        if (blocking && !isDead) SkeletalAnimator.block(model)
+        else SkeletalAnimator.attack(model, attackProgress, combo.stage, combo.linkedFromPrevious, combo.linking)
     }
 }

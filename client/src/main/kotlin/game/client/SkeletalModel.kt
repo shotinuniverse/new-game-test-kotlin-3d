@@ -15,20 +15,30 @@ class SkeletalModel {
     val blade = Bone("blade", 0f)
     val leftLeg = Bone("leftLeg", 0.53f)
     val rightLeg = Bone("rightLeg", 0.53f)
-    private val bones = listOf(root, spine, chest, head, leftArm, rightArm, elbow, wrist, blade, leftLeg, rightLeg)
+    val leftElbow = Bone("leftElbow", 0.155f)
+    val leftKnee = Bone("leftKnee", 0.275f)
+    val rightKnee = Bone("rightKnee", 0.275f)
+    val leftFoot = Bone("leftFoot", 0.07f)
+    val rightFoot = Bone("rightFoot", 0.07f)
+    private val bones = listOf(leftElbow, leftKnee, rightKnee, leftFoot, rightFoot, root, spine, chest, head, leftArm, rightArm, elbow, wrist, blade, leftLeg, rightLeg)
     private val children = mutableMapOf<Bone, MutableList<Bone>>()
     var wardrobe = game.shared.Wardrobe()
 
     init {
         place(root, null, 0f, 0.54f)
-        place(leftLeg, root, -0.105f, 0f)
-        place(rightLeg, root, 0.105f, 0f)
+        place(leftLeg, root, -0.077f, 0f)
+        place(rightLeg, root, 0.077f, 0f)
+        place(leftKnee, leftLeg, 0f, -0.26f)
+        place(rightKnee, rightLeg, 0f, -0.26f)
+        place(leftFoot, leftKnee, 0f, -0.195f)
+        place(rightFoot, rightKnee, 0f, -0.195f)
+        place(leftElbow, leftArm, 0f, -0.155f)
         place(spine, root, 0f, 0f)
         place(chest, spine, 0f, 0.24f)
-        place(head, chest, 0f, 0.135f)
+        place(head, chest, 0f, 0.168f)
         // The character faces +Z, so the anatomical right shoulder is at -X.
-        place(leftArm, chest, 0.235f, 0.019f)
-        place(rightArm, chest, -0.235f, 0.019f)
+        place(leftArm, chest, 0.17f, 0.038f)
+        place(rightArm, chest, -0.17f, 0.038f)
         place(elbow, rightArm, 0f, -0.155f)
         place(wrist, elbow, 0f, -0.1555f)
         place(blade, wrist, 0f, 0f)
@@ -49,7 +59,7 @@ class SkeletalModel {
 
     fun draw(drawRightHand: (() -> Unit)? = null) {
         glPushMatrix()
-        glScalef(1f, 1.15f, 1f)
+        glScalef(1f, 1.22f, 1f)
         drawBone(root, drawRightHand)
         glPopMatrix()
     }
@@ -62,22 +72,31 @@ class SkeletalModel {
         if (r.x != 0f) glRotatef(Math.toDegrees(r.x.toDouble()).toFloat(), 1f, 0f, 0f)
         if (r.y != 0f) glRotatef(Math.toDegrees(r.y.toDouble()).toFloat(), 0f, 1f, 0f)
         if (bone !== rightArm && r.z != 0f) glRotatef(Math.toDegrees(r.z.toDouble()).toFloat(), 0f, 0f, 1f)
+        // Scale only the attached mesh, keeping joint pivots and weapon transforms intact.
+        glPushMatrix()
+        when (bone) {
+            head -> glScalef(0.61f,0.61f,0.63f)
+            spine -> glScalef(0.74f,1f,0.81f)
+            else -> glScalef(0.72f,1f,0.77f)
+        }
         when (bone) {
             head -> {
-                ObjModels.draw(ObjModels.Asset.HEAD)
                 Clothing.head(wardrobe)
             }
             spine -> Clothing.body(wardrobe)
-            leftArm, rightArm -> {
-                Clothing.shoulder(wardrobe)
-                if (bone === leftArm) {
-                    glTranslatef(0f,elbow.restPos.y,0f)
-                    Clothing.forearm(wardrobe)
-                }
+            leftArm, rightArm -> Clothing.shoulder(wardrobe)
+            elbow, leftElbow -> Clothing.forearm(wardrobe)
+            leftLeg, rightLeg -> Clothing.thigh(wardrobe)
+            leftKnee, rightKnee -> {
+                glTranslatef(0f,0.26f,0f)
+                Clothing.shin(wardrobe)
             }
-            elbow -> Clothing.forearm(wardrobe)
-            leftLeg, rightLeg -> Clothing.leg(wardrobe)
+            leftFoot, rightFoot -> {
+                glTranslatef(0f,0.455f,0f)
+                Clothing.foot(wardrobe)
+            }
         }
+        glPopMatrix()
         if (bone === blade) drawRightHand?.invoke()
         children[bone]?.forEach { drawBone(it, drawRightHand) }
         glPopMatrix()

@@ -17,6 +17,8 @@ data class PlayerSnapshot(
     val level: Int = 1,
     val respawnCount: Int = 0,
     val wardrobe: Wardrobe = Wardrobe(),
+    val blocking: Boolean = false,
+    val laboratory: Int = 0,
 )
 
 data class EntitySnapshot(
@@ -29,6 +31,7 @@ data class EntitySnapshot(
     val hp: Int,
     val maxHp: Int,
     val isDead: Boolean = false,
+    val windup: Boolean = false,
 )
 
 data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float, val isOpen: Boolean)
@@ -36,6 +39,12 @@ data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float,
 object WorldRules {
     const val CREEP_TYPE = "creep"
     const val ATTACK_COOLDOWN = 0.5f
+    /** 120 degree forward arc. Round remaining damage up so a hit always costs at least one HP. */
+    fun blockedDamage(damage: Int, yaw: Float, dx: Float, dz: Float): Int {
+        val forward = dx * kotlin.math.sin(yaw) - dz * kotlin.math.cos(yaw)
+        return if (forward >= 0.5f * kotlin.math.sqrt(dx*dx + dz*dz)) damage * 3 / 4 else 0
+    }
+
     const val INTERACTION_RANGE = 3f
 
     fun distanceSquared(dx: Float, dy: Float, dz: Float) = dx * dx + dy * dy + dz * dz
@@ -84,7 +93,7 @@ sealed class ClientCommand {
     data class Move(override val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : OfPlayer()
     data class Pose(
         override val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
-        val respawnCount: Int? = null,
+        val respawnCount: Int? = null, val blocking: Boolean = false,
     ) : OfPlayer()
     data class Snapshot(override val playerId: Long) : OfPlayer()
     /**
@@ -132,9 +141,9 @@ object GameProtocol {
      * Желаемое положение. Сервер принимает только ту часть шага, которую игрок
      * успевает пройти без пересечения препятствий.
      */
-    fun poseRequest(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int? = null): String =
+    fun poseRequest(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int? = null, blocking: Boolean = false): String =
         "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}" +
-            (respawnCount?.let { " $it" } ?: "")
+            (if (blocking) " ${respawnCount ?: 0} BLOCK" else respawnCount?.let { " $it" } ?: "")
 
     fun leaveRequest(playerId: Long): String = "LEAVE $playerId"
 
@@ -238,8 +247,10 @@ object GameProtocol {
             }
             append(' ')
             append(player.level)
-            if (player.respawnCount != 0 || player.wardrobe.code != 0) append(" ${player.respawnCount}")
-            if (player.wardrobe.code != 0) append(" ${player.wardrobe.code}")
+            if (player.respawnCount != 0 || player.wardrobe.code != 0 || player.blocking || player.laboratory != 0) append(" ${player.respawnCount}")
+            if (player.wardrobe.code != 0 || player.blocking || player.laboratory != 0) append(" ${player.wardrobe.code}")
+            if (player.blocking || player.laboratory != 0) append(if (player.blocking) " BLOCK" else " -")
+            if (player.laboratory != 0) append(" ${player.laboratory}")
         }
         for (entity in snapshot.entities) {
             append('\n')
@@ -262,6 +273,7 @@ object GameProtocol {
             append(entity.maxHp)
             append(' ')
             append(if (entity.isDead) "1" else "0")
+            if (entity.windup) append(" 1")
         }
         for (chest in snapshot.chests) {
             val open = if (chest.isOpen) 1 else 0
@@ -335,6 +347,7 @@ object GameProtocol {
                         hp = parts[7].toInt(),
                         maxHp = parts[8].toInt(),
                         isDead = parts.getOrNull(9) == "1",
+                        windup = parts.getOrNull(10) == "1",
                     )
                 )
             } else if (parts.firstOrNull() == "C") {
@@ -377,6 +390,8 @@ object GameProtocol {
                         // У мёртвого игрока перед уровнем стоит таймер возрождения
                         level = parts.getOrNull(if (isDead) 11 else 10)?.toIntOrNull() ?: 1,
                         respawnCount = parts.getOrNull(if (isDead) 12 else 11)?.toIntOrNull() ?: 0,
+                        blocking = parts.getOrNull(if (isDead) 14 else 13) == "BLOCK",
+                        laboratory = parts.getOrNull(if (isDead) 15 else 14)?.toIntOrNull() ?: 0,
                         wardrobe = Wardrobe(parts.getOrNull(if (isDead) 13 else 12)?.toIntOrNull() ?: 0),
                     )
                 )
@@ -396,14 +411,15 @@ object GameProtocol {
     }
 
     private fun parsePose(parts: List<String>): ClientCommand.Pose? {
-        if (parts.size !in 6..7) return null
+        if (parts.size !in 6..8 || (parts.size == 8 && parts[7] != "BLOCK")) return null
         return ClientCommand.Pose(
             playerId = parts[1].toLongOrNull() ?: return null,
             x = coordinate(parts[2]) ?: return null,
             y = coordinate(parts[3]) ?: return null,
             z = coordinate(parts[4]) ?: return null,
             yaw = coordinate(parts[5]) ?: return null,
-            respawnCount = if (parts.size == 7) parts[6].toIntOrNull()?.takeIf { it >= 0 } ?: return null else null,
+            blocking = parts.size == 8,
+            respawnCount = if (parts.size >= 7) parts[6].toIntOrNull()?.takeIf { it >= 0 } ?: return null else null,
         )
     }
 

@@ -77,7 +77,12 @@ object WorldCollision {
     val tents = listOf(-2f, 2f).map { offset ->
         Solid("Палатка", CreepCamp.X + 2.9f, 0f, CreepCamp.Z + offset, 2.4f, 1.9f, 2.4f)
     }
-    val obstacles = CUBES + MERCHANT + CHEST + trees + tents
+    val laboratoryWalls = listOf(
+        Solid("Стена лаборатории",14.5f,-0.8f,11.5f,5.8f,3.5f,0.24f),
+        Solid("Стена лаборатории",11.6f,-0.8f,8.5f,0.24f,3.5f,6f),
+        Solid("Стена лаборатории",17.4f,-0.8f,8.5f,0.24f,3.5f,6f),
+    )
+    val obstacles = CUBES + MERCHANT + CHEST + trees + tents + laboratoryWalls
 
     fun blocked(x: Float, y: Float, z: Float): Boolean {
         val minX = x - BODY_WIDTH / 2f

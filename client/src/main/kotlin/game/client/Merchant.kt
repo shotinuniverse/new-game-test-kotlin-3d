@@ -24,7 +24,7 @@ class Merchant : InteractableObject(
         val halfD = depth / 2f
 
         // Прилавок
-        box(x, z, width, height, depth, 0.58f, 0.38f, 0.2f)
+        box(x, z, width, height, depth, 0.32f, 0.196f, 0.11f)
         // Стойки по задним углам держат навес
         val post = 0.14f
         box(x - halfW + post / 2f, z + halfD - post / 2f, post, 2.45f, post, 0.36f, 0.24f, 0.12f)
@@ -42,9 +42,10 @@ class Merchant : InteractableObject(
         val x0 = x - awningW / 2f
         val zFront = z - halfD - 0.35f
         val zBack = z + halfD + 0.05f
+        Weathering.begin()
         glBegin(GL_QUADS)
         for (i in 0 until stripes) {
-            if (i % 2 == 0) glColor3f(0.8f, 0.15f, 0.15f) else glColor3f(0.95f, 0.93f, 0.85f)
+            if (i % 2 == 0) glColor3f(0.12f, 0.29f, 0.27f) else glColor3f(0.78f, 0.679f, 0.48f)
             val sx0 = x0 + i * stripeW
             val sx1 = sx0 + stripeW
             glVertex3f(sx0, 2.15f, zFront)
@@ -53,6 +54,8 @@ class Merchant : InteractableObject(
             glVertex3f(sx0, 2.45f, zBack)
         }
         glEnd()
+
+        Weathering.end()
 
         // Монета-указатель над лавкой
         glPushMatrix()

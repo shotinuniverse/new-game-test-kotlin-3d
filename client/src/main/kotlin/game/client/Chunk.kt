@@ -23,10 +23,14 @@ class CollisionBox(
 internal class TerrainChunks {
     private data class Key(val x: Int, val z: Int)
     private val loaded = mutableMapOf<Key, Int>()
+    private val pending = buildList {
+        val limit = Terrain.EXTENT / Terrain.CHUNK_SIZE
+        for (z in -limit until limit) for (x in -limit until limit) add(Key(x,z))
+    }.toMutableList()
     private var horizon = 0
     private val shaders = LandscapeShaders()
 
-    fun draw(camera: Vector3f, time: Float, viewProjection: Matrix4f) {
+    fun draw(camera: Vector3f, time: Float, viewProjection: Matrix4f, compileBudget: Int = 2) {
         shaders.use("land",time,camera)
         glTexCoord2f(0f,0f)
         if (horizon == 0) {
@@ -37,12 +41,15 @@ internal class TerrainChunks {
             glEndList()
         }
         val size = Terrain.CHUNK_SIZE
-        if (loaded.isEmpty()) {
-            val limit = Terrain.EXTENT / size
-            for (z in -limit until limit) for (x in -limit until limit) {
-                val key = Key(x,z)
-                loaded[key] = compile(key)
-            }
+        fun distanceTo(key: Key): Float {
+            val x = (key.x+0.5f)*size-camera.x
+            val z = (key.z+0.5f)*size-camera.z
+            return x*x+z*z
+        }
+        pending.sortBy(::distanceTo)
+        repeat(min(compileBudget,pending.size)) {
+            val key = pending.removeAt(0)
+            loaded[key] = compile(key)
         }
         for ((key,list) in loaded) {
             val x = (key.x*size).toFloat()
@@ -53,6 +60,12 @@ internal class TerrainChunks {
             val dx = camera.x - camera.x.coerceIn(x,x+size)
             val dz = camera.z - camera.z.coerceIn(z,z+size)
             if (dx*dx+dz*dz < 24f*24f) glCallList(list+1)
+        }
+        // Draw ground while nearby vegetation lists are being prepared.
+        if (pending.isNotEmpty()) {
+            glBegin(GL_TRIANGLES)
+            for (key in pending) drawGround(key)
+            glEnd()
         }
         glCallList(horizon)
         // Let the depth buffer reject pixels hidden by the ground and canopies.
@@ -73,6 +86,7 @@ internal class TerrainChunks {
         if (horizon != 0) glDeleteLists(horizon,1)
         horizon = 0
         loaded.values.forEach { glDeleteLists(it, 2) }
+        pending.addAll(loaded.keys)
         loaded.clear()
     }
 
@@ -82,16 +96,7 @@ internal class TerrainChunks {
         val size = Terrain.CHUNK_SIZE
         glNewList(list, GL_COMPILE)
         glBegin(GL_TRIANGLES)
-        for (z in key.z * size until (key.z + 1) * size) {
-            for (x in key.x * size until (key.x + 1) * size) {
-                vertex(x, z)
-                vertex(x, z + 1)
-                vertex(x + 1, z)
-                vertex(x + 1, z)
-                vertex(x, z + 1)
-                vertex(x + 1, z + 1)
-            }
-        }
+        drawGround(key)
         for (tree in WorldCollision.trees) {
             if (floor(tree.x / size).toInt() == key.x && floor(tree.z / size).toInt() == key.z) {
                 drawTree(tree)
@@ -109,6 +114,18 @@ internal class TerrainChunks {
         glEnd()
         glEndList()
         return list
+    }
+
+    private fun drawGround(key: Key) {
+        val size = Terrain.CHUNK_SIZE
+        for (z in key.z*size until (key.z+1)*size) for (x in key.x*size until (key.x+1)*size) {
+            vertex(x,z)
+            vertex(x,z+1)
+            vertex(x+1,z)
+            vertex(x+1,z)
+            vertex(x,z+1)
+            vertex(x+1,z+1)
+        }
     }
 
     private fun vertex(x: Int, z: Int) {
@@ -276,10 +293,10 @@ internal fun terrainColor(biome: Terrain.Biome): TerrainColor = when (biome) {
     Terrain.Biome.WATER -> water
 }
 
-private val earth = TerrainColor(0.63f,0.45f,0.25f)
-private val grass = TerrainColor(0.25f, 0.51f, 0.27f)
-private val lime = TerrainColor(0.61f, 0.74f, 0.30f)
-private val bed = TerrainColor(0.12f, 0.32f, 0.33f)
-private val sand = TerrainColor(0.91f, 0.80f, 0.56f)
-private val rock = TerrainColor(0.51f, 0.52f, 0.56f)
-private val water = TerrainColor(0.16f, 0.38f, 0.64f)
+private val earth = TerrainColor(0.34f,0.213f,0.155f)
+private val grass = TerrainColor(0.135f, 0.18f, 0.156f)
+private val lime = TerrainColor(0.34f, 0.305f, 0.191f)
+private val bed = TerrainColor(0.059f, 0.091f, 0.111f)
+private val sand = TerrainColor(0.52f, 0.43f, 0.34f)
+private val rock = TerrainColor(0.29f, 0.283f, 0.32f)
+private val water = TerrainColor(0.11f, 0.23f, 0.29f)
