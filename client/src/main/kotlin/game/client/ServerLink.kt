@@ -3,6 +3,7 @@ package game.client
 import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.WorldSnapshot
+import game.shared.Wardrobe
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -29,6 +30,21 @@ internal class GameResponseException(val status: Int, body: String) :
 class ServerLink(private val endpoint: URI, private val token: String) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
+    // Only the latest complete outfit matters, even if several slots changed in one frame.
+    private val clothing = AtomicReference<Wardrobe?>(null)
+    val pendingWardrobe get() = clothing.get()
+    fun dress(value: Wardrobe) = clothing.set(value)
+
+    private fun flushWardrobe() {
+        val request = clothing.get() ?: return
+        try {
+            snapshot = GameProtocol.parseSnapshot(post("DRESS $selfId ${request.code}"))
+        } catch (error: GameResponseException) {
+            if (error.status != 400) throw error
+            notice.set("Сервер отклонил смену одежды")
+        }
+        clothing.compareAndSet(request,null)
+    }
     private val actions = ArrayBlockingQueue<Action>(8)
     private val running = AtomicBoolean(false)
     private val exchangeLock = Any()
@@ -153,6 +169,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
                         if (running.get()) {
                             if (!flushPose()) refreshSnapshot()
                             flushActions()
+                            flushWardrobe()
                         }
                     }
                     reportedSyncError = false
@@ -175,6 +192,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             synchronized(exchangeLock) {
                 try {
                     flushPose()
+                    flushWardrobe()
                 } catch (error: Exception) {
                     System.err.println("Final sync failed: ${error.message}")
                 } finally {

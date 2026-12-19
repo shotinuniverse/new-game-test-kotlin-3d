@@ -99,7 +99,7 @@ class CombatEntity {
         if (isDead) deathTime += dt
     }
 
-    fun update(dt: Float, playerPos: Vector3f? = null) {
+    fun update(dt: Float, playerPos: Vector3f? = null, detectionRange: Float = CHASE_RANGE) {
         updateVisuals(dt)
         if (isDead) {
             // Через RESPAWN_TIME секунд крип возрождается
@@ -140,7 +140,7 @@ class CombatEntity {
         when (aiState) {
             AIState.IDLE -> {
                 // Если игрок рядом — начинаем преследование
-                if (distToPlayer < CHASE_RANGE) {
+                if (distToPlayer < detectionRange) {
                     aiState = AIState.CHASE
                     lastKnownPlayerPos.set(pp)
                     aiTimer = 0f
@@ -167,7 +167,7 @@ class CombatEntity {
                 }
 
                 // Если игрок появился рядом — прерываем патруль
-                if (distToPlayer < CHASE_RANGE) {
+                if (distToPlayer < detectionRange) {
                     aiState = AIState.CHASE
                     lastKnownPlayerPos.set(pp)
                 } else if (aiTimer <= 0f) {

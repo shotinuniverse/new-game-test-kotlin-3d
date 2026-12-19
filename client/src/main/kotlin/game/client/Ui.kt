@@ -25,7 +25,7 @@ object Ui {
         append("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
         append("—–…«»№±×•")
     }
-    private const val MAX_CODE = 0x500
+    private val MAX_CODE = charset.maxOf { it.code } + 1
 
     private var texture = 0
     private var cellW = 0

@@ -5,7 +5,6 @@ import game.shared.GameApi
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Color
-import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
@@ -70,17 +69,37 @@ class LauncherWindow(
 
     init {
         defaultCloseOperation = EXIT_ON_CLOSE
-        contentPane = JPanel(BorderLayout(0, 12)).apply {
-            border = BorderFactory.createEmptyBorder(18, 20, 14, 20)
-            add(JLabel("Сервер: ${settings.server}").apply { foreground = Color(0x70, 0x70, 0x70) }, BorderLayout.NORTH)
-            add(cards.apply {
-                layout = CardLayout()
-                add(loginCard(), LOGIN)
-                add(mainCard(), PLAY)
-            }, BorderLayout.CENTER)
-            add(footer(), BorderLayout.SOUTH)
+        listOf(loginButton,playButton).forEach { LauncherTheme.style(it,true) }
+        listOf(registerButton,guestButton,logoutButton,updateButton).forEach { LauncherTheme.style(it) }
+        listOf(username,password).forEach {
+            it.background = LauncherTheme.field
+            it.foreground = LauncherTheme.text
+            it.caretColor = LauncherTheme.gold
+            it.font = LauncherTheme.font(16)
+            it.border = BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(LauncherTheme.line),
+                BorderFactory.createEmptyBorder(9,12,9,12))
         }
-        setSize(560, 546)
+        status.font = LauncherTheme.font(13)
+        status.columns = 24
+        versionLabel.foreground = LauncherTheme.muted
+        versionLabel.font = LauncherTheme.font(12)
+        contentPane = JPanel(BorderLayout()).apply {
+            add(ValleyPanel(), BorderLayout.CENTER)
+            add(JPanel(BorderLayout(0,16)).apply {
+                background = LauncherTheme.ink
+                preferredSize = java.awt.Dimension(436,600)
+                border = BorderFactory.createEmptyBorder(30,34,22,34)
+                add(LauncherTheme.label("СЕРВЕР     ${settings.server}",13,LauncherTheme.gold), BorderLayout.NORTH)
+                add(cards.apply {
+                    isOpaque = false
+                    layout = CardLayout()
+                    add(loginCard(), LOGIN)
+                    add(mainCard(), PLAY)
+                }, BorderLayout.CENTER)
+                add(footer(), BorderLayout.SOUTH)
+            }, BorderLayout.EAST)
+        }
+        setSize(1020, 644)
         minimumSize = size
         setLocationRelativeTo(null)
 
@@ -96,70 +115,62 @@ class LauncherWindow(
 
     /** Панель входа: логин и пароль, регистрация, гостевой вход. */
     private fun loginCard(): JPanel = JPanel(GridBagLayout()).apply {
-        add(
-            JLabel("Вход в игру").apply { font = font.deriveFont(Font.BOLD, 22f) },
-            at(gridy = 0, width = 2, insets = Insets(4, 4, 18, 4)),
-        )
-        add(JLabel("Логин:"), at(gridy = 1, anchor = GridBagConstraints.LINE_END))
-        add(username, at(gridx = 1, gridy = 1, fill = GridBagConstraints.HORIZONTAL))
-        add(JLabel("Пароль:"), at(gridy = 2, anchor = GridBagConstraints.LINE_END))
-        add(password, at(gridx = 1, gridy = 2, fill = GridBagConstraints.HORIZONTAL))
-        add(
-            JPanel(FlowLayout(FlowLayout.CENTER, 8, 6)).apply { add(loginButton); add(registerButton) },
-            at(gridy = 3, width = 2, insets = Insets(18, 4, 4, 4)),
-        )
-        add(
-            JPanel(FlowLayout(FlowLayout.CENTER, 8, 2)).apply { add(guestButton) },
-            at(gridy = 4, width = 2),
-        )
-        add(
-            JLabel(
-                "<html>Прогресс хранится на сервере за логином:<br>" +
-                    "новый логин начинает с нуля, старый продолжает.</html>",
-            ),
-            at(gridy = 5, width = 2, insets = Insets(14, 4, 4, 4)),
-        )
+        isOpaque = false
+        fun row(component: JComponent, y: Int, above: Int = 6) {
+            add(component, at(gridy = y, fill = GridBagConstraints.HORIZONTAL, insets = Insets(above,0,2,0)))
+        }
+        row(LauncherTheme.label("Вход в игру",28,LauncherTheme.text).apply { font = font.deriveFont(Font.BOLD) },0)
+        row(LauncherTheme.label("Логин",14),1,17)
+        row(username,2)
+        row(LauncherTheme.label("Пароль",14),3,10)
+        row(password,4)
+        row(loginButton,5,18)
+        row(JPanel(java.awt.GridLayout(1,2,8,0)).apply {
+            isOpaque = false
+            add(registerButton)
+            add(guestButton)
+        },6)
+        row(LauncherTheme.label("Войдите в аккаунт, чтобы сохранять прогресс.",13),7,12)
     }
 
-    /** Панель игры: кто вошёл, что нового в версии, запуск. */
-    private fun mainCard(): JPanel = JPanel(GridBagLayout()).apply {
-        add(
-            hello.apply { font = font.deriveFont(Font.BOLD, 17f) },
-            at(gridy = 0, width = 2, fill = GridBagConstraints.HORIZONTAL, insets = Insets(4, 4, 14, 4)),
-        )
-        add(JLabel("Что нового в этой версии:"), at(gridy = 1, width = 2, anchor = GridBagConstraints.LINE_START))
-        add(
-            JScrollPane(notes.apply {
-                isEditable = false
-                lineWrap = true
-                wrapStyleWord = true
-            }).apply { border = BorderFactory.createLineBorder(Color(0xD0, 0xD0, 0xD0)) },
-            at(gridy = 2, width = 2, fill = GridBagConstraints.BOTH, weighty = 1.0, insets = Insets(4, 4, 14, 4)),
-        )
-        add(
-            playButton.apply { font = font.deriveFont(Font.BOLD, 18f) },
-            at(gridy = 3, width = 2, fill = GridBagConstraints.HORIZONTAL, insets = Insets(4, 70, 10, 70)),
-        )
-        add(logoutButton, at(gridy = 4, width = 2))
+    private fun mainCard(): JPanel = JPanel(BorderLayout(0,16)).apply {
+        isOpaque = false
+        add(JPanel(java.awt.GridLayout(2,1,0,12)).apply {
+            isOpaque = false
+            add(hello.apply { font = LauncherTheme.font(21,true); foreground = LauncherTheme.text })
+            add(LauncherTheme.label("Что нового",16,LauncherTheme.gold))
+        }, BorderLayout.NORTH)
+        add(JScrollPane(notes.apply {
+            isEditable = false
+            lineWrap = true
+            wrapStyleWord = true
+            background = LauncherTheme.field
+            foreground = LauncherTheme.text
+            font = LauncherTheme.font(15)
+            border = BorderFactory.createEmptyBorder(14,16,14,16)
+        }).apply { border = BorderFactory.createLineBorder(LauncherTheme.line) }, BorderLayout.CENTER)
+        add(JPanel(java.awt.GridLayout(1,2,8,0)).apply {
+            isOpaque = false
+            add(playButton)
+            add(logoutButton)
+        }, BorderLayout.SOUTH)
     }
 
-    /** Всегда видимые строка состояния и прогресс обновления. */
-    private fun footer(): JComponent = JPanel(BorderLayout(0, 6)).apply {
-        add(JPanel(BorderLayout(8, 0)).apply {
+    private fun footer(): JComponent = JPanel(BorderLayout(0,12)).apply {
+        isOpaque = false
+        add(JPanel(BorderLayout(8,0)).apply {
+            isOpaque = false
             add(versionLabel, BorderLayout.CENTER)
             add(updateButton, BorderLayout.EAST)
         }, BorderLayout.NORTH)
-        progress.isStringPainted = true
+        LauncherTheme.progress(progress)
         add(progress, BorderLayout.CENTER)
-        add(
-            status.apply {
-                isEditable = false
-                lineWrap = true
-                wrapStyleWord = true
-                isOpaque = false
-            },
-            BorderLayout.SOUTH,
-        )
+        add(status.apply {
+            isEditable = false
+            lineWrap = true
+            wrapStyleWord = true
+            isOpaque = false
+        }, BorderLayout.SOUTH)
     }
 
     private fun checkUpdates(manual: Boolean) {
@@ -375,7 +386,7 @@ class LauncherWindow(
 
     private fun setStatus(text: String, warning: Boolean) {
         status.text = text
-        status.foreground = if (warning) Color(0xA8, 0x2A, 0x2A) else Color(0x50, 0x50, 0x50)
+        status.foreground = if (warning) Color(0xFFAB87) else LauncherTheme.muted
     }
 
     private fun percent(done: Long, total: Long): Int =

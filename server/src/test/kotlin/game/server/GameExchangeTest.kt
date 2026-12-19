@@ -345,6 +345,22 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `clothing changes are visible to others and survive login`() {
+        val me = joinWithProgress()
+        val other = snapshot(exchange("JOIN")).selfId
+        val look = game.shared.Wardrobe().select(game.shared.Outfit.ARMOR).toggle(game.shared.WearSlot.HANDS)
+        assertEquals(look, exchange("DRESS $me ${look.code}").self().wardrobe)
+        val seen = snapshot(exchange(GameProtocol.snapshotRequest(other)))
+        assertEquals(look, seen.players.single { it.id == me }.wardrobe)
+        assertEquals(0, seen.players.single { it.id == other }.wardrobe.code)
+        assertEquals(look.code, dbPlayers.getValue(me).wardrobe)
+        exchange(GameProtocol.leaveRequest(me))
+        assertEquals(look, joinAs(me).self().wardrobe)
+        assertEquals(null,GameProtocol.parseRequest("DRESS $me -1"))
+        assertEquals(null,GameProtocol.parseRequest("DRESS $me 3"))
+    }
+
+    @Test
     fun `buy takes gold and the item stays in the inventory across rejoin`() {
         val me = joinWithProgress(gold = 200)
         // Торговец стоит в (0, 10), подходим к нему

@@ -29,6 +29,7 @@ import game.shared.QuestType
 import game.shared.Skill
 import game.shared.Terrain
 import game.shared.WorldCollision
+import game.shared.Wardrobe
 import game.shared.CreepCamp
 import game.shared.WorldRules
 import org.springframework.stereotype.Component
@@ -192,6 +193,7 @@ class GameWorld(
             respawnTimer = if (hp == 0) Leveling.RESPAWN_SECONDS else 0f,
             diedAt = now,
             adventure = AdventureState(dbPlayer.learnedSkills, dbPlayer.questStep, dbPlayer.questCount),
+            wardrobe = Wardrobe(dbPlayer.wardrobe),
         )
         players[player.id] = player
         inventories[player.id] = items
@@ -303,6 +305,16 @@ class GameWorld(
     }
 
     @Transactional
+    fun dress(playerId: Long, wardrobe: Wardrobe): Outcome {
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Игрок не найден")
+        if (player.isDead) return Outcome.Refused("Дождитесь возрождения")
+        if (player.wardrobe != wardrobe) {
+            saveProgress(player.copy(wardrobe = wardrobe))
+            player.wardrobe = wardrobe
+        }
+        return Outcome.Ok(snapshot(playerId))
+    }
+
     fun learn(playerId: Long, skill: Skill): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Игрок не найден")
         if (!player.adventure.learn(skill, player.level)) return Outcome.Refused("Навык пока недоступен")
@@ -485,6 +497,7 @@ class GameWorld(
             gold = player.gold,
             xp = player.xp,
             learnedSkills = player.adventure.learned,
+            wardrobe = player.wardrobe.code,
             questStep = player.adventure.questStep,
             questCount = player.adventure.questCount,
             level = player.level,
@@ -540,7 +553,7 @@ class GameWorld(
         val target = players.values.asSequence()
             .filter { !it.isDead && sessionIsActive(it, now) }
             .map { it to distanceTo(it, creep.x, Terrain.height(creep.x, creep.z), creep.z) }
-            .filter { (_, distance) -> distance <= CREEP_CHASE_RANGE * CREEP_CHASE_RANGE }
+            .filter { (target, distance) -> distance <= target.wardrobe.detectionRange * target.wardrobe.detectionRange }
             .minByOrNull { (_, distance) -> distance }
         val (player, distance) = target ?: run {
             moveCreep(creep, creep.slot.x, creep.slot.z, CREEP_SPEED * dt)
@@ -568,7 +581,7 @@ class GameWorld(
     }
 
     private fun damagePlayer(player: SimPlayer, now: Long) {
-        val damage = maxOf(1, CREEP_ATTACK_DAMAGE - itemBonuses(player.id).defense -
+        val damage = maxOf(1, CREEP_ATTACK_DAMAGE - itemBonuses(player.id).defense - player.wardrobe.protection -
             player.adventure.passive(Skill.GUARD))
         val absorbed = player.adventure.absorb(damage)
         if (absorbed > 0) record(player, CombatKind.ABSORBED, absorbed, y = player.y + 1.75f)
@@ -668,6 +681,7 @@ class GameWorld(
                 gold = player.gold, xp = player.xp, level = player.level,
                 isDead = player.isDead, respawnTimer = player.respawnTimer,
                 respawnCount = player.respawnCount,
+                wardrobe = player.wardrobe,
             )
         },
         entities = creeps.map { creep ->
@@ -718,6 +732,7 @@ class GameWorld(
         var lastAttackAt: Long? = null,
         var respawnCount: Int = 0,
         val adventure: AdventureState = AdventureState(),
+        var wardrobe: Wardrobe = Wardrobe(),
         val combat: ArrayDeque<CombatEvent> = ArrayDeque(),
         var focusHits: Int = 0,
     )
@@ -744,7 +759,6 @@ class GameWorld(
         val ATTACK_COOLDOWN_NANOS = (WorldRules.ATTACK_COOLDOWN * 1_000_000_000L).toLong()
 
         const val CREEP_SPEED = 2.5f
-        const val CREEP_CHASE_RANGE = 8f
         const val CREEP_ATTACK_DAMAGE = 10
         const val CREEP_ATTACK_RANGE = 1.5f
         const val CREEP_ATTACK_COOLDOWN_NANOS = 1_000_000_000L

@@ -25,6 +25,7 @@ data class Player(
     @Column(name = "learned_skills", nullable = false) val learnedSkills: Int = 0,
     @Column(name = "quest_step", nullable = false) val questStep: Int = 0,
     @Column(name = "quest_count", nullable = false) val questCount: Int = 0,
+    @Column(nullable = false) val wardrobe: Int = 0,
     @Column(nullable = false) val level: Int = 1,
     @Column(nullable = false) val hp: Int = Leveling.maxHp(1),
     // Последнее положение: игрок входит там, где вышел

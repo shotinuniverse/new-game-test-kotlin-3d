@@ -1,0 +1,74 @@
+package game.client
+
+import game.shared.Outfit
+import game.shared.WearSlot
+import org.lwjgl.glfw.GLFW.*
+import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.GL11.*
+import java.awt.image.BufferedImage
+import java.io.File
+import java.nio.ByteBuffer
+import javax.imageio.ImageIO
+import kotlin.test.*
+
+class InventoryRenderTest {
+    @Test fun outfits() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(!java.awt.GraphicsEnvironment.isHeadless())
+        check(glfwInit())
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE)
+        glfwWindowHint(GLFW_SAMPLES, 4)
+        val w = 1140
+        val h = 752
+        val win = glfwCreateWindow(w,h,"preview",0,0)
+        check(win != 0L)
+        glfwMakeContextCurrent(win)
+        GL.createCapabilities()
+        Ui.init()
+        glMatrixMode(GL_PROJECTION)
+        glOrtho(0.0,w.toDouble(),h.toDouble(),0.0,-1.0,1.0)
+        glMatrixMode(GL_MODELVIEW)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA)
+        val panel = InventoryPanel()
+        val player = Player()
+        val buttons = mutableListOf<()->Unit>()
+        val data = ByteBuffer.allocateDirect(w*h*4)
+        fun render(name: String): Int {
+            buttons.clear()
+            glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
+            panel.draw(w.toFloat(),h.toFloat(),0f,0f,player,null,{ player.wardrobe=it },{}) { _,_,_,_,_,action ->
+                buttons.add(action)
+            }
+            data.clear()
+            glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,data)
+            assertEquals(0,glGetError())
+            val img = BufferedImage(w,h,BufferedImage.TYPE_INT_RGB)
+            data.rewind()
+            for(y in 0 until h) for(x in 0 until w) img.setRGB(x,h-y-1,data.int ushr 8)
+            if (name.isNotEmpty()) ImageIO.write(img,"png",File("build/$name.png"))
+            return img.getRGB(390,150,360,390,null,0,360).contentHashCode()
+        }
+        try {
+            render("daily")
+            buttons[2]()
+            assertEquals(Outfit.ARMOR,player.wardrobe.outfit)
+            val armor = render("armor")
+            for (slot in WearSlot.entries) {
+                buttons[5+slot.ordinal]()
+                assertFalse(player.wardrobe.wearing(slot))
+                assertNotEquals(armor,render(""),slot.name)
+                buttons[5+slot.ordinal]()
+                assertTrue(player.wardrobe.wearing(slot))
+                assertEquals(armor,render(""))
+            }
+            buttons[3]()
+            assertEquals(Outfit.STEALTH,player.wardrobe.outfit)
+            assertNotEquals(armor,render("stealth"))
+        } finally {
+            Ui.dispose()
+            ObjModels.dispose()
+            glfwDestroyWindow(win)
+            glfwTerminate()
+        }
+    }
+}

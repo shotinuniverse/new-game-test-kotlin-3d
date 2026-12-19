@@ -16,6 +16,7 @@ data class PlayerSnapshot(
     val respawnTimer: Float = 0f,
     val level: Int = 1,
     val respawnCount: Int = 0,
+    val wardrobe: Wardrobe = Wardrobe(),
 )
 
 data class EntitySnapshot(
@@ -100,6 +101,7 @@ sealed class ClientCommand {
     data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
     data class Interact(override val playerId: Long, val targetId: Long) : OfPlayer()
     data class Learn(override val playerId: Long, val skill: Skill) : OfPlayer()
+    data class Dress(override val playerId: Long, val wardrobe: Wardrobe) : OfPlayer()
     data class Cast(override val playerId: Long, val skill: Skill, val respawnCount: Int) : OfPlayer()
     data class Leave(override val playerId: Long) : OfPlayer()
 }
@@ -172,6 +174,11 @@ object GameProtocol {
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
             "SELL" -> twoIds(parts) { id, arg -> ClientCommand.Sell(id, arg) }
             "DROP" -> twoIds(parts) { id, arg -> ClientCommand.Drop(id, arg) }
+            "DRESS" -> {
+                if (parts.size != 3) return null
+                val code = parts[2].toIntOrNull()?.takeIf { Wardrobe.valid(it) } ?: return null
+                ClientCommand.Dress(parts[1].toLongOrNull() ?: return null, Wardrobe(code))
+            }
             "LEARN" -> {
                 if (parts.size != 3) return null
                 val skill = parts[2].toIntOrNull()?.let(Skill.entries::getOrNull) ?: return null
@@ -231,7 +238,8 @@ object GameProtocol {
             }
             append(' ')
             append(player.level)
-            if (player.respawnCount != 0) append(" ${player.respawnCount}")
+            if (player.respawnCount != 0 || player.wardrobe.code != 0) append(" ${player.respawnCount}")
+            if (player.wardrobe.code != 0) append(" ${player.wardrobe.code}")
         }
         for (entity in snapshot.entities) {
             append('\n')
@@ -350,7 +358,7 @@ object GameProtocol {
                 require(parts.size >= 3) { "Bad inventory line: $line" }
                 inventory.add(InventoryEntry(parts[1].toLong(), parts[2].toLong()))
             } else {
-                // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount]]]
+                // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount [wardrobe]]]]
                 require(parts.size >= 5) { "Bad player line: $line" }
                 val isDead = parts.getOrNull(9) == "1"
                 players.add(
@@ -369,6 +377,7 @@ object GameProtocol {
                         // У мёртвого игрока перед уровнем стоит таймер возрождения
                         level = parts.getOrNull(if (isDead) 11 else 10)?.toIntOrNull() ?: 1,
                         respawnCount = parts.getOrNull(if (isDead) 12 else 11)?.toIntOrNull() ?: 0,
+                        wardrobe = Wardrobe(parts.getOrNull(if (isDead) 13 else 12)?.toIntOrNull() ?: 0),
                     )
                 )
             }

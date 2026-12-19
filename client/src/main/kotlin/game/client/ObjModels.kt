@@ -95,6 +95,8 @@ internal object ObjModels {
         glNewList(list, GL_COMPILE)
         glBegin(GL_TRIANGLES)
         for ((a, b, c) in triangles) {
+            // The old cap and visor are separate shells above the face.
+            if (asset == Asset.HEAD && minOf(a.position.y,b.position.y,c.position.y) >= 0.127f) continue
             // The arm mesh has a complete edge loop at the elbow.
             if (asset == Asset.UPPER_ARM || asset == Asset.FOREARM) {
                 val lower = minOf(a.position.y, b.position.y, c.position.y) < -0.155f

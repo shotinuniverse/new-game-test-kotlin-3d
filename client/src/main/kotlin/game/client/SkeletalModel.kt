@@ -17,11 +17,7 @@ class SkeletalModel {
     val rightLeg = Bone("rightLeg", 0.53f)
     private val bones = listOf(root, spine, chest, head, leftArm, rightArm, elbow, wrist, blade, leftLeg, rightLeg)
     private val children = mutableMapOf<Bone, MutableList<Bone>>()
-    private val meshes = mapOf(
-        spine to ObjModels.Asset.TORSO, head to ObjModels.Asset.HEAD,
-        leftArm to ObjModels.Asset.ARM, rightArm to ObjModels.Asset.UPPER_ARM,
-        leftLeg to ObjModels.Asset.LEG, rightLeg to ObjModels.Asset.LEG,
-    )
+    var wardrobe = game.shared.Wardrobe()
 
     init {
         place(root, null, 0f, 0.54f)
@@ -66,13 +62,21 @@ class SkeletalModel {
         if (r.x != 0f) glRotatef(Math.toDegrees(r.x.toDouble()).toFloat(), 1f, 0f, 0f)
         if (r.y != 0f) glRotatef(Math.toDegrees(r.y.toDouble()).toFloat(), 0f, 1f, 0f)
         if (bone !== rightArm && r.z != 0f) glRotatef(Math.toDegrees(r.z.toDouble()).toFloat(), 0f, 0f, 1f)
-        meshes[bone]?.let(ObjModels::draw)
-        if (bone === elbow) {
-            glPushMatrix()
-            glTranslatef(0f, -elbow.restPos.y, 0f)
-            ObjModels.draw(ObjModels.Asset.FOREARM)
-            glPopMatrix()
-            SwordModel.elbowCap()
+        when (bone) {
+            head -> {
+                ObjModels.draw(ObjModels.Asset.HEAD)
+                Clothing.head(wardrobe)
+            }
+            spine -> Clothing.body(wardrobe)
+            leftArm, rightArm -> {
+                Clothing.shoulder(wardrobe)
+                if (bone === leftArm) {
+                    glTranslatef(0f,elbow.restPos.y,0f)
+                    Clothing.forearm(wardrobe)
+                }
+            }
+            elbow -> Clothing.forearm(wardrobe)
+            leftLeg, rightLeg -> Clothing.leg(wardrobe)
         }
         if (bone === blade) drawRightHand?.invoke()
         children[bone]?.forEach { drawBone(it, drawRightHand) }

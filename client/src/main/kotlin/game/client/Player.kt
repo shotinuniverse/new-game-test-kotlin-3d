@@ -67,6 +67,14 @@ class Player {
     private var animTime = 0f
     private var _lastInput = PlayerInput()
     private val model = SkeletalModel()
+    var wardrobe by model::wardrobe
+
+    internal fun preview() {
+        model.reset()
+        model.rightArm.animRot.z = -0.23f
+        model.leftArm.animRot.z = 0.23f
+        model.draw()
+    }
     private var remoteMotion = 0f
     private var remoteVertical = 0f
     private var remote = false
@@ -141,6 +149,7 @@ class Player {
     }
 
     fun applyServerState(saved: PlayerSnapshot) {
+        wardrobe = saved.wardrobe
         if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
         if (saved.respawnCount != respawnCount || (saved.isDead && !isDead)) {
             adoptPose(saved)
@@ -180,7 +189,7 @@ class Player {
 
     /** Урон по игроку: защита гасит его, но удар всегда снимает хотя бы 1. Возвращает снятое. */
     fun takeDamage(raw: Int, extraDefense: Int = 0, absorb: (Int) -> Int = { 0 }): Int {
-        val reduced = maxOf(1, raw - defense - extraDefense)
+        val reduced = maxOf(1, raw - defense - extraDefense - wardrobe.protection)
         val dealt = minOf(hp, reduced - absorb(reduced))
         hp = maxOf(0, hp - dealt)
         return dealt

@@ -112,6 +112,7 @@ class GameWindow(
     private val uiRects = mutableListOf<UiRect>()
     // Строки инвентаря, чтобы ПКМ нашёл предмет под курсором
     private val inventoryRows = mutableListOf<Pair<UiRect, Long>>()
+    private val dressing = InventoryPanel()
     private class Menu(val invId: Long, val x: Float, val y: Float)
     private var menu: Menu? = null
 
@@ -222,6 +223,7 @@ class GameWindow(
                             }
                         }
                         GLFW_KEY_I -> when {
+                            action != GLFW_PRESS || player.isDead -> Unit
                             uiMode == UiMode.INVENTORY -> closeUi()
                             uiMode == UiMode.NONE -> openUi(UiMode.INVENTORY)
                         }
@@ -256,6 +258,7 @@ class GameWindow(
             glfwSetCursorPosCallback(window) { _, xpos, ypos ->
                 val x = xpos.toFloat()
                 val y = ypos.toFloat()
+                if (uiMode == UiMode.INVENTORY && dressing.dragging) dressing.angle += (x-cursorX)*0.65f
                 if (mapOpen && mapDragging) withWindowSize { w, h ->
                     worldMap.pan(x - cursorX, y - cursorY, w, h)
                 }
@@ -272,6 +275,7 @@ class GameWindow(
             }
 
             glfwSetMouseButtonCallback(window) { _, button, action, _ ->
+                if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE) dressing.dragging = false
                 if (mapOpen) {
                     if (button == GLFW_MOUSE_BUTTON_LEFT) mapDragging = action == GLFW_PRESS
                     return@glfwSetMouseButtonCallback
@@ -298,6 +302,10 @@ class GameWindow(
                 if (isOverlayOpen) return@glfwSetScrollCallback
                 if (mapOpen) {
                     withWindowSize { w, h -> worldMap.zoom(yoffset.toFloat(), w, h, cursorX, cursorY) }
+                    return@glfwSetScrollCallback
+                }
+                if (uiMode == UiMode.INVENTORY) {
+                    dressing.scroll(-yoffset.toInt())
                     return@glfwSetScrollCallback
                 }
                 cameraHeightOffset -= yoffset.toFloat() * 0.3f
@@ -532,7 +540,7 @@ class GameWindow(
 
     private fun updateOfflineCombat(dt: Float) {
         for (entity in entities) {
-            entity.update(dt, player.position)
+            entity.update(dt, player.position, player.wardrobe.detectionRange)
             entity.position.x = entity.position.x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
             entity.position.z = entity.position.z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
             entity.position.y = Terrain.height(entity.position.x, entity.position.z)
@@ -575,6 +583,7 @@ class GameWindow(
         for (saved in frame.players) {
             if (saved.id == frame.selfId) {
                 if (lastServerSnapshot == null) player.adopt(saved) else player.applyServerState(saved)
+                link?.pendingWardrobe?.let { player.wardrobe = it }
                 if (player.isDead && uiMode != UiMode.NONE) closeUi()
             } else {
                 remotePlayers.getOrPut(saved.id, ::Player).adopt(saved)
@@ -652,7 +661,20 @@ class GameWindow(
         if (!mainMenu) {
             val markers = mapMarkers()
             if (mapOpen) worldMap.drawFull(w, h, markers)
-            else {
+            else if (uiMode == UiMode.INVENTORY) {
+                dressing.draw(w,h,cursorX,cursorY,player,lastServerSnapshot, {
+                    player.wardrobe = it
+                    link?.dress(it)
+                }, ::closeUi) { x,y,width,height,item,action ->
+                    val rect = UiRect(x,y,x+width,y+height,action)
+                    uiRects += rect
+                    if (item != null) inventoryRows += rect to item
+                }
+                drawContextMenu(w,h)
+                if (messageTimer > 0 && displayMessage != OFFLINE_NOTICE) {
+                    displayMessage?.let { uiCentered(w,it,h-26f,15f,1f,0.82f,0.55f) }
+                }
+            } else {
                 drawGameHud(w, h)
                 worldMap.drawMini(player.position.x, player.position.z, markers)
             }
@@ -781,7 +803,7 @@ class GameWindow(
         // Панели интерфейса поверх подсказок
         when (uiMode) {
             UiMode.SHOP -> drawShop(w, h)
-            UiMode.INVENTORY -> drawInventory()
+            UiMode.INVENTORY -> Unit
             UiMode.SKILLS -> progression?.let { state ->
                 AdventureHud.skills(state, player.level, w, h) { x1, y1, x2, y2, skill ->
                     uiRects += UiRect(x1, y1, x2, y2) { learnSkill(skill) }
@@ -790,7 +812,6 @@ class GameWindow(
             UiMode.QUESTS -> progression?.let { AdventureHud.quest(it, w, h) }
             UiMode.NONE -> {}
         }
-        drawContextMenu()
     }
 
     /** Полоска здоровья в левом нижнем углу. */
@@ -889,6 +910,7 @@ class GameWindow(
     }
 
     private fun closeUi() {
+        dressing.dragging = false
         uiMode = UiMode.NONE
         menu = null
         glfwSetInputMode(windowHandle, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
@@ -963,12 +985,18 @@ class GameWindow(
 
     /** Левый клик: пункт меню или панель; клик мимо меню закрывает его. */
     private fun handleUiClick() {
+        if (menu != null) {
+            val option = uiRects.drop(menuStart).lastOrNull { it.contains(cursorX, cursorY) }
+            if (option != null) option.action() else menu = null
+            return
+        }
         val hit = uiRects.lastOrNull { it.contains(cursorX, cursorY) }
         if (hit != null) hit.action() else menu = null
     }
 
     /** Правый клик по предмету инвентаря открывает меню действий у курсора. */
     private fun openMenuAtCursor() {
+        menuStart = uiRects.size
         val row = inventoryRows.lastOrNull { it.first.contains(cursorX, cursorY) } ?: return
         menu = Menu(row.second, cursorX, cursorY)
     }
@@ -989,7 +1017,9 @@ class GameWindow(
     }
 
     /** Меню действий над предметом: использовать, продать, удалить, выйти. */
-    private fun drawContextMenu() {
+    private var menuStart = 0
+    private fun drawContextMenu(w: Float, h: Float) {
+        menuStart = uiRects.size
         val open = menu ?: return
         val options = menuOptions(open.invId)
         if (options.isEmpty()) {
@@ -998,8 +1028,8 @@ class GameWindow(
         }
         val width = 210f
         val height = options.size * 34f + 6f
-        val x = open.x.coerceIn(0f, 960f - width)
-        val y = open.y.coerceIn(0f, 640f - height)
+        val x = open.x.coerceIn(0f, (w - width).coerceAtLeast(0f))
+        val y = open.y.coerceIn(0f, (h - height).coerceAtLeast(0f))
         Ui.rect(x, y, width, height, 0.06f, 0.08f, 0.12f, 0.97f)
         Ui.frame(x, y, width, height, 1f, 0.84f, 0f, 0.8f)
         options.forEachIndexed { index, option ->
@@ -1054,43 +1084,7 @@ class GameWindow(
         Ui.text("Esc/E: выйти", x + 16f, hintsY + 24f, 15f, 0.6f, 0.6f, 0.7f)
     }
 
-    /** Панель инвентаря: предметы игрока и его баланс. */
-    private fun drawInventory() {
-        val x = 30f
-        val y = 30f
-        val width = 350f
-        val height = 580f
-        Ui.rect(x, y, width, height, 0.05f, 0.07f, 0.1f, 0.93f)
-        Ui.frame(x, y, width, height, 0.6f, 0.8f, 1f, 0.9f)
-        Ui.text("Инвентарь", x + 16f, y + 12f, 24f, 0.6f, 0.8f, 1f)
-        Ui.text("Золото: ${player.gold}", x + 16f, y + 48f, 17f, 1f, 0.84f, 0f)
 
-        val link = link
-        val inventory = link?.snapshot?.inventory ?: emptyList()
-        val shop = link?.snapshot?.shop ?: emptyList()
-        if (inventory.isEmpty()) {
-            Ui.text("Пусто", x + 16f, y + 84f, 16f, 0.6f, 0.6f, 0.7f)
-        }
-        inventory.forEachIndexed { index, entry ->
-            val shopItem = shop.find { it.itemId == entry.itemId }
-            val rowY = y + 80f + index * 72f
-            Ui.rect(x + 10f, rowY, width - 20f, 64f, 0.12f, 0.16f, 0.23f, 0.95f)
-            Ui.frame(x + 10f, rowY, width - 20f, 64f, 0.2f, 0.3f, 0.4f, 0.9f)
-            Ui.text("${index + 1}. ${shopItem?.name ?: "?"}", x + 22f, rowY + 8f, 17f, 1f, 1f, 1f)
-            val description = buildString {
-                append(shopItem?.let { game.shared.GameItems.descriptionOf(it.type) } ?: "")
-                if (shopItem != null && game.shared.GameItems.isConsumable(shopItem.type)) append("  [ПКМ: использовать]")
-            }
-            Ui.text(description, x + 22f, rowY + 34f, 13f, 0.65f, 0.78f, 0.95f)
-            val rect = UiRect(x + 10f, rowY, x + width - 10f, rowY + 64f) {}
-            uiRects += rect
-            inventoryRows += rect to entry.invId
-        }
-
-        val hintsY = y + 80f + inventory.size * 72f + 12f
-        Ui.text("ПКМ по предмету: меню", x + 16f, hintsY, 15f, 0.8f, 0.8f, 0.9f)
-        Ui.text("Esc/I: выйти", x + 16f, hintsY + 24f, 15f, 0.6f, 0.6f, 0.7f)
-    }
 
     private fun spawnCreeps() {
         for (slot in CreepCamp.slots) entities.add(CombatEntity().apply { spawn(slot) })
