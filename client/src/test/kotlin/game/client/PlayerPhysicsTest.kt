@@ -1,5 +1,6 @@
 package game.client
 
+import game.shared.Terrain
 import game.shared.WorldCollision
 import org.joml.Vector3f
 import kotlin.test.BeforeTest
@@ -17,8 +18,6 @@ class PlayerPhysicsTest {
 
     @BeforeTest
     fun setUp() {
-        Chunk.solidChunks.clear()
-        Chunk.createGround()
         cubes = WorldCollision.CUBES.map { solid ->
             InteractableObject(Vector3f(solid.x, solid.y, solid.z), solid.width, solid.height, solid.depth, solid.name)
         }
@@ -89,8 +88,9 @@ class PlayerPhysicsTest {
         assertEquals(1.5f, player.position.y, 1e-4f)
 
         repeat(180) { step(PlayerInput(forward = true)) }
+        settle()
         assertTrue(player.isOnGround())
-        assertEquals(0f, player.position.y, 1e-4f)
+        assertEquals(Terrain.height(player.position.x, player.position.z), player.position.y, 1e-4f)
     }
 
     @Test
@@ -121,6 +121,18 @@ class PlayerPhysicsTest {
         settle()
         assertEquals(0f, player.position.y, 1e-4f)
         assertTrue(player.isOnGround())
+    }
+
+    @Test
+    fun `player lands on procedural terrain`() {
+        val (x, z) = (-28..28).asSequence()
+            .flatMap { x -> (-28..28).asSequence().map { z -> x.toFloat() to z.toFloat() } }
+            .first { (x, z) -> Terrain.height(x, z) > 0.75f }
+        val ground = Terrain.height(x, z)
+        place(x, z, ground + 1f)
+        settle()
+        assertTrue(player.isOnGround())
+        assertEquals(ground, player.position.y, 1e-4f)
     }
 
     private fun step(input: PlayerInput = PlayerInput()) = player.update(dt, input, cubes)

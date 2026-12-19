@@ -40,14 +40,6 @@ class ServerLinkTest {
                 body.startsWith("LEAVE") -> "OK"
                 body.startsWith("BUY") -> "1\n1 0 0 10 0 90 100 100 25 0 1\nI 7 1"
                 body.startsWith("SNAPSHOT") -> "1\n1 0 0 0 0\n2 1 0 1 0"
-                body.startsWith("POSE") -> {
-                    val parts = body.split(' ')
-                    val x = parts.getOrElse(2) { "0.0000" }
-                    val y = parts.getOrElse(3) { "0.0000" }
-                    val z = parts.getOrElse(4) { "0.0000" }
-                    val yaw = parts.getOrElse(5) { "0.0000" }
-                    "1\n1 $x $y $z $yaw 100 100 0 0 0 1"
-                }
                 else -> "1\n1 0 0 0 0 100 100 0 0 0 1"
             }
             val bytes = response.toByteArray()

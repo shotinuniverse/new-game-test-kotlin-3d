@@ -5,6 +5,16 @@ import game.shared.GameItems
 import game.shared.GameProtocol
 import game.shared.Leveling
 import game.shared.ShopEntry
+import game.shared.AdventureSnapshot
+import game.shared.AdventureState
+import game.shared.CombatEvent
+import game.shared.CombatKind
+import game.shared.FirstQuest
+import game.shared.QuestTarget
+import game.shared.QuestType
+import game.shared.Skill
+import game.shared.Terrain
+import game.shared.CreepCamp
 import game.shared.WorldCollision
 import game.shared.WorldSnapshot
 import game.shared.WorldRules
@@ -17,7 +27,14 @@ import org.lwjgl.system.MemoryStack
 import kotlin.math.cos
 import kotlin.math.sin
 
-class GameWindow(private val link: ServerLink?) {
+class GameWindow(
+    private val link: ServerLink?,
+    private val mainMenu: Boolean = false,
+    private val graphics: GraphicsOptions = GraphicsOptions(),
+) {
+    enum class Destination { EXIT, MAIN_MENU, PLAY }
+
+    private var destination = Destination.EXIT
     private companion object {
         const val OFFLINE_NOTICE = "Без сервера: прогресс не сохраняется"
         const val OFFLINE_NOTICE_SECONDS = 8f
@@ -46,27 +63,12 @@ class GameWindow(private val link: ServerLink?) {
         val id = saved.id
 
         override fun draw(playerPos: Vector3f) {
-            super.draw(playerPos)
             glPushMatrix()
             glTranslatef(position.x, position.y, position.z)
-            glBegin(GL_QUADS)
-            glColor3f(0.96f, 0.74f, 0.25f)
-            val front = depth / 2f + 0.01f
-            if (!interacted) {
-                glVertex3f(-0.10f, height - 0.23f, front)
-                glVertex3f(0.10f, height - 0.23f, front)
-                glVertex3f(0.10f, height - 0.04f, front)
-                glVertex3f(-0.10f, height - 0.04f, front)
-            } else {
-                // Поднятая крышка за корпусом сундука.
-                glColor3f(0.52f, 0.26f, 0.09f)
-                val back = -depth / 2f
-                glVertex3f(-width / 2f, height, back)
-                glVertex3f(width / 2f, height, back)
-                glVertex3f(width / 2f, height + 0.55f, back - 0.18f)
-                glVertex3f(-width / 2f, height + 0.55f, back - 0.18f)
-            }
-            glEnd()
+            ObjModels.draw(ObjModels.Asset.CHEST)
+            glTranslatef(0f, 0.44f, -0.38f)
+            if (interacted) glRotatef(-66f, 1f, 0f, 0f)
+            ObjModels.draw(ObjModels.Asset.CHEST_LID)
             glPopMatrix()
         }
     }
@@ -75,9 +77,31 @@ class GameWindow(private val link: ServerLink?) {
     private val merchant = Merchant()
     private val goldDrops = mutableListOf<GoldDrop>()
     private var windowHandle = 0L
+    private val terrain = TerrainChunks()
+    private val worldMap = WorldMap()
+    private val offlineAdventure = AdventureState()
+    private val battleFeedback = BattleFeedback()
+    private var latestCombat = 0L
+    private var offlineRespawn = 0
+    private var focusHits = 0
+    private val adventure: AdventureSnapshot?
+        get() = if (link == null) offlineAdventure.snapshot(player.level) else lastServerSnapshot?.adventure
+    private var mapOpen = false
+    private var mapDragging = false
+    private var previousMouseX: Float? = null
+    private var isOverlayOpen = mainMenu
+    private val overlayMenu = OverlayMenu(
+        mainMenu = mainMenu,
+        onContinue = { if (mainMenu) finish(Destination.PLAY) else setPaused(false) },
+        onReturnToMenu = { finish(Destination.MAIN_MENU) },
+        onExit = { finish(Destination.EXIT) },
+        graphics = graphics,
+        onChangeResolution = ::cycleResolution,
+        onToggleFullscreen = { toggleFullscreen() },
+    )
 
     // Интерфейс: открытая панель и контекстное меню по правой кнопке
-    private enum class UiMode { NONE, SHOP, INVENTORY }
+    private enum class UiMode { NONE, SHOP, INVENTORY, SKILLS, QUESTS }
     private var uiMode = UiMode.NONE
     private var cursorX = 0f
     private var cursorY = 0f
@@ -91,14 +115,17 @@ class GameWindow(private val link: ServerLink?) {
     private class Menu(val invId: Long, val x: Float, val y: Float)
     private var menu: Menu? = null
 
-    fun run() {
+    fun run(): Destination {
         check(glfwInit()) { "Could not initialize GLFW" }
         var window = 0L
         try {
             glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2)
             glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1)
-            val baseTitle = "Game - player ${link?.selfId ?: "offline"}"
-            window = glfwCreateWindow(960, 640, baseTitle, 0, 0)
+            glfwWindowHint(GLFW_SAMPLES, 4)
+            val baseTitle = if (mainMenu) "Game - Главное меню" else "Game - player ${link?.selfId ?: "offline"}"
+            val monitor = if (graphics.fullscreen) glfwGetPrimaryMonitor() else 0L
+            val size = targetResolution(monitor)
+            window = glfwCreateWindow(size.width, size.height, baseTitle, monitor, 0L)
             check(window != 0L) { "Could not create an OpenGL window" }
             windowHandle = window
             glfwMakeContextCurrent(window)
@@ -106,17 +133,23 @@ class GameWindow(private val link: ServerLink?) {
             GL.createCapabilities()
             Ui.init()
             glEnable(GL_DEPTH_TEST)
-            glClearColor(0.08f, 0.11f, 0.16f, 1f)
-
-            Chunk.createGround()
-
-            for (solid in WorldCollision.CUBES) {
-                interactables.add(
-                    InteractableObject(
-                        Vector3f(solid.x, solid.y, solid.z), solid.width, solid.height, solid.depth, solid.name,
-                    )
-                )
+            glClearColor(0.75f, 0.88f, 0.95f, 1f)
+            MemoryStack.stackPush().use { stack ->
+                glFogfv(GL_FOG_COLOR, stack.floats(0.75f, 0.88f, 0.95f, 1f))
             }
+            glFogi(GL_FOG_MODE, GL_LINEAR)
+            glFogf(GL_FOG_START, 12f)
+            glFogf(GL_FOG_END, 39f)
+
+            interactables.add(
+                InteractableObject(Vector3f(3f, 0f, -3f), 1.5f, 1.5f, 1.5f, "Тестовый куб")
+            )
+            interactables.add(
+                InteractableObject(Vector3f(-4f, 1.5f, -5f), 1.0f, 1.0f, 1.0f, "Маленький куб")
+            )
+            interactables.add(
+                InteractableObject(Vector3f(3f, 0.8f, 3f), 0.8f, 0.8f, 0.8f, "Платформа")
+            )
 
             if (link == null) {
                 spawnCreeps()
@@ -128,12 +161,35 @@ class GameWindow(private val link: ServerLink?) {
             }
 
             var previous = glfwGetTime()
-            glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
+            setPaused(mainMenu)
 
             // Флаг атаки — устанавливается callback'ами, проверяется в main loop
             var attackPressed = false
 
             glfwSetKeyCallback(window) { _, key, _, action, _ ->
+                if (key == GLFW_KEY_F11 && action == GLFW_PRESS) {
+                    toggleFullscreen()
+                    return@glfwSetKeyCallback
+                }
+                if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+                    when {
+                        isOverlayOpen -> overlayMenu.escape()
+                        mapOpen -> setMapOpen(false)
+                        uiMode != UiMode.NONE -> closeUi()
+                        else -> {
+                            attackPressed = false
+                            setPaused(true)
+                        }
+                    }
+                    return@glfwSetKeyCallback
+                }
+                if (isOverlayOpen) return@glfwSetKeyCallback
+                if (key == GLFW_KEY_M && action == GLFW_PRESS && uiMode == UiMode.NONE) {
+                    attackPressed = false
+                    setMapOpen(!mapOpen)
+                    return@glfwSetKeyCallback
+                }
+                if (mapOpen) return@glfwSetKeyCallback
                 if (action == GLFW_PRESS || action == GLFW_REPEAT) {
                     when (key) {
                         GLFW_KEY_W -> input = input.copy(forward = true)
@@ -151,7 +207,10 @@ class GameWindow(private val link: ServerLink?) {
                             // Открытая панель закрывается той же клавишей, что и открывалась
                             uiMode != UiMode.NONE -> closeUi()
                             player.isDead -> Unit
-                            GameItems.isNearMerchant(player.position.x, player.position.z) -> openUi(UiMode.SHOP)
+                            GameItems.isNearMerchant(player.position.x, player.position.z) -> {
+                                talkToMerchant()
+                                openUi(UiMode.SHOP)
+                            }
                             link != null -> nearbyChest()?.let { link.interact(it.id, player.respawnCount) }
                             else -> {
                                 val nearby = player.getNearbyInteractable(interactables)
@@ -166,8 +225,14 @@ class GameWindow(private val link: ServerLink?) {
                             uiMode == UiMode.INVENTORY -> closeUi()
                             uiMode == UiMode.NONE -> openUi(UiMode.INVENTORY)
                         }
-                        GLFW_KEY_Q -> if (uiMode == UiMode.NONE) attackPressed = true
-                        in GLFW_KEY_1..GLFW_KEY_4 -> if (uiMode == UiMode.SHOP) buyByIndex(key - GLFW_KEY_1)
+                        GLFW_KEY_Q -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) attackPressed = true
+                        GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.SKILLS)
+                        GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
+                        in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
+                            val slot = key - GLFW_KEY_1
+                            if (uiMode == UiMode.NONE) castSkill(Skill.entries[slot])
+                            else if (uiMode == UiMode.SHOP && slot < 4) buyByIndex(slot)
+                        }
                     }
                 } else if (action == GLFW_RELEASE) {
                     when (key) {
@@ -183,36 +248,44 @@ class GameWindow(private val link: ServerLink?) {
                         }
                     }
                 }
-                if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
-                    if (uiMode != UiMode.NONE) {
-                        // Esc сначала закрывает панель и только при повторном нажатии — игру
-                        closeUi()
-                    } else {
-                        glfwSetWindowShouldClose(window, true)
-                    }
-                }
                 // Короткое нажатие прыжка запоминаем: если нажатие и отпускание пришли
                 // между кадрами (низкий FPS), прыжок не теряется
                 if (key == GLFW_KEY_SPACE && action == GLFW_PRESS) player.queueJump()
             }
 
-            var prevMouseX: Float? = null
             glfwSetCursorPosCallback(window) { _, xpos, ypos ->
-                cursorX = xpos.toFloat()
-                cursorY = ypos.toFloat()
-                val px = prevMouseX
-                if (px != null && uiMode == UiMode.NONE) {
+                val x = xpos.toFloat()
+                val y = ypos.toFloat()
+                if (mapOpen && mapDragging) withWindowSize { w, h ->
+                    worldMap.pan(x - cursorX, y - cursorY, w, h)
+                }
+                cursorX = x
+                cursorY = y
+                val px = previousMouseX
+                if (px != null && !mapOpen && !isOverlayOpen && uiMode == UiMode.NONE) {
                     // Мышь вращает камеру только без панели: в интерфейсе курсор свободный.
                     // Вертикальная игнорируется: это ММО-РПГ, наклона камеры мышью нет.
                     val dx = xpos.toFloat() - px
-                    player.yaw += dx * 0.003f
+                    player.yaw += dx * 0.003f * graphics.sensitivity
                 }
-                prevMouseX = xpos.toFloat()
+                previousMouseX = x
             }
 
             glfwSetMouseButtonCallback(window) { _, button, action, _ ->
+                if (mapOpen) {
+                    if (button == GLFW_MOUSE_BUTTON_LEFT) mapDragging = action == GLFW_PRESS
+                    return@glfwSetMouseButtonCallback
+                }
                 if (action == GLFW_PRESS) {
                     when {
+                        isOverlayOpen -> if (button == GLFW_MOUSE_BUTTON_LEFT) {
+                            MemoryStack.stackPush().use { stack ->
+                                val width = stack.mallocInt(1)
+                                val height = stack.mallocInt(1)
+                                glfwGetWindowSize(window, width, height)
+                                overlayMenu.click(width[0].toFloat(), height[0].toFloat(), cursorX, cursorY)
+                            }
+                        } else Unit
                         uiMode != UiMode.NONE && button == GLFW_MOUSE_BUTTON_LEFT -> handleUiClick()
                         uiMode == UiMode.INVENTORY && button == GLFW_MOUSE_BUTTON_RIGHT -> openMenuAtCursor()
                         uiMode == UiMode.NONE && button == GLFW_MOUSE_BUTTON_RIGHT -> attackPressed = true
@@ -220,8 +293,13 @@ class GameWindow(private val link: ServerLink?) {
                 }
             }
 
-            var cameraHeightOffset = 2.5f
+            var cameraHeightOffset = 0.96f
             glfwSetScrollCallback(window) { _, _, yoffset ->
+                if (isOverlayOpen) return@glfwSetScrollCallback
+                if (mapOpen) {
+                    withWindowSize { w, h -> worldMap.zoom(yoffset.toFloat(), w, h, cursorX, cursorY) }
+                    return@glfwSetScrollCallback
+                }
                 cameraHeightOffset -= yoffset.toFloat() * 0.3f
                 cameraHeightOffset = cameraHeightOffset.coerceIn(0.5f, 8f)
             }
@@ -236,7 +314,7 @@ class GameWindow(private val link: ServerLink?) {
                 previous = now
 
                 if (link == null) {
-                    player.updateRespawn(dt)
+                    if (!isOverlayOpen) player.updateRespawn(dt)
                 } else {
                     applySnapshot(link.snapshot)
                     link.pollNotice()?.let { note ->
@@ -245,29 +323,39 @@ class GameWindow(private val link: ServerLink?) {
                     }
                     player.updateAnimations(dt)
                     serverCreeps.values.forEach { it.updateVisuals(dt) }
+                    remotePlayers.values.forEach { it.updateAnimations(dt) }
                 }
 
-                if (attackPressed) {
-                    attackPressed = false
-                    if (!player.isDead && uiMode == UiMode.NONE) {
-                        if (link == null) attackOffline()
-                        else if (player.swingSword()) link.attack(player.respawnCount)
+                val canFight = !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE
+                if (player.isDead) player.combo.reset()
+                else if (!canFight) player.combo.cancel()
+                else {
+                    val held = glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS ||
+                        glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS
+                    if (player.combo.advance(dt, held)) {
+                        if (link == null) attackOffline() else link.attack(player.respawnCount)
                     }
+                    if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press()
                 }
+                attackPressed = false
 
-                if (!player.isDead && uiMode == UiMode.NONE) {
+                if (!mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
                     player.update(dt, input, solids)
-                }
-                // Лавка и инвентарь движение останавливают, но точку всё равно нужно слать:
-                // сервер догоняет её несколькими позами, и второй игрок видит, где мы стоим.
-                if (!player.isDead) {
                     link?.setPose(
                         player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount,
                     )
                 }
 
-                if (link == null) updateOfflineCombat(dt)
+                if (link == null && !isOverlayOpen) {
+                    offlineAdventure.tick(dt)
+                    if (offlineRespawn != player.respawnCount) {
+                        offlineAdventure.resetOnRespawn()
+                        offlineRespawn = player.respawnCount
+                    }
+                    updateOfflineCombat(dt)
+                }
+                if (!isOverlayOpen) battleFeedback.update(dt)
 
                 // FPS в заголовке
                 fpsFrames++
@@ -300,9 +388,9 @@ class GameWindow(private val link: ServerLink?) {
 
                         val matrix = stack.mallocFloat(16)
                         glMatrixMode(GL_PROJECTION)
-                        glLoadMatrixf(
-                            Matrix4f().perspective(65f, width[0].toFloat() / height[0], 0.1f, 200f).get(matrix)
-                        )
+                        val projection = Matrix4f().perspective(Math.toRadians(65.0).toFloat(),
+                            width[0].toFloat() / height[0], 0.1f, 200f)
+                        glLoadMatrixf(projection.get(matrix))
 
                         glMatrixMode(GL_MODELVIEW)
                         val viewMatrix = Matrix4f()
@@ -313,10 +401,11 @@ class GameWindow(private val link: ServerLink?) {
                         )
                         glLoadMatrixf(viewMatrix.get(matrix))
 
-                        drawScene(cameraPos)
+                        if (!mapOpen) drawScene(cameraPos, projection.mul(viewMatrix))
                         // Интерфейс рисуется до обмена буферов: после него кадр уже показан,
                         // и нарисованным там управлять нечем
-                        drawUI(width[0], height[0])
+                        glfwGetWindowSize(window, width, height)
+                        if (width[0] > 0 && height[0] > 0) drawUI(width[0], height[0])
                         glfwSwapBuffers(window)
                     }
                 }
@@ -324,25 +413,138 @@ class GameWindow(private val link: ServerLink?) {
                 glfwPollEvents()
             }
         } finally {
-            if (window != 0L) glfwDestroyWindow(window)
+            if (window != 0L) {
+                terrain.dispose()
+                ObjModels.dispose()
+                Ui.dispose()
+                glfwDestroyWindow(window)
+            }
             glfwTerminate()
+        }
+        return destination
+    }
+
+    private fun togglePanel(mode: UiMode) {
+        when {
+            uiMode == mode -> closeUi()
+            adventure == null -> {
+                if (uiMode != UiMode.NONE) closeUi()
+                showNotice("Для навыков и заданий обнови игровой сервер")
+            }
+            !player.isDead -> openUi(mode)
         }
     }
 
+    private fun learnSkill(skill: Skill) {
+        if (link != null) {
+            link.offer("LEARN ${link.selfId} ${skill.ordinal}", "Изучено: ${skill.title}", "Навык недоступен")
+        } else if (offlineAdventure.learn(skill, player.level)) showNotice("Изучено: ${skill.title}")
+    }
+
+    private fun talkToMerchant() {
+        if (link != null) {
+            link.interact(GameItems.MERCHANT_ID, player.respawnCount)
+            return
+        }
+        val before = offlineAdventure.questStep
+        if (offlineAdventure.progress(QuestType.TALK, QuestTarget.MERCHANT)) {
+            player.gold += FirstQuest.GOLD
+            player.gainXp(FirstQuest.XP)
+            showNotice("Задание выполнено: ${FirstQuest.title}")
+        } else if (offlineAdventure.questStep != before) showNotice("Получено задание: ${FirstQuest.title}")
+    }
+
+    private fun castSkill(skill: Skill) {
+        if (player.isDead || skill.kind == game.shared.SkillType.PASSIVE) return
+        if (link != null) {
+            link.cast(skill, player.respawnCount)
+            return
+        }
+        if (!offlineAdventure.canCast(skill)) {
+            showNotice("Навык не готов")
+            return
+        }
+        if (skill == Skill.HEAL && player.hp >= player.maxHp) {
+            showNotice("Здоровье уже полное")
+            return
+        }
+        val target = if (skill.range > 0f) entities.asSequence().filter { !it.isDead }
+            .filter { it.position.distanceSquared(player.position) <= skill.range * skill.range }
+            .minByOrNull { it.position.distanceSquared(player.position) } else null
+        if (skill.range > 0f && target == null) {
+            showNotice("Нет цели в радиусе")
+            return
+        }
+        offlineAdventure.cast(skill)
+        when (skill) {
+            Skill.HEAL -> recordLocal(CombatKind.HEAL, player.heal(skill.power))
+            Skill.SHIELD -> recordLocal(CombatKind.SHIELD, skill.power)
+            Skill.SURGE -> recordLocal(CombatKind.MANA, skill.power)
+            Skill.FIREBALL, Skill.ICE, Skill.METEOR -> {
+                val enemy = checkNotNull(target)
+                val kind = when (skill) {
+                    Skill.ICE -> CombatKind.ICE
+                    Skill.METEOR -> CombatKind.METEOR
+                    else -> CombatKind.FIRE
+                }
+                val dealt = minOf(enemy.hp, skill.power)
+                enemy.hp -= dealt
+                recordLocal(kind, dealt, enemy.position.x, enemy.position.y + 0.85f, enemy.position.z)
+                if (enemy.hp == 0) {
+                    enemy.isDead = true
+                    enemy.deathTime = 0f
+                    player.gainXp(CombatEntity.XP_REWARD)
+                    onOfflineKill(enemy)
+                }
+            }
+            Skill.FOCUS, Skill.GUARD -> Unit
+        }
+    }
+
+    private fun onOfflineKill(entity: CombatEntity) {
+        goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
+        offlineAdventure.progress(QuestType.KILL, QuestTarget.CREEP)
+    }
+
+    private fun recordLocal(
+        kind: CombatKind, amount: Int, x: Float = player.position.x, y: Float = player.position.y + 1.5f,
+        z: Float = player.position.z,
+    ) {
+        battleFeedback.record(CombatEvent(++latestCombat, kind, amount, x, y, z,
+            player.position.x, player.position.y + 0.95f, player.position.z))
+    }
+
+    private fun showNotice(text: String) {
+        displayMessage = text
+        messageTimer = 3f
+    }
+
     private fun attackOffline() {
-        for ((entity, damage) in player.attack(entities)) {
-            entity.addDamageNumber(damage)
-            if (entity.isDead) goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
+        val critical = offlineAdventure.knows(Skill.FOCUS) && (focusHits + 1) % 4 == 0
+        val hits = player.attack(entities, critical)
+        if (hits.isNotEmpty()) focusHits++
+        for ((entity, damage) in hits) {
+            val target = entity.position
+            recordLocal(if (critical) CombatKind.CRITICAL else CombatKind.HIT, damage, target.x, target.y + 0.85f, target.z)
+            if (entity.isDead) onOfflineKill(entity)
         }
     }
 
     private fun updateOfflineCombat(dt: Float) {
         for (entity in entities) {
             entity.update(dt, player.position)
+            entity.position.x = entity.position.x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+            entity.position.z = entity.position.z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+            entity.position.y = Terrain.height(entity.position.x, entity.position.z)
             if (player.isDead) continue
             val damage = entity.tryAttack(player)
             if (damage > 0) {
-                player.takeDamage(damage)
+                val taken = player.takeDamage(damage, offlineAdventure.passive(Skill.GUARD)) { reduced ->
+                    offlineAdventure.absorb(reduced).also {
+                        if (it > 0) recordLocal(CombatKind.ABSORBED, it, y = player.position.y + 1.75f)
+                    }
+                }
+                if (taken > 0) recordLocal(CombatKind.HURT, taken)
                 if (player.hp == 0) {
                     player.isDead = true
                     player.respawnTimer = Player.RESPAWN_TIME
@@ -354,6 +556,22 @@ class GameWindow(private val link: ServerLink?) {
 
     private fun applySnapshot(frame: WorldSnapshot) {
         if (frame === lastServerSnapshot) return
+        if (lastServerSnapshot == null) latestCombat = frame.combat.lastOrNull()?.id ?: 0L
+        val previousStep = lastServerSnapshot?.adventure?.questStep
+        val nextStep = frame.adventure?.questStep
+        if (previousStep != null && nextStep != null && nextStep > previousStep) {
+            when (nextStep) {
+                1 -> showNotice("Получено задание: ${FirstQuest.title}")
+                2 -> showNotice("Вернись к торговцу")
+                3 -> showNotice("Задание выполнено: ${FirstQuest.title}")
+            }
+        }
+        for (event in frame.combat) {
+            if (event.id > latestCombat) {
+                battleFeedback.record(event)
+                latestCombat = event.id
+            }
+        }
         for (saved in frame.players) {
             if (saved.id == frame.selfId) {
                 if (lastServerSnapshot == null) player.adopt(saved) else player.applyServerState(saved)
@@ -387,17 +605,22 @@ class GameWindow(private val link: ServerLink?) {
         }
     }
 
-    private fun drawScene(cameraPos: Vector3f) {
-        Chunk.drawAll()
+    private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f) {
+        val time = glfwGetTime().toFloat()
+        terrain.draw(cameraPos, time, viewProjection)
+        glEnable(GL_FOG)
+        CampRenderer.draw(time)
+        glDisable(GL_FOG)
         for (obj in interactables) obj.draw(player.position)
         for (chest in serverChests.values) chest.draw(player.position)
         merchant.draw(player.position)
-        val time = glfwGetTime().toFloat()
         for (drop in goldDrops) drop.draw(time)
         for (entity in entities) entity.draw(cameraPos)
         for (entity in serverCreeps.values) entity.draw(cameraPos)
         player.draw(cameraPos)
         for (remote in remotePlayers.values) remote.draw(cameraPos)
+        terrain.drawWater(time, cameraPos)
+        if (!mainMenu) battleFeedback.draw(cameraPos)
 
         glBegin(GL_LINES)
         glColor3f(1f, 1f, 0f)
@@ -426,10 +649,35 @@ class GameWindow(private val link: ServerLink?) {
         val w = windowWidth.toFloat()
         val h = windowHeight.toFloat()
 
-        drawHealthBar(h)
+        if (!mainMenu) {
+            val markers = mapMarkers()
+            if (mapOpen) worldMap.drawFull(w, h, markers)
+            else {
+                drawGameHud(w, h)
+                worldMap.drawMini(player.position.x, player.position.z, markers)
+            }
+        }
+        if (isOverlayOpen) overlayMenu.draw(w, h, cursorX, cursorY)
+
+        glEnable(GL_DEPTH_TEST)
+        glMatrixMode(GL_PROJECTION); glPopMatrix()
+        glMatrixMode(GL_MODELVIEW); glPopMatrix()
+    }
+
+    private fun drawGameHud(w: Float, h: Float) {
+        val progression = adventure
+        val showHotbar = progression != null && uiMode != UiMode.SHOP
+        val vitalsBottom = if (showHotbar && w < 1080f) h - 52f else h
+        drawHealthBar(vitalsBottom)
+        if (progression != null) {
+            AdventureHud.mana(progression, vitalsBottom)
+            if (showHotbar) AdventureHud.hotbar(progression, w, h)
+            if (!player.isDead && uiMode == UiMode.NONE) AdventureHud.tracker(progression, w)
+        }
+        if (uiMode == UiMode.NONE) battleFeedback.drawLog(w, h)
 
         // Золото, уровень и опыт (правый верхний угол)
-        if (!player.isDead) {
+        if (!player.isDead && uiMode != UiMode.SHOP) {
             Ui.text("Золото: ${player.gold}", w - 210f, 20f, 20f, 1f, 0.84f, 0f)
             Ui.text("Уровень: ${player.level}  Опыт: ${player.xp}", w - 210f, 50f, 15f, 0.6f, 0.8f, 1f)
         }
@@ -441,15 +689,20 @@ class GameWindow(private val link: ServerLink?) {
             uiCentered(w, "Возрождение через ${player.respawnTimer.toInt()} сек...", h / 2f + 4f, 22f, 1f, 0.45f, 0.45f)
         }
 
-        if (displayMessage != null && !player.isDead) {
-            uiCentered(w, displayMessage!!, h / 2f + 60f, 22f, 1f, 1f, 0.3f)
+        if (!player.isDead && uiMode == UiMode.NONE) {
+            displayMessage?.let { uiCentered(w, it, h / 2f + 60f, 22f, 1f, 1f, 0.3f) }
         }
 
         // Подсказки о том, что можно сделать рядом
         val pulse = kotlin.math.sin(glfwGetTime().toFloat() * 4f) * 0.3f + 0.7f
         if (uiMode == UiMode.NONE && !player.isDead) {
             if (GameItems.isNearMerchant(player.position.x, player.position.z)) {
-                uiCentered(w, "E: торговать", h - 110f, 20f, 1f, 0.9f, 0.2f, pulse)
+                val label = when (progression?.questStep) {
+                    0 -> "E — поговорить с торговцем и взять задание"
+                    2 -> "E — сдать задание торговцу"
+                    else -> "E — торговать"
+                }
+                uiCentered(w, label, h - if (w < 1080f) 153f else 110f, 18f, 1f, 0.9f, 0.2f, pulse)
             } else if (link != null) {
                 nearbyChest()?.let { chest ->
                     val label = if (chest.interacted) "Сундук открыт" else "E: открыть сундук"
@@ -521,27 +774,29 @@ class GameWindow(private val link: ServerLink?) {
 
         // Подсказка управления
         Ui.text(
-            "WASD: движение   Мышь: камера   Пробел: прыжок   Shift: бег   Q/ПКМ: атака   E: взаимодействие   I: инвентарь",
+            "WASD движение   |   E взаимодействие   |   I инвентарь   |   M карта   |   K навыки   |   J задания",
             12f, h - 24f, 14f, 0.7f, 0.7f, 0.85f,
         )
 
         // Панели интерфейса поверх подсказок
         when (uiMode) {
-            UiMode.SHOP -> drawShop()
+            UiMode.SHOP -> drawShop(w, h)
             UiMode.INVENTORY -> drawInventory()
+            UiMode.SKILLS -> progression?.let { state ->
+                AdventureHud.skills(state, player.level, w, h) { x1, y1, x2, y2, skill ->
+                    uiRects += UiRect(x1, y1, x2, y2) { learnSkill(skill) }
+                }
+            }
+            UiMode.QUESTS -> progression?.let { AdventureHud.quest(it, w, h) }
             UiMode.NONE -> {}
         }
         drawContextMenu()
-
-        glEnable(GL_DEPTH_TEST)
-        glMatrixMode(GL_PROJECTION); glPopMatrix()
-        glMatrixMode(GL_MODELVIEW); glPopMatrix()
     }
 
     /** Полоска здоровья в левом нижнем углу. */
     private fun drawHealthBar(windowHeight: Float) {
         val barX = 20f
-        val barY = windowHeight - 60f
+        val barY = windowHeight - 65f
         val barWidth = 250f
         val barHeight = 22f
 
@@ -581,8 +836,56 @@ class GameWindow(private val link: ServerLink?) {
     /** Показывает панель: курсор становится обычным, камера и физика замирают. */
     private fun openUi(mode: UiMode) {
         uiMode = mode
+        uiRects.clear()
+        inventoryRows.clear()
         menu = null
         glfwSetInputMode(windowHandle, GLFW_CURSOR, GLFW_CURSOR_NORMAL)
+    }
+
+    private inline fun withWindowSize(action: (Float, Float) -> Unit) {
+        MemoryStack.stackPush().use { stack ->
+            val width = stack.mallocInt(1)
+            val height = stack.mallocInt(1)
+            glfwGetWindowSize(windowHandle, width, height)
+            if (width[0] > 0 && height[0] > 0) action(width[0].toFloat(), height[0].toFloat())
+        }
+    }
+
+    private fun setMapOpen(open: Boolean) {
+        mapOpen = open
+        mapDragging = false
+        previousMouseX = null
+        input = PlayerInput()
+        isCrouching = false
+        player.isCrouching = false
+        if (open) worldMap.reset()
+        glfwSetInputMode(windowHandle, GLFW_CURSOR, if (open) GLFW_CURSOR_NORMAL else GLFW_CURSOR_DISABLED)
+    }
+
+    private fun mapMarkers(): List<WorldMap.Point> = buildList {
+        fun mark(position: Vector3f, marker: WorldMap.Marker) {
+            add(WorldMap.Point(position.x, position.z, marker))
+        }
+        mark(merchant.position, WorldMap.Marker.NPC)
+        add(WorldMap.Point(CreepCamp.X, CreepCamp.Z, WorldMap.Marker.CAMP))
+        for (enemy in entities + serverCreeps.values) {
+            if (!enemy.isDead) mark(enemy.position, WorldMap.Marker.ENEMY)
+        }
+        for (remote in remotePlayers.values) mark(remote.position, WorldMap.Marker.PLAYER)
+        mark(player.position, WorldMap.Marker.SELF)
+    }
+
+    private fun setPaused(paused: Boolean) {
+        isOverlayOpen = paused
+        input = PlayerInput()
+        isCrouching = false
+        player.isCrouching = false
+        glfwSetInputMode(windowHandle, GLFW_CURSOR, if (paused) GLFW_CURSOR_NORMAL else GLFW_CURSOR_DISABLED)
+    }
+
+    private fun finish(next: Destination) {
+        destination = next
+        glfwSetWindowShouldClose(windowHandle, true)
     }
 
     private fun closeUi() {
@@ -708,16 +1011,25 @@ class GameWindow(private val link: ServerLink?) {
     }
 
     /** Панель лавки: каталог с ценами; покупка — кликом или клавишами 1-4. */
-    private fun drawShop() {
-        val x = 580f
-        val y = 30f
+    private fun drawShop(w: Float, h: Float) {
         val width = 350f
-        val height = 580f
+        val height = 558f
+        val x = w - width - 20f
+        val y = ((h - height) / 2f).coerceAtLeast(0f)
+        displayMessage?.let { text ->
+            val size = minOf(20f, (x - 24f) / Ui.textWidth(text, 1f).coerceAtLeast(1f))
+            if (size >= 12f) uiCentered(x, text, h / 2f, size, 1f, 1f, 0.3f)
+        }
         Ui.rect(x, y, width, height, 0.05f, 0.07f, 0.1f, 0.93f)
         Ui.frame(x, y, width, height, 1f, 0.84f, 0f, 0.9f)
         Ui.text("Лавка торговца", x + 16f, y + 12f, 24f, 1f, 0.84f, 0f)
         Ui.text("Золото: ${player.gold}", x + 16f, y + 48f, 17f, 1f, 0.84f, 0f)
 
+        val progress = adventure
+        if (progress != null) {
+            Ui.text("J  Задания     K  Навыки", x + 16f, y + height - 68f, 15f, 0.78f, 0.85f, 1f)
+            Ui.text(AdventureHud.objectiveText(progress), x + 16f, y + height - 41f, 16f, 1f, 0.84f, 0.45f)
+        }
         val shop = link?.snapshot?.shop ?: emptyList()
         if (shop.isEmpty()) {
             Ui.text("Каталог загружается...", x + 16f, y + 84f, 16f, 0.7f, 0.7f, 0.8f)
@@ -781,16 +1093,39 @@ class GameWindow(private val link: ServerLink?) {
     }
 
     private fun spawnCreeps() {
-        val creepPositions = listOf(
-            Pair(5f, 0f), Pair(-5f, 0f),
-        )
-        for ((cx, cz) in creepPositions) {
-            val entity = CombatEntity().apply {
-                position.set(cx, 0f, cz)
-                hp = 80
-                maxHp = 80
+        for (slot in CreepCamp.slots) entities.add(CombatEntity().apply { spawn(slot) })
+    }
+
+    private fun targetResolution(monitor: Long): GraphicsOptions.Resolution {
+        val desktop = if (monitor != 0L) glfwGetVideoMode(monitor) else null
+        return graphics.resolution ?: if (desktop == null) GraphicsOptions.Resolution(960, 640)
+        else GraphicsOptions.Resolution(desktop.width(), desktop.height())
+    }
+
+    private fun cycleResolution() {
+        val monitor = glfwGetPrimaryMonitor().takeIf { it != 0L } ?: return
+        val modes = glfwGetVideoModes(monitor) ?: return
+        val supported = buildSet {
+            for (i in 0 until modes.limit()) {
+                val mode = modes[i]
+                if (mode.width() >= 800 && mode.height() >= 600) {
+                    add(GraphicsOptions.Resolution(mode.width(), mode.height()))
+                }
             }
-            entities.add(entity)
-        }
+        }.sortedWith(compareBy({ it.width }, { it.height }))
+        graphics.nextResolution(supported)
+        applyDisplayMode()
+    }
+
+    private fun toggleFullscreen() {
+        graphics.fullscreen = !graphics.fullscreen
+        applyDisplayMode()
+    }
+
+    private fun applyDisplayMode() {
+        previousMouseX = null
+        val monitor = if (graphics.fullscreen) glfwGetPrimaryMonitor() else 0L
+        val size = targetResolution(monitor)
+        glfwSetWindowMonitor(windowHandle, monitor, 100, 100, size.width, size.height, GLFW_DONT_CARE)
     }
 }

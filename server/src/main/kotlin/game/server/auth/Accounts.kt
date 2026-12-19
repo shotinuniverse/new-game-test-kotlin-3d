@@ -6,15 +6,29 @@ import game.shared.Session
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
+import java.security.SecureRandom
 import java.time.ZonedDateTime
+import java.util.HexFormat
 import java.util.UUID
+
+/**
+ * Секрет сессии: 32 случайных байта. Он же лежит в колонке players.session_token,
+ * поэтому по токену сервер находит игрока и в `/auth`, и в командах `/game`.
+ */
+internal fun newSessionToken(): String {
+    val bytes = ByteArray(32)
+    SecureRandom().nextBytes(bytes)
+    return HexFormat.of().formatHex(bytes)
+}
 
 /**
  * Аккаунты: правила входа, общие для всех адресов `/auth`. Прогресс игрока лежит
  * в строке `players`, поэтому новый логин всегда начинает с нуля, а старый продолжает.
+ * Токен сессии хранится в той же строке: им лаунчер входит, и им же клиент подписывает
+ * игровые команды.
  */
 @Component
-class Accounts(private val players: PlayerRepository, private val sessions: Sessions) {
+class Accounts(private val players: PlayerRepository) {
     /** Отказ с кодом ответа и причиной. */
     class Rejected(val status: Int, reason: String) : RuntimeException(reason)
 
@@ -33,7 +47,12 @@ class Accounts(private val players: PlayerRepository, private val sessions: Sess
             throw Rejected(HttpStatus.CONFLICT.value(), "Username is already taken")
         }
         val player = try {
-            players.save(Player(username = name, passwordHash = PasswordHash.hash(password), displayName = name))
+            players.save(Player(
+                username = name,
+                passwordHash = PasswordHash.hash(password),
+                displayName = name,
+                sessionToken = newSessionToken(),
+            ))
         } catch (taken: DataIntegrityViolationException) {
             // Два запроса о регистрации одного имени прошли проверку одновременно
             throw Rejected(HttpStatus.CONFLICT.value(), "Username is already taken")
@@ -47,8 +66,10 @@ class Accounts(private val players: PlayerRepository, private val sessions: Sess
         if (player == null || !matches) {
             throw Rejected(HttpStatus.UNAUTHORIZED.value(), "Invalid username or password")
         }
-        players.save(player.copy(lastLogin = ZonedDateTime.now()))
-        return signedIn(player)
+        // Токен живёт в строке игрока: повторный вход не разрывает сохранённую сессию
+        val token = player.sessionToken ?: newSessionToken()
+        val saved = players.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
+        return signedIn(saved)
     }
 
     /** Гость без аккаунта: отдельный игрок, его прогресс ни с кем не связан. */
@@ -56,12 +77,16 @@ class Accounts(private val players: PlayerRepository, private val sessions: Sess
         username = "player_${UUID.randomUUID()}",
         passwordHash = "",
         displayName = "Guest",
+        sessionToken = newSessionToken(),
     )))
 
-    /** Владелец токена; null, если сессия неизвестна, истекла или отозвана. */
-    fun byToken(token: String): Session? {
-        val player = players.findById(sessions.playerId(token) ?: return null).orElse(null) ?: return null
-        return Session(token, player.username, player.id)
+    /** Владелец токена; null, если токен неизвестен или вышел из аккаунта. */
+    fun byToken(token: String): Session? =
+        players.findBySessionToken(token)?.let { Session(token, it.displayName, it.id) }
+
+    /** Выход из аккаунта: токен перестаёт указывать на игрока. */
+    fun revoke(token: String) {
+        players.findBySessionToken(token)?.let { players.save(it.copy(sessionToken = null)) }
     }
 
     private fun requirePassword(password: String) {
@@ -70,5 +95,5 @@ class Accounts(private val players: PlayerRepository, private val sessions: Sess
         }
     }
 
-    private fun signedIn(player: Player) = Session(sessions.open(player.id), player.displayName, player.id)
+    private fun signedIn(player: Player) = Session(player.sessionToken!!, player.displayName, player.id)
 }

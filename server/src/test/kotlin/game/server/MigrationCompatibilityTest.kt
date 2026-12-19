@@ -22,6 +22,7 @@ class MigrationCompatibilityTest {
             "V5__item_shop.sql",
             "V6__player_session_token.sql",
             "V7__purchase_requests.sql",
+            "V8__adventure_progress.sql",
         )) {
             assertSameBytes("db/migration/$name", "db/postgresql/$name")
         }
@@ -35,7 +36,7 @@ class MigrationCompatibilityTest {
     }
 
     @Test
-    fun `an existing h2 database accepts only the new migration`() {
+    fun `an existing h2 database keeps checksums when adding adventure progress`() {
         val url = "jdbc:h2:mem:existing-${System.nanoTime()};MODE=MySQL;DB_CLOSE_DELAY=-1"
         DriverManager.getConnection(url, "sa", "").use {
             flyway(url, "classpath:db/migration", "6").migrate()
@@ -44,10 +45,10 @@ class MigrationCompatibilityTest {
             flyway(url, "classpath:db/migration", null).migrate()
             val after = checksums(url)
             assertEquals(applied, after.take(6))
-            assertEquals("7", after.last().first)
+            assertEquals(listOf("7", "8"), after.drop(6).map { it.first })
             DriverManager.getConnection(url, "sa", "").use { conn ->
                 conn.createStatement().executeQuery("SELECT request_key FROM purchase_requests").close()
-                conn.createStatement().executeQuery("SELECT session_token FROM players").close()
+                conn.createStatement().executeQuery("SELECT session_token, learned_skills, quest_step, quest_count FROM players").close()
             }
         }
     }
@@ -62,7 +63,7 @@ class MigrationCompatibilityTest {
                 flyway(h2Url, "classpath:db/migration", "1").migrate()
                 assertEquals(checksums(h2Url).single(), checksums(postgresUrl).single())
                 flyway(postgresUrl, "classpath:db/postgresql", null).migrate()
-                assertEquals((1..7).map { it.toString() }, checksums(postgresUrl).map { it.first })
+                assertEquals((1..8).map { it.toString() }, checksums(postgresUrl).map { it.first })
                 DriverManager.getConnection(postgresUrl, "sa", "").use { conn ->
                     conn.createStatement().executeQuery("SELECT COUNT(*) FROM items").use { rows ->
                         assertTrue(rows.next())

@@ -2,7 +2,6 @@ package game.client
 
 import game.shared.GameApi
 import game.shared.GameProtocol
-import game.shared.PlayerSnapshot
 import game.shared.WorldSnapshot
 import java.net.URI
 import java.net.http.HttpClient
@@ -14,7 +13,6 @@ import java.util.HexFormat
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.abs
 
 internal class GameResponseException(val status: Int, body: String) :
     IllegalStateException("Expected status 200, received $status: $body")
@@ -55,8 +53,9 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     @Volatile
     lateinit var snapshot: WorldSnapshot
 
-    fun join(): WorldSnapshot {
-        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest()))
+    /** Без id в мир входит владелец секрета из [adoptSession]; с id — тот же игрок после обрыва связи. */
+    fun join(playerId: Long = 0): WorldSnapshot {
+        val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest(playerId)))
         selfId = joined.selfId
         snapshot = joined
         return joined
@@ -81,6 +80,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
 
     fun attack(respawnCount: Int) {
         actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
+    }
+
+    fun cast(skill: game.shared.Skill, respawnCount: Int) {
+        actions.offer(Action("CAST $selfId ${skill.ordinal} $respawnCount", respawnCount))
     }
 
     fun interact(targetId: Long, respawnCount: Int) {
@@ -186,24 +189,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     private fun flushPose(): Boolean {
         val currentPose = pose.get() ?: return false
         if (currentPose == lastSentPose || currentPose.respawnCount != ownRespawnCount()) return false
-        val updated = reportPose(
-            currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount,
-        )
-        val own = updated.players.firstOrNull { it.id == selfId }
-        // Сервер мог принять только часть шага (стена, бюджет скорости). Пока он не догнал
-        // запрошенную точку, та же поза уходит снова — иначе остальные так и видят старое место.
-        // Смерть и чужой счётчик возрождения позу отклоняют: повторять её нельзя.
-        if (own == null || own.isDead || own.respawnCount != currentPose.respawnCount || reached(own, currentPose)) {
-            lastSentPose = currentPose
-        }
+        reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount)
+        lastSentPose = currentPose
         return true
     }
-
-    private fun reached(own: PlayerSnapshot, pose: Pose) =
-        abs(own.x - pose.x) <= 0.05f &&
-            abs(own.y - pose.y) <= 0.05f &&
-            abs(own.z - pose.z) <= 0.05f &&
-            abs(own.yaw - pose.yaw) <= 0.05f
 
     private fun flushActions() {
         while (true) {
@@ -221,7 +210,8 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             } catch (error: GameResponseException) {
                 if (error.status != 400) throw error
                 inflight = null
-                if (action.failureNote != null) notice.set(action.failureNote)
+                val failure = action.failureNote ?: error.message.takeIf { action.request.startsWith("CAST ") }
+                if (failure != null) notice.set(failure)
             }
         }
     }
@@ -247,7 +237,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         if (now < reconnectNotBefore) return false
         reconnectNotBefore = now + 1_000_000_000L
         return try {
-            join()
+            join(selfId)
             true
         } catch (again: GameResponseException) {
             again.status == 409
@@ -278,6 +268,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     private val notice = AtomicReference<String?>(null)
     private val random = SecureRandom()
 
+    /** Ключ повтора покупки: сервер запоминает его и не списывает золото второй раз. */
     private fun newRequestKey(): String {
         val bytes = ByteArray(16)
         random.nextBytes(bytes)

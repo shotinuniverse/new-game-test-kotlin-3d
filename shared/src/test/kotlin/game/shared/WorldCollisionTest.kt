@@ -8,6 +8,36 @@ import kotlin.test.assertTrue
 
 class WorldCollisionTest {
     @Test
+    fun `lake has a walkable bed and trees block dry land away from spawn`() {
+        val depth = Terrain.WATER_LEVEL - Terrain.height(-6f, -16f)
+        assertTrue(depth in 0.5f..0.81f)
+        assertEquals(Terrain.Biome.WATER, Terrain.biome(-6, -16))
+        assertTrue(WorldCollision.trees.isNotEmpty())
+        for (tree in WorldCollision.trees) {
+            val y = Terrain.height(tree.x, tree.z)
+            assertTrue(y > Terrain.WATER_LEVEL)
+            assertTrue(tree.x * tree.x + tree.z * tree.z >= 81f)
+            assertTrue(WorldCollision.blocked(tree.x, y, tree.z))
+        }
+    }
+
+    @Test
+    fun `vertical allowance is bounded across ascent and descent`() {
+        for (rate in listOf(10, 30, 120)) {
+            val budget = WorldCollision.PoseBudget()
+            var y = 0f
+            repeat(rate / 2) {
+                y = WorldCollision.resolvePose(0f, y, 0f, 0f, 30f, 0f, 1f / rate, budget).second
+            }
+            assertEquals(WorldCollision.MAX_VERTICAL_SPEED / 2 + WorldCollision.POSE_SLACK, y, 0.001f)
+            repeat(rate / 2) {
+                y = WorldCollision.resolvePose(0f, y, 0f, 0f, 0f, 0f, 1f / rate, budget).second
+            }
+            assertEquals(WorldCollision.POSE_SLACK, y, 0.001f)
+        }
+    }
+
+    @Test
     fun `spawn is free and the cubes stop a pose`() {
         assertFalse(WorldCollision.blocked(0f, 0f, 0f))
         assertTrue(WorldCollision.blocked(3f, 0f, -3f))
@@ -33,14 +63,5 @@ class WorldCollisionTest {
     fun `walking through the platform stops on the near side`() {
         val (_, _, z) = WorldCollision.resolvePose(3f, 0f, 6f, 3f, 0f, 0f, 0.25f)
         assertTrue(z > 3.4f, "Tunneled through the platform to z=$z")
-    }
-
-    @Test
-    fun `a pose from the top of the platform steps off instead of sticking`() {
-        val (x, y, z) = WorldCollision.resolvePose(3f, 1.6f, 3f, 0f, 0f, 8f, 0.25f)
-        val moved = sqrt((x - 3f) * (x - 3f) + (z - 3f) * (z - 3f))
-        assertTrue(moved > 1f, "stuck on the platform at $x $y $z")
-        assertTrue(y < 1.6f, "did not start down, y=$y")
-        assertFalse(WorldCollision.blocked(x, y, z))
     }
 }

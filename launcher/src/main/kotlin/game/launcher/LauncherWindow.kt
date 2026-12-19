@@ -63,6 +63,8 @@ class LauncherWindow(
     private val notes = JTextArea(6, 40)
     private val playButton = JButton("Играть")
     private val logoutButton = JButton("Сменить аккаунт")
+    private val updateButton = JButton("Обновить игру").apply { name = "updateGame" }
+    private val versionLabel = JLabel(installedLine())
     private val progress = JProgressBar(0, 100)
     private val status = JTextArea(2, 40)
 
@@ -78,7 +80,7 @@ class LauncherWindow(
             }, BorderLayout.CENTER)
             add(footer(), BorderLayout.SOUTH)
         }
-        setSize(560, 500)
+        setSize(560, 546)
         minimumSize = size
         setLocationRelativeTo(null)
 
@@ -88,7 +90,8 @@ class LauncherWindow(
         playButton.addActionListener { play(account?.token) }
         logoutButton.addActionListener { signOut() }
 
-        startup()
+        updateButton.addActionListener { checkUpdates(manual = true) }
+        checkUpdates(manual = false)
     }
 
     /** Панель входа: логин и пароль, регистрация, гостевой вход. */
@@ -142,6 +145,10 @@ class LauncherWindow(
 
     /** Всегда видимые строка состояния и прогресс обновления. */
     private fun footer(): JComponent = JPanel(BorderLayout(0, 6)).apply {
+        add(JPanel(BorderLayout(8, 0)).apply {
+            add(versionLabel, BorderLayout.CENTER)
+            add(updateButton, BorderLayout.EAST)
+        }, BorderLayout.NORTH)
         progress.isStringPainted = true
         add(progress, BorderLayout.CENTER)
         add(
@@ -155,9 +162,10 @@ class LauncherWindow(
         )
     }
 
-    /** Обновление при каждом запуске: свежая версия скачивается и ставится сама. */
-    private fun startup() {
+    private fun checkUpdates(manual: Boolean) {
         setBusy(true)
+        updateButton.text = "Проверяем…"
+        progress.value = 0
         progress.isIndeterminate = true
         setStatus("Проверяем обновления…", warning = false)
         background {
@@ -166,7 +174,12 @@ class LauncherWindow(
                 val percent = percent(done, total)
                 if (percent != lastPercent) {
                     lastPercent = percent
-                    onUi { progress.isIndeterminate = false; progress.value = percent }
+                    onUi {
+                        progress.isIndeterminate = false
+                        progress.value = percent
+                        updateButton.text = if (percent == 100) "Установка…" else "Загрузка…"
+                        setStatus(if (percent == 100) "Проверяем и устанавливаем сборку…" else "Загружаем обновление…", false)
+                    }
                 }
             }
             var failure: String? = null
@@ -181,7 +194,7 @@ class LauncherWindow(
                     version = installed
                     notesText = listed(outcome.manifest.notes)
                     // Пока работает прежний лаунчер — новую версию запускает он сам, а этот процесс выходит
-                    if (!install.runsFrom(installed) && relaunch(install, installed, log)) exitProcess(0)
+                    if (!manual && !install.runsFrom(installed) && relaunch(install, installed, log)) exitProcess(0)
                 }
                 is UpdateOutcome.Failed -> {
                     failure = outcome.reason
@@ -191,11 +204,23 @@ class LauncherWindow(
             val installed = version
             onUi {
                 progress.isIndeterminate = false
-                progress.value = 0
-                notes.text = notesText
-                setBusy(false)
+                progress.value = if (outcome is UpdateOutcome.Installed) 100 else 0
+                versionLabel.text = installedLine()
+                updateButton.text = "Обновить игру"
+                if (!manual || failure == null) notes.text = notesText
+                if (manual) {
+                    when (outcome) {
+                        is UpdateOutcome.UpToDate -> setStatus("Уже установлена последняя версия $installed.", false)
+                        is UpdateOutcome.Installed -> setStatus("Игра обновлена до версии $installed. Можно играть.", false)
+                        is UpdateOutcome.Failed -> setStatus("Не удалось обновить игру. ${outcome.reason}", true)
+                    }
+                    setBusy(false)
+                }
             }
-            restore(installed, failure)
+            if (!manual) {
+                restore(installed, failure)
+                onUi { setBusy(false) }
+            }
         }
     }
 
@@ -302,7 +327,7 @@ class LauncherWindow(
             setStatus("Игра не установлена: не удалось скачать обновление", warning = true)
             return
         }
-        playButton.isEnabled = false
+        setBusy(true)
         setStatus("Запускаем игру…", warning = false)
         background {
             try {
@@ -311,13 +336,13 @@ class LauncherWindow(
                 val code = game.waitFor()
                 onUi {
                     isVisible = true
-                    playButton.isEnabled = true
+                    setBusy(false)
                     if (code == 0) setStatus(installedLine(), warning = false)
                     else setStatus("Игра завершилась с ошибкой (код $code). Подробности — в launcher.log", warning = true)
                 }
             } catch (error: IOException) {
                 onUi {
-                    playButton.isEnabled = true
+                    setBusy(false)
                     setStatus("Не удалось запустить игру: ${describe(error)}", warning = true)
                 }
             }
@@ -344,7 +369,8 @@ class LauncherWindow(
     }
 
     private fun setBusy(busy: Boolean) {
-        listOf(loginButton, registerButton, guestButton).forEach { it.isEnabled = !busy }
+        listOf(loginButton, registerButton, guestButton, updateButton, playButton, logoutButton)
+            .forEach { it.isEnabled = !busy }
     }
 
     private fun setStatus(text: String, warning: Boolean) {

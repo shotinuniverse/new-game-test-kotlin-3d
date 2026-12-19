@@ -37,6 +37,47 @@ class InstallTest {
     fun stopServer() = stub.server.stop(0)
 
     @Test
+    fun `update button retries on login screen and skips an already installed release`() {
+        assumeTrue(!java.awt.GraphicsEnvironment.isHeadless())
+        lateinit var window: LauncherWindow
+        lateinit var button: javax.swing.JButton
+        fun find(component: java.awt.Component): javax.swing.JButton? {
+            if (component is javax.swing.JButton && component.name == "updateGame") return component
+            return (component as? java.awt.Container)?.components?.firstNotNullOfOrNull(::find)
+        }
+        fun awaitIdle() {
+            repeat(500) {
+                var ready = false
+                javax.swing.SwingUtilities.invokeAndWait { ready = button.isEnabled }
+                if (ready) return
+                Thread.sleep(10)
+            }
+            error("Launcher did not finish the check")
+        }
+        javax.swing.SwingUtilities.invokeAndWait {
+            val settings = Settings(URI.create("http://127.0.0.1:${stub.server.address.port}"))
+            window = LauncherWindow(install, settings, SessionStore(tmp.resolve("session")), stub.api, tmp.resolve("log"))
+            button = checkNotNull(find(window))
+        }
+        try {
+            awaitIdle()
+            publish("2.0")
+            repeat(2) {
+                javax.swing.SwingUtilities.invokeAndWait {
+                    assertEquals("Обновить игру", button.text)
+                    button.doClick(0)
+                    assertFalse(button.isEnabled)
+                }
+                awaitIdle()
+                assertEquals("2.0", install.currentVersion())
+                assertEquals(1, stub.downloads.get())
+            }
+        } finally {
+            javax.swing.SwingUtilities.invokeAndWait { window.dispose() }
+        }
+    }
+
+    @Test
     fun `fresh install downloads the version and makes it current`() {
         val manifest = publish("1.0", jars = mapOf("game.jar" to "jar of 1.0", "shared.jar" to "shared"))
         val progress = mutableListOf<Int>()
@@ -97,6 +138,21 @@ class InstallTest {
 
         assertTrue(outcome is UpdateOutcome.Installed)
         assertEquals("added", Files.readString(install.lib("1.0").resolve("extra.jar")))
+    }
+
+    @Test
+    fun `failed rebuild preserves installed files and permits retry`() {
+        val first = publish("1.0")
+        updater.checkAndInstall()
+        val rebuilt = publish("1.0", mapOf("game.jar" to "new"))
+        stub.manifest = rebuilt.copy(sha256 = "0".repeat(64))
+        assertTrue(updater.checkAndInstall() is UpdateOutcome.Failed)
+        assertEquals("jar of 1.0", Files.readString(install.lib("1.0").resolve("game.jar")))
+        assertEquals(first.sha256, install.buildHash("1.0"))
+        assertEquals(listOf("1.0"), versionDirs())
+        stub.manifest = rebuilt
+        assertEquals(UpdateOutcome.Installed(rebuilt), updater.checkAndInstall())
+        assertEquals("new", Files.readString(install.lib("1.0").resolve("game.jar")))
     }
 
     @Test

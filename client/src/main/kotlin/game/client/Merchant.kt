@@ -29,9 +29,11 @@ class Merchant : InteractableObject(
         val post = 0.14f
         box(x - halfW + post / 2f, z + halfD - post / 2f, post, 2.45f, post, 0.36f, 0.24f, 0.12f)
         box(x + halfW - post / 2f, z + halfD - post / 2f, post, 2.45f, post, 0.36f, 0.24f, 0.12f)
-        // Торговец за прилавком: туловище и голова
-        box(x, z + halfD + 0.45f, 0.6f, 1.3f, 0.36f, 0.24f, 0.32f, 0.72f)
-        box(x, z + halfD + 0.45f, 0.4f, 0.4f, 0.4f, 0.95f, 0.78f, 0.62f, bottom = 1.3f)
+        glPushMatrix()
+        glTranslatef(x, position.y, z + halfD + 0.45f)
+        glRotatef(180f, 0f, 1f, 0f)
+        ObjModels.draw(ObjModels.Asset.MERCHANT)
+        glPopMatrix()
 
         // Навес: полосы идут вдоль прилавка, край над покупателем ниже
         val stripes = 6

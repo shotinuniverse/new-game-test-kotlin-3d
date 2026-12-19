@@ -58,11 +58,16 @@ data class WorldSnapshot(
     val shop: List<ShopEntry> = emptyList(),
     val inventory: List<InventoryEntry> = emptyList(),
     val chests: List<ChestSnapshot> = emptyList(),
+    val adventure: AdventureSnapshot? = null,
+    val combat: List<CombatEvent> = emptyList(),
 )
 
 sealed class ClientCommand {
-    /** Вход в мир игроком, чья сессия подписала запрос: его прогресс загружается из БД. */
-    data object Join : ClientCommand()
+    /**
+     * Вход в мир. Без id мир открывается владельцу секрета сессии из [GameProtocol.SESSION_HEADER]
+     * (а тот без секрета получает нового гостя); с id — тем же игроком после обрыва связи.
+     */
+    data class Join(val playerId: Long = 0) : ClientCommand()
 
     /** Регистрация нового аккаунта. */
     data class Register(val username: String, val password: String, val displayName: String) : ClientCommand()
@@ -94,6 +99,8 @@ sealed class ClientCommand {
     data class Drop(override val playerId: Long, val invId: Long) : OfPlayer()
     data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
     data class Interact(override val playerId: Long, val targetId: Long) : OfPlayer()
+    data class Learn(override val playerId: Long, val skill: Skill) : OfPlayer()
+    data class Cast(override val playerId: Long, val skill: Skill, val respawnCount: Int) : OfPlayer()
     data class Leave(override val playerId: Long) : OfPlayer()
 }
 
@@ -148,7 +155,13 @@ object GameProtocol {
     fun parseRequest(message: String): ClientCommand? {
         val parts = message.trim().split(' ')
         return when (parts.firstOrNull()) {
-            "JOIN" -> if (parts.size == 1) ClientCommand.Join else null
+            "JOIN" -> when (parts.size) {
+                1 -> ClientCommand.Join()
+                2 -> parts[1].toLongOrNull()?.takeIf { it > 0 }?.let(ClientCommand::Join)
+                else -> null
+            }
+            "REGISTER" -> parseRegister(parts)
+            "LOGIN" -> parseLogin(parts)
             "MOVE" -> parseMove(parts)
             "POSE" -> parsePose(parts)
             "SNAPSHOT" -> {
@@ -159,6 +172,16 @@ object GameProtocol {
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
             "SELL" -> twoIds(parts) { id, arg -> ClientCommand.Sell(id, arg) }
             "DROP" -> twoIds(parts) { id, arg -> ClientCommand.Drop(id, arg) }
+            "LEARN" -> {
+                if (parts.size != 3) return null
+                val skill = parts[2].toIntOrNull()?.let(Skill.entries::getOrNull) ?: return null
+                ClientCommand.Learn(parts[1].toLongOrNull() ?: return null, skill)
+            }
+            "CAST" -> {
+                if (parts.size != 4) return null
+                val skill = parts[2].toIntOrNull()?.let(Skill.entries::getOrNull) ?: return null
+                ClientCommand.Cast(parts[1].toLongOrNull() ?: return null, skill, parts[3].toIntOrNull() ?: return null)
+            }
             "ATTACK" -> parseAttack(parts)
             "INTERACT" -> twoIds(parts) { id, arg -> ClientCommand.Interact(id, arg) }
             "LEAVE" -> {
@@ -256,6 +279,14 @@ object GameProtocol {
             append(' ')
             append(entry.itemId)
         }
+        snapshot.adventure?.let { state ->
+            append("\nA ${format(state.mana)} ${state.learned} ${state.points} ${state.shield} ${state.questStep} ${state.questCount}")
+            for (cooldown in state.cooldowns) append(" ${format(cooldown)}")
+        }
+        for (event in snapshot.combat) with(event) {
+            append("\nB $id $kind $amount")
+            for (coordinate in listOf(x, y, z, fromX, fromY, fromZ)) append(" ${format(coordinate)}")
+        }
     }
 
     fun parseSnapshot(message: String): WorldSnapshot {
@@ -267,9 +298,22 @@ object GameProtocol {
         val chests = mutableListOf<ChestSnapshot>()
         val shop = mutableListOf<ShopEntry>()
         val inventory = mutableListOf<InventoryEntry>()
+        var adventure: AdventureSnapshot? = null
+        val combat = mutableListOf<CombatEvent>()
         for (line in lines.drop(1)) {
             val parts = line.split(' ')
-            if (parts.firstOrNull() == "E") {
+            if (parts.firstOrNull() == "A") {
+                require(parts.size == 7 + Skill.entries.size) { "Bad adventure line" }
+                adventure = AdventureSnapshot(
+                    parts[1].toFloat(), parts[2].toInt(), parts[3].toInt(), parts[4].toInt(),
+                    parts[5].toInt(), parts[6].toInt(), parts.drop(7).map(String::toFloat),
+                )
+            } else if (parts.firstOrNull() == "B") {
+                require(parts.size == 10) { "Bad combat line" }
+                combat += CombatEvent(parts[1].toLong(), CombatKind.valueOf(parts[2]), parts[3].toInt(),
+                    parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat(),
+                    parts[7].toFloat(), parts[8].toFloat(), parts[9].toFloat())
+            } else if (parts.firstOrNull() == "E") {
                 // Entity line: E id x y z yaw type hp maxHp dead
                 require(parts.size >= 9) { "Bad entity line: $line" }
                 entities.add(
@@ -329,7 +373,7 @@ object GameProtocol {
                 )
             }
         }
-        return WorldSnapshot(selfId, players, entities, shop, inventory, chests)
+        return WorldSnapshot(selfId, players, entities, shop, inventory, chests, adventure, combat)
     }
 
     private fun parseMove(parts: List<String>): ClientCommand.Move? {

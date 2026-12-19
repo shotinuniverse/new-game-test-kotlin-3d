@@ -1,7 +1,9 @@
 package game.client
 
 import game.shared.EntitySnapshot
+import game.shared.CreepCamp
 import org.joml.Vector3f
+import org.lwjgl.glfw.GLFW.glfwGetTime
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -11,6 +13,14 @@ import kotlin.math.atan2
  * Отрисовывается как маленький зелёный куб с полоской HP.
  */
 class CombatEntity {
+    private val home = Vector3f()
+
+    fun spawn(slot: CreepCamp.Spawn) {
+        home.set(slot.x, 0f, slot.z)
+        position.set(home)
+        maxHp = CreepCamp.HP
+        hp = maxHp
+    }
     var position = Vector3f(0f, 0f, 0f)
     var yaw = 0f
     var type = "creep"
@@ -31,12 +41,12 @@ class CombatEntity {
         const val CREEP_WIDTH = 0.5f
         const val CREEP_HEIGHT = 0.6f
         const val CREEP_DEPTH = 0.5f
-        const val RESPAWN_TIME = 20f
+        const val RESPAWN_TIME = CreepCamp.RESPAWN_SECONDS.toFloat()
         const val MOVE_SPEED = 2.5f
         const val CHASE_RANGE = 8f
         const val ATTACK_RANGE = 1.5f
         const val ATTACK_DAMAGE = 10
-        const val WANDER_RANGE = 5f
+        const val WANDER_RANGE = 1.25f
         const val LOSE_PLAYER_RANGE = 12f
 
         // Размер «пикселя» цифр урона в мировых единицах (рост крипа — 0.6)
@@ -66,7 +76,6 @@ class CombatEntity {
     }
 
     fun applyServerState(saved: EntitySnapshot) {
-        if (hp > saved.hp) addDamageNumber(hp - saved.hp)
         if (isDead != saved.isDead) deathTime = 0f
         position.set(saved.x, saved.y, saved.z)
         yaw = saved.yaw
@@ -96,6 +105,9 @@ class CombatEntity {
             // Через RESPAWN_TIME секунд крип возрождается
             if (deathTime >= RESPAWN_TIME) {
                 isDead = false
+                position.set(home)
+                yaw = 0f
+                attackCooldown = 0f
                 hp = maxHp
                 deathTime = 0f
                 aiState = AIState.IDLE
@@ -214,9 +226,9 @@ class CombatEntity {
         val angle = rng.nextFloat() * 2f * kotlin.math.PI.toFloat()
         val dist = rng.nextFloat() * WANDER_RANGE
         wanderTarget.set(
-            position.x + kotlin.math.cos(angle) * dist,
+            home.x + kotlin.math.cos(angle) * dist,
             0f,
-            position.z + kotlin.math.sin(angle) * dist
+            home.z + kotlin.math.sin(angle) * dist
         )
     }
 
@@ -256,6 +268,7 @@ class CombatEntity {
             // Живой крип — зелёный
             drawCreepBody()
             // Полоска HP над крипом
+            glRotatef((yaw + atan2(cameraPos.x - position.x, cameraPos.z - position.z)) * 180f / PI.toFloat(), 0f, 1f, 0f)
             drawHealthBar()
         }
 
@@ -266,40 +279,18 @@ class CombatEntity {
     }
 
     private fun drawCreepBody() {
-        // Тело — зелёный куб
-        val r = 0.25f
-        val g = 0.6f
-        val b = 0.2f
-        drawBox(
-            -CREEP_WIDTH / 2, CREEP_HEIGHT / 2, -CREEP_DEPTH / 2,
-            CREEP_WIDTH, CREEP_HEIGHT, CREEP_DEPTH,
-            r, g, b
-        )
-
-        // Глаза — белые точки
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        glColor4f(1f, 0.2f, 0.2f, 1f) // красные глаза
-        val eyeZ = CREEP_DEPTH / 2 + 0.001f
-        glBegin(GL_QUADS)
-        glVertex3f(-0.1f, 0.35f, eyeZ)
-        glVertex3f(0f, 0.35f, eyeZ)
-        glVertex3f(0f, 0.45f, eyeZ)
-        glVertex3f(-0.1f, 0.45f, eyeZ)
-        glVertex3f(0.1f, 0.35f, eyeZ)
-        glVertex3f(0.2f, 0.35f, eyeZ)
-        glVertex3f(0.2f, 0.45f, eyeZ)
-        glVertex3f(0.1f, 0.45f, eyeZ)
-        glEnd()
-        glDisable(GL_BLEND)
-
-        glColor4f(1f, 1f, 1f, 1f)
+        val sway = kotlin.math.sin(glfwGetTime().toFloat() * 6f + position.x) * 0.04f
+        glPushMatrix()
+        glTranslatef(0f, sway + 0.04f, 0f)
+        glRotatef(sway * 90f, 0f, 0f, 1f)
+        ObjModels.draw(ObjModels.Asset.CREEP)
+        glPopMatrix()
     }
 
     private fun drawHealthBar() {
         val barWidth = 0.8f
         val barHeight = 0.08f
-        val barY = CREEP_HEIGHT + 0.2f
+        val barY = CREEP_HEIGHT + 0.48f
         val barZ = 0f
         val healthPercent = hp.toFloat() / maxHp
 
@@ -349,7 +340,7 @@ class CombatEntity {
         if (damageNumbers.isEmpty()) return
 
         glPushMatrix()
-        glTranslatef(position.x, CREEP_HEIGHT + 0.5f, position.z)
+        glTranslatef(position.x, position.y + CREEP_HEIGHT + 0.5f, position.z)
         // Поворот к камере: вместе с крипом числа стоят боком к игроку и видны с ребра
         val toCameraYaw = atan2(cameraPos.x - position.x, cameraPos.z - position.z) * 180f / PI.toFloat()
         glRotatef(toCameraYaw, 0f, 1f, 0f)

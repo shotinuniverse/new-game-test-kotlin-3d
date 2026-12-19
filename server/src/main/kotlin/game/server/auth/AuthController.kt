@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets
  * ответ об успехе — `token=…`, `username=…`, `playerId=…`; отказ — код и причина.
  */
 @RestController
-class AuthController(private val accounts: Accounts, private val sessions: Sessions) {
+class AuthController(private val accounts: Accounts) {
     @PostMapping(path = [GameApi.REGISTER], consumes = [MediaType.TEXT_PLAIN_VALUE], produces = [MediaType.TEXT_PLAIN_VALUE])
     fun register(@RequestBody body: String): ResponseEntity<String> {
         val (username, password) = credentials(body)
@@ -46,7 +46,7 @@ class AuthController(private val accounts: Accounts, private val sessions: Sessi
 
     @PostMapping(path = [GameApi.LOGOUT])
     fun logout(@RequestHeader(name = "Authorization", required = false) authorization: String?): ResponseEntity<String> {
-        GameApi.bearerToken(authorization)?.let(sessions::revoke)
+        GameApi.bearerToken(authorization)?.let(accounts::revoke)
         return ResponseEntity.ok().contentType(TEXT).body("OK")
     }
 
