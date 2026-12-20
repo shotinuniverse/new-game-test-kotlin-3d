@@ -4,6 +4,11 @@ import game.shared.ChestSnapshot
 import game.shared.GameItems
 import game.shared.GameProtocol
 import game.shared.Leveling
+import game.shared.Weapon
+import game.shared.Flintlock
+import game.shared.ShotPoint
+import game.shared.ShotTarget
+import game.shared.BanditArms
 import game.shared.ShopEntry
 import game.shared.AdventureSnapshot
 import game.shared.AdventureState
@@ -56,12 +61,13 @@ class GameWindow(
     private val mainMenu: Boolean = false,
     private val graphics: GraphicsOptions = GraphicsOptions(),
 ) {
-    enum class Destination { EXIT, MAIN_MENU, PLAY }
+    enum class Destination { EXIT, MAIN_MENU, PLAY, NETWORK }
 
     private var destination = Destination.EXIT
     private companion object {
         const val OFFLINE_NOTICE = "Без сервера: прогресс не сохраняется"
         const val OFFLINE_NOTICE_SECONDS = 8f
+        val FIELD_OF_VIEW = Math.toRadians(65.0).toFloat()
     }
 
     private val player = Player()
@@ -108,6 +114,21 @@ class GameWindow(
     private var latestCombat = 0L
     private var offlineRespawn = 0
     private var counterTime = 0f
+    private data class LocalShot(val projectile: Flintlock.Projectile, val hostile: Boolean)
+    private val localShots = mutableListOf<LocalShot>()
+    private var localLoaded = true
+    private var localAmmo = 0
+    private var localReload = 0f
+    private val offlineShop = listOf(ShopEntry(0, GameItems.PISTOL_AMMO, "Пуля для пистолета", Flintlock.AMMO_PRICE))
+    private val shopCatalog get() = link?.snapshot?.shop ?: offlineShop
+    private val loaded get() = selfSnapshot?.pistolLoaded ?: localLoaded
+    private val reloadLeft get() = selfSnapshot?.reloadSeconds ?: localReload
+    private val spareRounds: Int
+        get() {
+            val frame = lastServerSnapshot ?: return localAmmo
+            val ammoId = frame.shop.firstOrNull { it.type == GameItems.PISTOL_AMMO }?.itemId
+            return frame.inventory.count { it.itemId == ammoId }
+        }
     private var offlineProgress = CharacterProgress.START
     private val characterProgress
         get() = if (link == null) offlineProgress else lastServerSnapshot?.progress
@@ -180,6 +201,7 @@ class GameWindow(
     private val overlayMenu = OverlayMenu(
         mainMenu = mainMenu,
         onContinue = { if (mainMenu) finish(Destination.PLAY) else setPaused(false) },
+        onNetwork = { finish(Destination.NETWORK) },
         onReturnToMenu = { finish(Destination.MAIN_MENU) },
         onExit = { finish(Destination.EXIT) },
         graphics = graphics,
@@ -320,8 +342,16 @@ class GameWindow(
 
                         GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.ATTRIBUTES)
                         GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
-                        in GLFW_KEY_1..GLFW_KEY_7 -> if (action == GLFW_PRESS && uiMode == UiMode.SHOP) {
-                            buyByIndex(key - GLFW_KEY_1)
+                        GLFW_KEY_R -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) reloadPistol()
+                        in GLFW_KEY_1..GLFW_KEY_8, GLFW_KEY_KP_1, GLFW_KEY_KP_2 -> if (action == GLFW_PRESS) {
+                            val slot = if (key >= GLFW_KEY_KP_1) key - GLFW_KEY_KP_1 else key - GLFW_KEY_1
+                            if (uiMode == UiMode.SHOP) buyByIndex(slot)
+                            else if (uiMode == UiMode.NONE && !player.isDead) {
+                                when (slot) {
+                                    0 -> selectWeapon(Weapon.SWORD)
+                                    1 -> selectWeapon(Weapon.PISTOL)
+                                }
+                            }
                         }
                     }
                 } else if (action == GLFW_RELEASE) {
@@ -427,10 +457,11 @@ class GameWindow(
 
                 val canFight = !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE
                 val wasBlocking = player.blocking
-                player.blocking = canFight && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS
+                player.blocking = canFight && player.weapon == Weapon.SWORD && player.weaponReady &&
+                    glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS
                 if (!canFight) attacking = false
                 if (player.isDead) player.combo.reset()
-                else if (!canFight || player.blocking) {
+                else if (!canFight || player.blocking || !player.weaponReady || player.weapon == Weapon.PISTOL) {
                     player.combo.cancel()
                     player.combo.advance(dt)
                 } else {
@@ -440,6 +471,7 @@ class GameWindow(
                     }
                     if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press()
                 }
+                if (canFight && attackPressed && player.weapon == Weapon.PISTOL) firePistol()
                 attackPressed = false
                 churchDoors.update(dt,churchDoors.near(player.position) ||
                     remotePlayers.values.any { churchDoors.near(it.position) })
@@ -457,6 +489,9 @@ class GameWindow(
                 if (link == null && !isOverlayOpen) {
                     if (offlineRespawn != player.respawnCount) {
                         counterTime = 0f
+                        localReload = 0f
+                        player.pistolReloading = false
+                        player.equip(Weapon.SWORD)
                         offlineRespawn = player.respawnCount
                     }
                     updateOfflineCombat(dt)
@@ -492,7 +527,7 @@ class GameWindow(
 
                         val matrix = stack.mallocFloat(16)
                         glMatrixMode(GL_PROJECTION)
-                        val projection = Matrix4f().perspective(Math.toRadians(65.0).toFloat(),
+                        val projection = Matrix4f().perspective(FIELD_OF_VIEW,
                             width[0].toFloat() / height[0], 0.1f, 200f)
                         glLoadMatrixf(projection.get(matrix))
 
@@ -567,14 +602,14 @@ class GameWindow(
         } else if (offlineAdventure.questStep != before) showNotice("Получено задание: ${FirstQuest.title}")
     }
 
-    private fun onOfflineKill(entity: CombatEntity) {
+    private fun onOfflineKill(entity: CombatEntity, skill: Skill = Skill.ONE_HANDED) {
         if (entity.guardian && localLaboratory in Laboratory.UNSTARTED..Laboratory.BRIEFED) {
             localLaboratory = Laboratory.CABINET_UNLOCKED
             showNotice(Laboratory.journal(localLaboratory))
         }
-        offlineProgress = offlineProgress.practice(Skill.ONE_HANDED, CharacterProgress.COMBAT_XP)
+        offlineProgress = offlineProgress.practice(skill, CharacterProgress.COMBAT_XP)
         goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
-        offlineAdventure.progress(QuestType.KILL, QuestTarget.CREEP)
+        if (!entity.bandit) offlineAdventure.progress(QuestType.KILL, QuestTarget.CREEP)
     }
 
     private fun recordLocal(
@@ -601,15 +636,124 @@ class GameWindow(
         }
     }
 
+    private fun selectWeapon(weapon: Weapon) {
+        if (link != null && !link.snapshot.supportsWeapons) {
+            showNotice("Сервер не поддерживает смену оружия. Обновите сервер.")
+            return
+        }
+        if (player.weapon == weapon) showNotice(if (weapon == Weapon.SWORD) "Меч уже в руке" else "Пистолет уже в руке")
+        if (link != null) link.equipWeapon(weapon)
+        else if (player.weapon != weapon) {
+            player.equip(weapon)
+            localReload = 0f
+            player.pistolReloading = false
+            counterTime = 0f
+        }
+    }
+
+    private fun reloadPistol() {
+        if (player.isDead || player.weapon != Weapon.PISTOL || !player.weaponReady || loaded || reloadLeft > 0f) return
+        if (spareRounds == 0) {
+            showNotice("Нет пуль. Их можно купить у торговца.")
+            return
+        }
+        if (link != null) link.reloadPistol()
+        else {
+            localReload = Flintlock.reloadSeconds(offlineProgress.skillLevel(Skill.PISTOLS))
+            player.pistolReloading = true
+        }
+    }
+
+    private fun firePistol() {
+        if (!player.weaponReady || reloadLeft > 0f) return
+        if (!loaded) {
+            showNotice("Пистолет пуст. R — перезарядить")
+            return
+        }
+        val target = Vector3f(player.position.x, player.eyeHeight() - 0.27f * player.crouchAmount, player.position.z)
+        val pitch = camera.pistolPitch(player.feet(), target, player.yaw)
+        if (link != null) link.firePistol(pitch)
+        else {
+            localLoaded = false
+            val spread = Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), offlineProgress.skillLevel(Skill.PISTOLS))
+            makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false)
+            player.shotAnimation()
+        }
+    }
+
+    private fun makeLocalShot(feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, hostile: Boolean) {
+        val origin = Flintlock.muzzle(feet)
+        localShots += LocalShot(Flintlock.fire(origin, yaw, pitch, spread), hostile)
+        recordLocal(CombatKind.SHOT, 0, origin.x, origin.y, origin.z)
+    }
+
+    private fun advanceLocalShots(dt: Float) {
+        if (localShots.isEmpty()) return
+        val targets = entities.mapIndexedNotNull { index, entity ->
+            if (entity.isDead) null else ShotTarget(index.toLong(), entity.feet(),
+                if (entity.bandit) 0.31f else 0.35f, if (entity.bandit) 1.55f else 1.4f)
+        }
+        val playerTarget = if (player.isDead) emptyList() else listOf(ShotTarget(0, player.feet(), 0.31f, 1.5f))
+        val shots = localShots.iterator()
+        while (shots.hasNext()) {
+            val shot = shots.next()
+            val impact = shot.projectile.advance(dt, if (shot.hostile) playerTarget else targets) ?: continue
+            shots.remove()
+            val id = impact.targetId ?: continue
+            val damage = Flintlock.damage(impact.elapsed, shot.hostile)
+            if (shot.hostile) {
+                if (!player.isDead) hurtOfflinePlayer(player.takeDamage(damage))
+            } else {
+                val target = entities[id.toInt()]
+                if (target.isDead) continue
+                val dealt = minOf(damage, target.hp)
+                target.hp -= dealt
+                recordLocal(CombatKind.HIT, dealt, impact.point.x, impact.point.y, impact.point.z)
+                if (target.hp == 0) {
+                    target.isDead = true
+                    target.deathTime = 0f
+                    player.gainXp(CombatEntity.XP_REWARD)
+                    onOfflineKill(target, Skill.PISTOLS)
+                }
+            }
+        }
+    }
+
+    private fun hurtOfflinePlayer(taken: Int) {
+        if (taken > 0) recordLocal(CombatKind.HURT, taken)
+        if (player.hp != 0) return
+        player.isDead = true
+        player.respawnTimer = Player.RESPAWN_TIME
+        localReload = 0f
+        player.pistolReloading = false
+    }
+
     private fun updateOfflineCombat(dt: Float) {
+        advanceLocalShots(dt)
+        if (localReload > 0f) {
+            localReload = (localReload - dt).coerceAtLeast(0f)
+            if (localReload == 0f) {
+                localAmmo--
+                localLoaded = true
+                player.pistolReloading = false
+            }
+        }
         counterTime = (counterTime - dt).coerceAtLeast(0f)
         for (entity in entities) {
             entity.update(dt, player.position, offlineProgress.detectionRange(player.wardrobe.detectionRange))
             entity.position.x = entity.position.x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
             entity.position.z = entity.position.z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
             entity.position.y = Terrain.height(entity.position.x, entity.position.z)
-            if (player.isDead) continue
-            val damage = entity.tryAttack(player)
+            if (entity.isDead) continue
+            val damage = if (entity.bandit) {
+                val action = entity.actArmed(dt, player, offlineProgress.detectionRange(player.wardrobe.detectionRange + 1f))
+                if (action == BanditArms.Action.FIRE) {
+                    val origin = Flintlock.muzzle(entity.feet())
+                    val target = player.feet().let { it.copy(y = it.y + 1.05f) }
+                    makeLocalShot(entity.feet(), entity.yaw, Flintlock.pitch(origin, target), 0.14f, hostile = true)
+                }
+                if (action == BanditArms.Action.SWING) CombatEntity.ATTACK_DAMAGE else 0
+            } else if (!player.isDead) entity.tryAttack(player) else 0
             if (damage > 0) {
                 val taken = player.takeDamage(damage) { reduced ->
                     val blocked = if (player.blocking && !entity.guardian) WorldRules.blockedDamage(reduced, player.yaw,
@@ -620,11 +764,7 @@ class GameWindow(
                     }
                     blocked
                 }
-                if (taken > 0) recordLocal(CombatKind.HURT, taken)
-                if (player.hp == 0) {
-                    player.isDead = true
-                    player.respawnTimer = Player.RESPAWN_TIME
-                }
+                hurtOfflinePlayer(taken)
             }
         }
         player.pickUpGold(goldDrops)
@@ -645,6 +785,12 @@ class GameWindow(
         for (event in frame.combat) {
             if (event.id > latestCombat) {
                 battleFeedback.record(event)
+                if (event.kind == CombatKind.SHOT) {
+                    val at = ShotPoint(event.x, event.y, event.z)
+                    (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
+                        ?.takeIf { it.weapon == Weapon.PISTOL && Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
+                        ?.shotAnimation()
+                }
                 latestCombat = event.id
             }
         }
@@ -659,7 +805,7 @@ class GameWindow(
         }
         remotePlayers.keys.retainAll(frame.players.map { it.id }.toSet())
 
-        val creeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE }
+        val creeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE || it.type == Flintlock.BANDIT_TYPE }
         for (saved in creeps) serverCreeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)
         serverCreeps.keys.retainAll(creeps.map { it.id }.toSet())
 
@@ -707,6 +853,14 @@ class GameWindow(
         merchant.draw(player.position)
         for (drop in goldDrops) drop.draw(time)
         drawActors(terrain, time, cameraPos, player, remotePlayers.values, entities, serverCreeps.values)
+        val shots = lastServerSnapshot?.projectiles ?: localShots.map { it.projectile.view() }
+        glColor3f(0.91f, 0.72f, 0.39f)
+        glBegin(GL_LINES)
+        for ((previous, point) in shots) {
+            glVertex3f(previous.x, previous.y, previous.z)
+            glVertex3f(point.x, point.y, point.z)
+        }
+        glEnd()
         battleFeedback.draw(cameraPos)
     }
 
@@ -840,8 +994,9 @@ class GameWindow(
             }
         }
 
+        if (!player.isDead && uiMode == UiMode.NONE) drawWeapons(w, h)
         // Индикатор атаки (круг вверху по центру)
-        if (!player.isDead) {
+        if (!player.isDead && player.weapon == Weapon.SWORD) {
             val cdY = 50f
             val cdX = w / 2f
             val cdRadius = 15f
@@ -913,6 +1068,34 @@ class GameWindow(
             }
             UiMode.QUESTS -> progression?.let { AdventureHud.quest(it, w, h, bellStage) }
             UiMode.NONE -> {}
+        }
+    }
+
+    private fun drawWeapons(w: Float, h: Float) {
+        val x = w * 0.5f - 160f
+        val y = h - 73f
+        Ui.rect(x, y, 320f, 42f, 0.11f, 0.085f, 0.064f, 0.92f)
+        val swordSelected = player.weapon == Weapon.SWORD
+        Ui.rect(x + if (swordSelected) 0f else 84f, y, if (swordSelected) 84f else 236f, 42f, 0.46f, 0.29f, 0.12f, 0.8f)
+        Ui.text("1  Меч", x + 12f, y + 8f, 16f, 0.94f, if (player.weapon == Weapon.SWORD) 0.79f else 0.73f, 0.52f)
+        Ui.text("2  Кремневый пистолет", x + 95f, y + 2f, 16f, 0.94f, if (player.weapon == Weapon.PISTOL) 0.83f else 0.71f, 0.52f)
+        val status = when {
+            reloadLeft > 0f -> "Заряжание ${kotlin.math.ceil(reloadLeft).toInt()} с"
+            loaded -> "Заряжен 1/1"
+            else -> "Пуст 0/1   R — зарядить"
+        }
+        Ui.text("$status   •   Пули $spareRounds", x + 95f, y + 22f, 13f, 0.88f, 0.80f, 0.68f)
+        if (player.weapon == Weapon.PISTOL) {
+            val progress = characterProgress ?: CharacterProgress.START
+            val spread = Flintlock.spread(progress.attribute(Attribute.DEXTERITY), progress.skillLevel(Skill.PISTOLS))
+            val gap = h * kotlin.math.tan(spread) / (2f * kotlin.math.tan(FIELD_OF_VIEW / 2f))
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            Ui.rect(cx - 1f, cy - 1f, 2f, 2f, 0.94f, 0.85f, 0.66f, 0.9f)
+            for (side in listOf(-1f, 1f)) {
+                Ui.rect(cx + side * gap - 3f, cy, 6f, 1f, 0.94f, 0.85f, 0.66f, 0.9f)
+                Ui.rect(cx, cy + side * gap - 3f, 1f, 6f, 0.94f, 0.85f, 0.66f, 0.9f)
+            }
         }
     }
 
@@ -992,7 +1175,7 @@ class GameWindow(
         mark(merchant.position, WorldMap.Marker.NPC)
         add(WorldMap.Point(CreepCamp.X, CreepCamp.Z, WorldMap.Marker.CAMP))
         for (enemy in entities + serverCreeps.values) {
-            if (!enemy.isDead) mark(enemy.position, WorldMap.Marker.ENEMY)
+            if (!enemy.isDead) mark(enemy.position, if (enemy.bandit) WorldMap.Marker.BANDIT else WorldMap.Marker.ENEMY)
         }
         for (remote in remotePlayers.values) mark(remote.position, WorldMap.Marker.PLAYER)
         mark(player.position, WorldMap.Marker.SELF)
@@ -1034,10 +1217,16 @@ class GameWindow(
     }
 
     private fun buyByIndex(index: Int) {
-        val server = link ?: return
-        val entry = server.snapshot.shop.getOrNull(index) ?: return
+        val entry = shopCatalog.getOrNull(index) ?: return
         if (player.gold < entry.price) {
             showNotice("Не хватает золота", 2f)
+            return
+        }
+        val server = link
+        if (server == null) {
+            player.gold -= entry.price
+            localAmmo++
+            showNotice("Куплена пуля")
             return
         }
         val queued = server.offerBuy(entry.itemId, "Куплено: ${entry.name}", "Покупка не удалась")
@@ -1125,11 +1314,11 @@ class GameWindow(
         }
     }
 
-    /** Панель лавки: каталог с ценами; покупка — кликом или клавишами 1–7. */
+    /** Панель лавки: каталог с ценами; покупка — кликом или клавишами 1–8. */
     private fun drawShop(w: Float, h: Float) {
         val width = 350f
         val height = minOf(558f, h)
-        val rowHeight = minOf(55f, ((height - 140f) / 7f).coerceAtLeast(32f))
+        val rowHeight = minOf(55f, ((height - 140f) / shopCatalog.size.coerceAtLeast(1)).coerceAtLeast(32f))
         val x = w - width - 20f
         val y = ((h - height) / 2f).coerceAtLeast(0f)
         displayMessage?.let { text ->
@@ -1141,7 +1330,7 @@ class GameWindow(
         Ui.text("Лавка торговца", x + 16f, y + 12f, 24f, 1f, 0.84f, 0f)
         Ui.text("Золото: ${player.gold}", x + 16f, y + 48f, 17f, 1f, 0.84f, 0f)
 
-        val shop = link?.snapshot?.shop ?: emptyList()
+        val shop = shopCatalog
         if (shop.isEmpty()) {
             Ui.text("Каталог загружается...", x + 16f, y + 84f, 16f, 0.7f, 0.7f, 0.8f)
             return
@@ -1169,7 +1358,7 @@ class GameWindow(
 
 
     private fun spawnCreeps() {
-        for (slot in CreepCamp.slots) entities.add(CombatEntity().apply { spawn(slot) })
+        for (slot in CreepCamp.slots + Flintlock.bandit) entities.add(CombatEntity().apply { spawn(slot) })
     }
 
     private fun targetResolution(monitor: Long): GraphicsOptions.Resolution {

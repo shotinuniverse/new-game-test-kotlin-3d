@@ -108,6 +108,75 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `flintlock has one persistent chamber and reload consumes one purchased round`() {
+        val id = snapshot(exchange("JOIN")).selfId
+        exchange("LEAVE $id")
+        dbPlayers[id] = dbPlayers.getValue(id).copy(gold = 40)
+        snapshot(joinAs(id))
+        enterShop(id)
+        val purchase = snapshot(exchange("BUY $id 6"))
+        assertEquals(1, purchase.inventory.size)
+        assertEquals(35, purchase.players.single { it.id == id }.gold)
+        refuse("FIRE $id 0")
+        exchange("EQUIP $id PISTOL")
+        refuse("FIRE $id 0")
+        clock.addAndGet(600_000_000L)
+        val shot = snapshot(exchange("FIRE $id 0"))
+        assertTrue(!shot.players.single { it.id == id }.pistolLoaded)
+        assertEquals(1, shot.projectiles.size)
+        refuse("FIRE $id 0")
+        refuse("ATTACK $id")
+        exchange("LEAVE $id")
+        val joined = snapshot(joinAs(id))
+        assertTrue(!joined.players.single { it.id == id }.pistolLoaded)
+        assertEquals(1, joined.inventory.size)
+        exchange("EQUIP $id PISTOL")
+        clock.addAndGet(600_000_000L)
+        val reloading = snapshot(exchange("RELOAD $id"))
+        assertTrue(reloading.players.single { it.id == id }.reloadSeconds > 3f)
+        refuse("FIRE $id 0")
+        assertEquals(1, reloading.inventory.size)
+        clock.addAndGet(4_000_000_000L)
+        val loaded = snapshot(exchange("SNAPSHOT $id"))
+        assertTrue(loaded.players.single { it.id == id }.pistolLoaded)
+        assertTrue(loaded.inventory.isEmpty())
+        assertTrue(snapshot(exchange("FIRE $id 0")).combat.any { it.kind == game.shared.CombatKind.SHOT })
+        refuse("RELOAD $id")
+    }
+
+    @Test
+    fun `the bandit fires at range and changes to steel when approached`() {
+        val spawn = game.shared.Flintlock.bandit
+        val muzzle = game.shared.Flintlock.muzzle(game.shared.ShotPoint(
+            spawn.x, Terrain.walkingHeight(spawn.x, spawn.z), spawn.z))
+        fun playerAt(distance: Float): Long {
+            val candidate = listOf(spawn.x + distance to spawn.z, spawn.x - distance to spawn.z,
+                spawn.x to spawn.z + distance, spawn.x to spawn.z - distance).first { (x, z) ->
+                val y = Terrain.walkingHeight(x, z)
+                game.shared.Flintlock.clearLine(muzzle, game.shared.ShotPoint(x, y + 1.05f, z))
+            }
+            val (x, z) = candidate
+            val account = createAccount()
+            dbPlayers[account.id] = account.copy(x = x, y = Terrain.walkingHeight(x, z), z = z)
+            snapshot(joinAs(account.id))
+            return account.id
+        }
+        fun frame(id: Long): game.shared.WorldSnapshot {
+            clock.addAndGet(100_000_000L)
+            return snapshot(exchange("SNAPSHOT $id"))
+        }
+        val ranged = playerAt(5f)
+        val afterDraw = frame(ranged)
+        assertEquals(game.shared.Weapon.PISTOL, afterDraw.entities.single { it.id == spawn.id }.weapon)
+        val frames = List(9) { frame(ranged) }
+        assertTrue(frames.any { it.projectiles.isNotEmpty() })
+        assertTrue(frames.any { it.combat.any { event -> event.kind == game.shared.CombatKind.SHOT } })
+        val close = playerAt(1.25f)
+        assertEquals(game.shared.Weapon.SWORD, frame(close).entities.single { it.id == spawn.id }.weapon)
+        assertTrue(List(8) { frame(close) }.any { it.players.single { p -> p.id == close }.hp < 100 })
+    }
+
+    @Test
     fun `movement budget is independent of packet rate`() {
         val distances = listOf(10, 30, 120).map { rate ->
             val runner = snapshot(exchange("JOIN")).selfId
@@ -232,6 +301,7 @@ class GameExchangeTest {
     fun `camp keeps three stable slots and respawns only the fallen creep`() {
         val player = joinWithProgress()
         fun camp() = snapshot(exchange(GameProtocol.snapshotRequest(player))).entities
+            .filter { it.type == game.shared.WorldRules.CREEP_TYPE }
         val initial = camp()
         assertEquals(setOf(1000L, 1003L, 1004L), initial.map { it.id }.toSet())
         val target = initial.single { it.id == 1003L }
@@ -862,6 +932,7 @@ class GameExchangeTest {
                 Item(id = 3, name = "Зелье здоровья", type = "potion", price = 50),
                 Item(id = 4, name = "Кольцо", type = "ring", price = 200),
                 Item(id = 5, name = "Наставление о строении замков", type = "book_locks", price = 60),
+                Item(id = 6, name = "Пуля для пистолета", type = GameItems.PISTOL_AMMO, price = 5),
             )
             else -> error("$method is not stubbed: ${args?.contentToString()}")
         }

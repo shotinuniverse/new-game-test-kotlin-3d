@@ -23,6 +23,7 @@ object GameItems {
     const val ARMOR = "armor"
     const val SWORD = "sword"
     const val POTION = "potion"
+    const val PISTOL_AMMO = "pistol_ammo"
     const val RING = "ring"
 
     private val STATS = mapOf(
@@ -39,6 +40,7 @@ object GameItems {
         ARMOR -> "защита +5"
         SWORD -> "урон +10"
         POTION -> "лечит +50"
+        PISTOL_AMMO -> "Один выстрел из кремневого пистолета"
         RING -> "защ+2 урон+3 хп+20"
         else -> SkillBook.forItem(type)?.let { "Обучение • ${it.skill.title}" }.orEmpty()
     }

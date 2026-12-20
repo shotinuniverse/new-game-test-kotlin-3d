@@ -66,12 +66,28 @@ internal class BattleFeedback {
         Ui.text("Боевой журнал", x + 10f, y + 6f, 16f, 0.93f, 0.94f, 1f)
         entries.forEachIndexed { index, event ->
             val color = color(event.kind)
-            Ui.text("${label(event.kind)} ${event.amount}", x + 10f, y + 27f + index * 20f,
+            val text = if (event.amount > 0) "${label(event.kind)} ${event.amount}" else label(event.kind)
+            Ui.text(text, x + 10f, y + 27f + index * 20f,
                 15f, color.r, color.g, color.b)
         }
     }
 
     private fun drawEffect(event: CombatEvent, time: Float) {
+        if (event.kind == CombatKind.SHOT && time < 0.55f) {
+            val haze = time / 0.55f
+            glPointSize(if (time < 0.075f) 8f else 4f)
+            glBegin(GL_POINTS)
+            for (i in 0..7) {
+                val angle = i * (PI / 4)
+                val opacity = (1f - haze) * 0.78f
+                if (time < 0.075f) glColor4f(1f, 0.69f, 0.28f, opacity)
+                else glColor4f(0.66f, 0.63f, 0.58f, opacity)
+                glVertex3f(event.x + cos(angle).toFloat() * haze * 0.32f,
+                    event.y + haze * (0.18f + i * 0.014f), event.z + sin(angle).toFloat() * haze * 0.32f)
+            }
+            glEnd()
+            glPointSize(1f)
+        }
         if (event.kind == CombatKind.HEAL && time < 0.85f) {
             ring(event.x, event.y - 1.2f + time, event.z, 0.55f + time * 0.35f,
                 color(event.kind), 0.85f - time)
@@ -101,6 +117,7 @@ internal class BattleFeedback {
         CombatKind.CRITICAL -> "Критический удар"
         CombatKind.HEAL -> "Лечение"
         CombatKind.ABSORBED -> "Поглощено"
+        CombatKind.SHOT -> "Выстрел"
     }
 }
 
@@ -116,6 +133,7 @@ private object BattleSound {
             CombatKind.CRITICAL -> 190.0
             CombatKind.HEAL -> 535.0
             CombatKind.ABSORBED -> 380.0
+            CombatKind.SHOT -> 90.0
         }
         executor.execute {
             if (!available) return@execute

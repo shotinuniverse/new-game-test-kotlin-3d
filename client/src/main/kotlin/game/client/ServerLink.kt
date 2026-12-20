@@ -94,6 +94,18 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         pose.set(Pose(x, y, z, yaw, respawnCount, blocking))
     }
 
+    fun equipWeapon(weapon: game.shared.Weapon) {
+        actions.offer(Action(GameProtocol.equipRequest(selfId, weapon), ownRespawnCount()))
+    }
+
+    fun reloadPistol() {
+        actions.offer(Action(GameProtocol.reloadRequest(selfId), ownRespawnCount(), failureNote = "Перезарядка недоступна"))
+    }
+
+    fun firePistol(pitch: Float) {
+        actions.offer(Action(GameProtocol.fireRequest(selfId, pitch), ownRespawnCount()))
+    }
+
     fun attack(respawnCount: Int) {
         actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
     }

@@ -41,10 +41,16 @@ import game.shared.BellQuest
 import game.shared.QuestInteraction
 import game.shared.CreepCamp
 import game.shared.WorldRules
+import game.shared.Weapon
+import game.shared.Flintlock
+import game.shared.ShotPoint
+import game.shared.ShotTarget
+import game.shared.BanditArms
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -64,12 +70,14 @@ class GameWorld(
     private val inventoryRepo: InventoryRepository,
     private val purchaseRepo: PurchaseRequestRepository,
     private val objectRepo: WorldObjectRepository,
+    private val transactions: TransactionTemplate? = null,
 ) {
     private val lock = Any()
     private val players = LinkedHashMap<Long, SimPlayer>()
     private val sessionByPlayer = HashMap<Long, String>()
     private val random = SecureRandom()
-    private val creeps = CreepCamp.slots.map(::SimCreep)
+    private val creeps = (CreepCamp.slots + Flintlock.bandit).map(::SimCreep)
+    private val bullets = mutableListOf<FlyingShot>()
     private var nextCombatEvent = 0L
     private var chestOpen: Boolean? = null
     private val dirtyPositions = mutableSetOf<Long>()
@@ -218,6 +226,7 @@ class GameWorld(
             adventure = AdventureState(dbPlayer.questStep, dbPlayer.questCount),
             progress = CharacterProgress.decode(dbPlayer.characterProgress),
             wardrobe = Wardrobe(dbPlayer.wardrobe),
+            pistolLoaded = dbPlayer.pistolLoaded,
         )
         players[player.id] = player
         inventories[player.id] = items
@@ -262,7 +271,7 @@ class GameWorld(
         val player = activePlayer(playerId) ?: return null
         if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
         val now = clock()
-        player.guardAt = if (blocking) now else null
+        player.guardAt = if (blocking && player.weapon == Weapon.SWORD && now >= player.weaponReadyAt) now else null
         val elapsed = player.consumeMovementTime(now)
         val (nx, ny, nz) = WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget)
         updatePosition(player, nx, ny, nz, yaw)
@@ -297,23 +306,30 @@ class GameWorld(
 
     fun attack(playerId: Long, targetId: Long?): Boolean {
         val attacker = activePlayer(playerId) ?: return false
-        if (attacker.isDead || attacker.blocking(clock())) return false
+        val now = clock()
+        if (attacker.isDead || attacker.weapon != Weapon.SWORD || now < attacker.weaponReadyAt || attacker.blocking(now)) return false
 
         val creep = nearestCreep(attacker, ATTACK_RANGE, targetId) ?: return targetId == null
-        val now = clock()
         if (attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
         val damage = Leveling.attackDamage(attacker.level) + itemBonuses(attacker.id).damage +
             attacker.progress.meleeDamageBonus()
         val counter = attacker.counterAt?.let { now - it <= COUNTER_NANOS } == true
         val power = if (counter) damage + damage / 3 else damage
+        hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, counter)
+        attacker.lastAttackAt = now
+        attacker.counterAt = null
+        return true
+    }
+
+    private fun hitCreep(creep: SimCreep, attacker: SimPlayer, power: Int, skill: Skill, now: Long, counter: Boolean = false) {
         val dealt = minOf(creep.hp, power)
         if (creep.hp == dealt) {
             val quest = AdventureState(attacker.adventure.questStep, attacker.adventure.questCount)
-            quest.progress(QuestType.KILL, QuestTarget.CREEP)
+            if (!creep.bandit) quest.progress(QuestType.KILL, QuestTarget.CREEP)
             val lab = if (creep.slot.id == Laboratory.GUARDIAN &&
                 attacker.laboratory in Laboratory.UNSTARTED..Laboratory.BRIEFED) Laboratory.CABINET_UNLOCKED
                 else attacker.laboratory
-            val trained = attacker.progress.practice(Skill.ONE_HANDED, CharacterProgress.COMBAT_XP)
+            val trained = attacker.progress.practice(skill, CharacterProgress.COMBAT_XP)
             reward(attacker, CREEP_GOLD_REWARD, CREEP_XP_REWARD,
                 attacker.copy(adventure = quest, laboratory = lab, progress = trained))
             attacker.adventure = quest
@@ -323,9 +339,99 @@ class GameWorld(
         creep.hp -= dealt
         record(attacker, if (counter) CombatKind.CRITICAL else CombatKind.HIT, dealt,
             creep.x, Terrain.walkingHeight(creep.x, creep.z) + 0.85f, creep.z)
-        attacker.lastAttackAt = now
-        attacker.counterAt = null
-        return true
+    }
+
+    fun equip(id: Long, weapon: Weapon): Outcome {
+        val player = activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
+        if (player.isDead) return Outcome.Refused("Дождитесь возрождения")
+        if (player.weapon != weapon) {
+            player.weapon = weapon
+            player.weaponReadyAt = clock() + (Flintlock.DRAW_SECONDS * 1_000_000_000L).toLong()
+            player.reloadAt = null
+            player.guardAt = null
+            player.counterAt = null
+        }
+        return Outcome.Ok(snapshot(id))
+    }
+
+    fun reload(id: Long): Outcome {
+        val player = activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
+        val now = clock()
+        if (player.isDead || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
+            return Outcome.Refused("Пистолет ещё не готов")
+        if (player.pistolLoaded || player.reloadAt != null) return Outcome.Ok(snapshot(id))
+        if (ammo(id) == null) return Outcome.Refused("Нет пуль")
+        player.reloadAt = now + (Flintlock.reloadSeconds(player.progress.skillLevel(Skill.PISTOLS)) * 1_000_000_000L).toLong()
+        return Outcome.Ok(snapshot(id))
+    }
+
+    fun fire(id: Long, pitch: Float): Outcome {
+        val player = activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
+        if (player.isDead || player.weapon != Weapon.PISTOL || clock() < player.weaponReadyAt)
+            return Outcome.Refused("Пистолет ещё не готов")
+        if (!player.pistolLoaded) return Outcome.Refused("Пистолет не заряжен")
+        saveProgress(player.copy(pistolLoaded = false))
+        player.pistolLoaded = false
+        startShot(player.feet(), player.yaw, pitch,
+            Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)), player)
+        return Outcome.Ok(snapshot(id))
+    }
+
+    private fun ammo(id: Long) = inventories[id]?.firstOrNull { it.type == GameItems.PISTOL_AMMO }
+
+    private fun finishReloads(now: Long) {
+        for (player in players.values) {
+            val deadline = player.reloadAt ?: continue
+            if (now < deadline) continue
+            val round = ammo(player.id)
+            if (!player.isDead && round != null) {
+                val persist = {
+                    saveProgress(player.copy(pistolLoaded = true))
+                    inventoryRepo.deleteById(round.id)
+                }
+                if (transactions == null) persist() else transactions.executeWithoutResult { persist() }
+                inventories[player.id]?.remove(round)
+                player.pistolLoaded = true
+            }
+            player.reloadAt = null
+        }
+    }
+
+    private fun startShot(feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, shooter: SimPlayer?) {
+        val muzzle = Flintlock.muzzle(feet)
+        bullets += FlyingShot(Flintlock.fire(muzzle, yaw, pitch, spread), shooter)
+        for (observer in players.values) {
+            if (observer.feet().distanceSquared(muzzle) < 28f * 28f)
+                record(observer, CombatKind.SHOT, 0, muzzle.x, muzzle.y, muzzle.z)
+        }
+    }
+
+    private fun advanceShots(now: Long, dt: Float) {
+        if (bullets.isEmpty()) return
+        val hostileTargets = creeps.filterNot { it.isDead }.map {
+            ShotTarget(it.slot.id, it.feet(), if (it.bandit) 0.31f else 0.35f, if (it.bandit) 1.55f else 1.4f)
+        }
+        val playerTargets = players.values.filterNot { it.isDead }.map { ShotTarget(it.id, it.feet(), 0.31f, 1.5f) }
+        val iterator = bullets.iterator()
+        while (iterator.hasNext()) {
+            val shot = iterator.next()
+            val owner = shot.owner
+            if (owner != null && players[owner.id] !== owner) {
+                iterator.remove()
+                continue
+            }
+            val result = shot.projectile.advance(dt, if (owner == null) playerTargets else hostileTargets) ?: continue
+            iterator.remove()
+            val id = result.targetId ?: continue
+            val damage = Flintlock.damage(result.elapsed, owner == null)
+            if (owner == null) {
+                players[id]?.takeUnless { it.isDead }?.let { hurtPlayer(it, damage, now) }
+            } else {
+                creeps.firstOrNull { it.slot.id == id && !it.isDead }?.let {
+                    hitCreep(it, owner, damage, Skill.PISTOLS, now)
+                }
+            }
+        }
     }
 
     private fun record(
@@ -448,7 +554,7 @@ class GameWorld(
         if (level > updated.level) {
             updated.level = level
             updateMaxHp(updated)
-            updated.hp = updated.maxHp
+            if (!updated.isDead) updated.hp = updated.maxHp
         }
         saveProgress(updated)
         player.progress = updated.progress
@@ -565,6 +671,7 @@ class GameWorld(
             gold = player.gold,
             xp = player.xp,
             characterProgress = player.progress.encode(includeRighteousness = true),
+            pistolLoaded = player.pistolLoaded,
             wardrobe = player.wardrobe.code,
             questStep = player.adventure.questStep,
             questCount = player.adventure.questCount,
@@ -588,6 +695,7 @@ class GameWorld(
         dropExpired(now)
         respawnPlayers(now)
         savePositions(now)
+        finishReloads(now)
         updateCamp(now)
         pruneMovementLogs(now)
     }
@@ -613,13 +721,15 @@ class GameWorld(
     private fun updateCamp(now: Long) {
         val dt = lastTickAt?.let { ((now - it) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT) } ?: 0f
         lastTickAt = now
+        advanceShots(now, dt)
         for (creep in creeps) updateCreep(creep, now, dt)
     }
 
     private fun updateCreep(creep: SimCreep, now: Long, dt: Float) {
         if (creep.isDead) {
             if (now - creep.diedAt >= CREEP_RESPAWN_NANOS) {
-                creep.hp = CreepCamp.HP
+                creep.hp = creep.maxHp
+                creep.arms = BanditArms()
                 creep.navigation.reset()
                 creep.strikeAt = null
                 creep.x = creep.slot.x
@@ -646,10 +756,27 @@ class GameWorld(
         val target = players.values.asSequence()
             .filter { !it.isDead && sessionIsActive(it, now) }
             .map { it to distanceTo(it, creep.x, Terrain.walkingHeight(creep.x, creep.z), creep.z) }
-            .filter { (target, distance) -> distance <= target.progress.detectionRange(target.wardrobe.detectionRange).let { it * it } }
+            .filter { (target, distance) ->
+                val range = target.progress.detectionRange(target.wardrobe.detectionRange + if (creep.bandit) 1f else 0f)
+                distance <= range * range
+            }
             .minByOrNull { (_, distance) -> distance }
         val (player, distance) = target ?: run {
+            if (creep.bandit) creep.arms.update(dt, Float.POSITIVE_INFINITY, false)
             moveCreep(creep, creep.slot.x, creep.slot.z, CREEP_SPEED * dt)
+            return
+        }
+        if (creep.bandit) {
+            val origin = Flintlock.muzzle(creep.feet())
+            val goal = player.feet().let { it.copy(y = it.y + 1.05f) }
+            val clear = Flintlock.clearLine(origin, goal)
+            creep.yaw = atan2(player.x - creep.x, creep.z - player.z)
+            when (creep.arms.update(dt, sqrt(distance), clear)) {
+                BanditArms.Action.APPROACH -> moveCreep(creep, player.x, player.z, CREEP_SPEED * dt)
+                BanditArms.Action.SWING -> damagePlayer(player, creep, now)
+                BanditArms.Action.FIRE -> startShot(creep.feet(), creep.yaw, Flintlock.pitch(origin, goal), 0.14f, null)
+                BanditArms.Action.WAIT -> Unit
+            }
             return
         }
         if (distance <= CREEP_ATTACK_RANGE * CREEP_ATTACK_RANGE &&
@@ -682,7 +809,12 @@ class GameWorld(
             WorldRules.blockedDamage(damage, player.yaw, creep.x-player.x, creep.z-player.z) else 0
         if (blocked > 0 && player.progress.skillStage(Skill.ONE_HANDED) >= SkillStage.TRAINED) player.counterAt = now
         if (blocked > 0) record(player, CombatKind.ABSORBED, blocked, y = player.y + 1.75f)
-        val dealt = minOf(player.hp, damage - blocked)
+        hurtPlayer(player, damage - blocked, now, mitigated = true)
+    }
+
+    private fun hurtPlayer(player: SimPlayer, power: Int, now: Long, mitigated: Boolean = false) {
+        val damage = if (mitigated) power else maxOf(1, power - itemBonuses(player.id).defense - player.wardrobe.protection)
+        val dealt = minOf(player.hp, damage)
         if (dealt == 0) return
         record(player, CombatKind.HURT, dealt)
         val hp = player.hp - dealt
@@ -691,6 +823,7 @@ class GameWorld(
         if (hp == 0) {
             player.isDead = true
             player.guardAt = null
+            player.reloadAt = null
             player.diedAt = now
             player.respawnTimer = Leveling.RESPAWN_SECONDS
         }
@@ -722,6 +855,8 @@ class GameWorld(
                 player.lastAttackAt = null
                 player.respawnCount++
                 player.counterAt = null
+                player.weapon = Weapon.SWORD
+                player.weaponReadyAt = Long.MIN_VALUE
             }
         }
     }
@@ -786,16 +921,19 @@ class GameWorld(
                 wardrobe = player.wardrobe,
                 blocking = player.blocking(clock()),
                 bellQuest = player.bellQuest, laboratory = player.laboratory,
+                weapon = player.weapon, pistolLoaded = player.pistolLoaded,
+                reloadSeconds = player.reloadAt?.let { ((it - clock()) / 1_000_000_000f).coerceAtLeast(0f) } ?: 0f,
             )
         },
         entities = creeps.map { creep ->
             EntitySnapshot(
                 id = creep.slot.id,
                 x = creep.x, y = Terrain.walkingHeight(creep.x, creep.z), z = creep.z, yaw = creep.yaw,
-                type = WorldRules.CREEP_TYPE,
-                hp = creep.hp, maxHp = CreepCamp.HP,
+                type = if (creep.bandit) Flintlock.BANDIT_TYPE else WorldRules.CREEP_TYPE,
+                hp = creep.hp, maxHp = creep.maxHp,
                 isDead = creep.isDead,
-                windup = creep.strikeAt != null && !creep.isDead,
+                windup = (creep.strikeAt != null || creep.bandit && creep.arms.swinging) && !creep.isDead,
+                weapon = if (creep.bandit) creep.arms.weapon else Weapon.SWORD,
             )
         },
         chests = listOf(chest.copy(isOpen = isChestOpen())),
@@ -805,7 +943,10 @@ class GameWorld(
         adventure = players[selfId]?.let { it.adventure.snapshot() },
         combat = players[selfId]?.combat?.toList().orEmpty(),
         progress = players[selfId]?.progress,
+        projectiles = bullets.map { it.projectile.view() },
     )
+
+    private data class FlyingShot(val projectile: Flintlock.Projectile, val owner: SimPlayer?)
 
     private class SimItem(val id: Long, val itemId: Long, val type: String)
 
@@ -845,7 +986,12 @@ class GameWorld(
         var guardAt: Long? = null,
         var laboratory: Int = 0,
         var bellQuest: Int = 0,
+        var weapon: Weapon = Weapon.SWORD,
+        var pistolLoaded: Boolean = true,
+        var reloadAt: Long? = null,
+        var weaponReadyAt: Long = Long.MIN_VALUE,
     ) {
+        fun feet() = ShotPoint(x, y, z)
         fun blocking(now: Long) = !isDead && guardAt?.let { now - it in 0L..650_000_000L } == true
     }
 
@@ -854,7 +1000,11 @@ class GameWorld(
         var x = slot.x
         var z = slot.z
         var yaw = 0f
-        var hp = CreepCamp.HP
+        val bandit = slot == Flintlock.bandit
+        val maxHp = if (bandit) Flintlock.BANDIT_HP else CreepCamp.HP
+        var arms = BanditArms()
+        var hp = maxHp
+        fun feet() = ShotPoint(x, Terrain.walkingHeight(x, z), z)
         val isDead get() = hp == 0
         var lastAttackAt: Long? = null
         var diedAt = 0L

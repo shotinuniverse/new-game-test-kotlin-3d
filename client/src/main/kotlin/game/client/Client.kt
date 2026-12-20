@@ -8,7 +8,7 @@ import java.nio.file.Path
 
 fun main(args: Array<String>) {
     val options = Options.parse(args)
-    val endpoint = URI.create(
+    var endpoint = URI.create(
         options.url ?: "http://127.0.0.1:8080${GameProtocol.PATH}",
     )
     // Токен сессии выдаёт лаунчер после входа; клиент, запущенный без него, входит гостем
@@ -25,10 +25,11 @@ fun main(args: Array<String>) {
         return
     }
 
+    var activeToken = token
     var mainMenu = false
     val graphics = GraphicsOptions()
     while (true) {
-        val link = if (mainMenu) null else connect(endpoint, token).link
+        val link = if (mainMenu) null else connect(endpoint, activeToken, tokenStoreFor(endpoint)).link
         val window = GameWindow(link, mainMenu, graphics)
         val destination = try {
             link?.startSync()
@@ -40,6 +41,34 @@ fun main(args: Array<String>) {
             GameWindow.Destination.EXIT -> return
             GameWindow.Destination.MAIN_MENU -> mainMenu = true
             GameWindow.Destination.PLAY -> mainMenu = false
+            GameWindow.Destination.NETWORK -> {
+                val address = javax.swing.JOptionPane.showInputDialog(
+                    null, "Введите IP-адрес сервера в Radmin VPN или Hamachi и порт", "Игра по сети",
+                    javax.swing.JOptionPane.QUESTION_MESSAGE,
+                )
+                if (!address.isNullOrBlank()) {
+                    val selected = runCatching {
+                        val value = address.trim()
+                        val uri = URI.create(if (value.contains("://")) value else "http://$value")
+                        require(uri.scheme in listOf("http", "https") && uri.host != null && uri.userInfo == null)
+                        URI(uri.scheme, null, uri.host, if (uri.port == -1) 8080 else uri.port, GameProtocol.PATH, null, null)
+                    }.getOrNull()
+                    if (selected == null) {
+                        javax.swing.JOptionPane.showMessageDialog(null, "Некорректный адрес сервера")
+                    } else {
+                        val connection = connect(selected, null, tokenStoreFor(selected))
+                        if (connection.link == null) {
+                            javax.swing.JOptionPane.showMessageDialog(null,
+                                "Не удалось подключиться к $selected. Проверьте адрес и запуск сервера.")
+                        } else {
+                            connection.link.close()
+                            endpoint = selected
+                            activeToken = null
+                            mainMenu = false
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -137,3 +166,9 @@ private val guestTokenFile = Path.of(System.getProperty("user.home"), ".game-cli
 private fun loadSavedToken(store: Path): String? = runCatching {
     Files.readString(store).trim().takeIf { it.isNotEmpty() }
 }.getOrNull()
+
+private fun tokenStoreFor(endpoint: URI): Path {
+    val key = "${endpoint.scheme}_${endpoint.host}_${if (endpoint.port == -1) 8080 else endpoint.port}"
+        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+    return Path.of(System.getProperty("user.home"), ".game-client-session-$key")
+}

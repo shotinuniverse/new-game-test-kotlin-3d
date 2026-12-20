@@ -1,6 +1,9 @@
 package game.client
 
 import game.shared.Leveling
+import game.shared.Weapon
+import game.shared.Flintlock
+import game.shared.ShotPoint
 import game.shared.PlayerSnapshot
 import game.shared.Terrain
 import game.shared.WorldCollision
@@ -62,6 +65,23 @@ class Player {
     private var levelUpEffectTime = 0f
 
     // Атака
+    var weapon = Weapon.SWORD
+        private set
+    var pistolReloading = false
+    private var drawLeft = 0f
+    private var recoil = 0f
+    val weaponReady get() = drawLeft == 0f
+
+    fun equip(weapon: Weapon) {
+        if (this.weapon == weapon) return
+        this.weapon = weapon
+        drawLeft = Flintlock.DRAW_SECONDS
+        combo.reset()
+    }
+
+    fun shotAnimation() { recoil = 1f }
+    fun feet() = ShotPoint(position.x, position.y, position.z)
+
     internal val combo = SwordCombo()
     val attackCooldown get() = combo.cooldown
 
@@ -150,7 +170,7 @@ class Player {
         if (newLevel > level) {
             level = newLevel
             maxHp = Leveling.maxHp(level) + hpBonus
-            hp = maxHp
+            if (!isDead) hp = maxHp
             levelUpEffectTime = LEVEL_UP_EFFECT_TIME
         }
     }
@@ -181,6 +201,8 @@ class Player {
 
     fun applyServerState(saved: PlayerSnapshot) {
         wardrobe = saved.wardrobe
+        equip(saved.weapon)
+        pistolReloading = saved.reloadSeconds > 0f
         if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
         if (saved.respawnCount != respawnCount || (saved.isDead && !isDead)) {
             adoptPose(saved)
@@ -267,6 +289,8 @@ class Player {
     }
 
     fun updateAnimations(dt: Float) {
+        drawLeft = (drawLeft - dt).coerceAtLeast(0f)
+        recoil = (recoil - 6f * dt).coerceAtLeast(0f)
         if (remote) {
             remoteTarget?.let { target ->
                 val weight = 1f - kotlin.math.exp(-18f * dt)
@@ -560,7 +584,7 @@ class Player {
             glRotatef(90f, 0f, 0f, 1f)
             SkeletalAnimator.draw(model)
         } else {
-            SkeletalAnimator.draw(model, SwordModel::draw)
+            SkeletalAnimator.draw(model, if (weapon == Weapon.PISTOL) PistolModel::draw else SwordModel::draw)
         }
 
         // Кольцо повышения уровня расходится под ногами
@@ -720,7 +744,12 @@ class Player {
         }
         val rise = if (remote) { if (rising) 1f else 0f } else (0.5f + velocity.y / 9f).coerceIn(0f,1f)
         SkeletalAnimator.animate(model, state, if (remote) animTime * 4f else animTime, crouchAmount, landing, rise)
-        if (blocking && !isDead) SkeletalAnimator.block(model)
-        else SkeletalAnimator.attack(model, attackProgress, combo.stage, combo.linkedFromPrevious, combo.linking)
+        if (weapon == Weapon.SWORD) {
+            if (blocking && !isDead) SkeletalAnimator.block(model)
+            else SkeletalAnimator.attack(model, attackProgress, combo.stage, combo.linkedFromPrevious, combo.linking)
+        }
+        if (weapon == Weapon.PISTOL || drawLeft > 0f) {
+            SkeletalAnimator.readyWeapon(model, weapon, 1f - drawLeft / Flintlock.DRAW_SECONDS, pistolReloading, recoil)
+        }
     }
 }
