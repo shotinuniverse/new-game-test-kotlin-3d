@@ -2,6 +2,7 @@ package game.launcher
 
 import game.shared.ApiError
 import game.shared.GameApi
+import game.shared.GameProtocol
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Color
@@ -41,9 +42,13 @@ class LauncherWindow(
     private val runner = GameRunner(install, settings.gameEndpoint.toString(), log)
     private val updater = Updater(install, api)
 
-    // Оба поля читаются потоком интерфейса, а меняются рабочим — по одному значению за раз
+    // Поля читаются потоком интерфейса, а меняются рабочим — по одному значению за раз
     @Volatile
     private var version: String? = install.currentVersion()
+
+    /** Протокол установленной сборки из манифеста; после ручного обновления лаунчер ещё на старом jar. */
+    @Volatile
+    private var installedProtocol: Int? = null
 
     @Volatile
     private var account: Account? = null
@@ -198,11 +203,13 @@ class LauncherWindow(
             when (outcome) {
                 is UpdateOutcome.UpToDate -> {
                     version = outcome.manifest.version
+                    installedProtocol = outcome.manifest.protocol
                     notesText = listed(outcome.manifest.notes)
                 }
                 is UpdateOutcome.Installed -> {
                     val installed = outcome.manifest.version
                     version = installed
+                    installedProtocol = outcome.manifest.protocol
                     notesText = listed(outcome.manifest.notes)
                     // Пока работает прежний лаунчер — новую версию запускает он сам, а этот процесс выходит
                     if (!manual && !install.runsFrom(installed) && relaunch(install, installed, log)) exitProcess(0)
@@ -306,7 +313,7 @@ class LauncherWindow(
                     else -> {
                         account = null
                         setStatus("Сервер недоступен — игра запускается без сервера, прогресс не сохраняется", warning = true)
-                        play(null)
+                        play(null, checkProtocol = false)
                     }
                 }
             }
@@ -332,7 +339,7 @@ class LauncherWindow(
     }
 
     /** Запускает игру установленной версии; окно лаунчера прячется, пока игра открыта. */
-    private fun play(token: String?) {
+    private fun play(token: String?, checkProtocol: Boolean = true) {
         val installed = version
         if (installed == null) {
             setStatus("Игра не установлена: не удалось скачать обновление", warning = true)
@@ -342,6 +349,14 @@ class LauncherWindow(
         setStatus("Запускаем игру…", warning = false)
         background {
             try {
+                val mismatch = if (checkProtocol) protocolMismatch() else null
+                if (mismatch != null) {
+                    onUi {
+                        setBusy(false)
+                        setStatus(mismatch, warning = true)
+                    }
+                    return@background
+                }
                 val game = runner.start(installed, token)
                 onUi { isVisible = false }
                 val code = game.waitFor()
@@ -361,6 +376,13 @@ class LauncherWindow(
     }
 
     private fun installedLine() = version?.let { "Установлена версия $it" } ?: "Игра не установлена"
+
+    /** Сверяет протокол установленной игры с сервером до запуска. Сеть не блокирует офлайн. */
+    private fun protocolMismatch(): String? =
+        when (val check = checkProtocol(api, expectedLaunchProtocol(installedProtocol))) {
+            is ProtocolCheck.Mismatch -> check.reason
+            ProtocolCheck.Match, ProtocolCheck.Unreachable -> null
+        }
 
     /** Строки манифеста «что нового»; пустой список выходит и таким, чтобы не оставлять окно пустым. */
     private fun listed(notes: List<String>) = notes.joinToString("\n").ifEmpty { "К этой версии ничего не написано" }
@@ -410,4 +432,41 @@ class LauncherWindow(
         const val LOGIN = "login"
         const val PLAY = "play"
     }
+}
+
+/** Итог сверки протокола лаунчера с сервером перед запуском игры. */
+internal sealed interface ProtocolCheck {
+    data object Match : ProtocolCheck
+    data class Mismatch(val reason: String) : ProtocolCheck
+    data object Unreachable : ProtocolCheck
+}
+
+/**
+ * Протокол, с которым запускается установленная игра.
+ * Манифест важнее [GameProtocol.VERSION] процесса: после ручного обновления лаунчер ещё на старом jar.
+ */
+internal fun expectedLaunchProtocol(installedProtocol: Int?): Int =
+    installedProtocol ?: GameProtocol.VERSION
+
+/**
+ * Сверяет ожидаемый протокол установленной игры с ответом сервера.
+ * Расхождение и отказ сервера блокируют запуск; сетевой сбой оставляет офлайн доступным.
+ */
+internal fun checkProtocol(api: GameApi, expected: Int = GameProtocol.VERSION): ProtocolCheck = try {
+    val remote = api.protocol()
+    if (remote == expected) ProtocolCheck.Match
+    else ProtocolCheck.Mismatch(
+        "Сервер говорит на протоколе $remote, эта сборка — на $expected. Обновите игру.",
+    )
+} catch (error: ApiError) {
+    if (error.status == 404) ProtocolCheck.Mismatch("Сервер не сообщает версию протокола. Обновите сервер.")
+    else ProtocolCheck.Mismatch("Не удалось проверить протокол сервера: ${describe(error)}")
+} catch (error: IOException) {
+    if (error.message?.contains("bad protocol version") == true) {
+        ProtocolCheck.Mismatch("Не удалось проверить протокол сервера: ${describe(error)}")
+    } else {
+        ProtocolCheck.Unreachable
+    }
+} catch (_: Exception) {
+    ProtocolCheck.Unreachable
 }

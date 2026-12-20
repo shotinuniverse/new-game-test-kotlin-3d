@@ -63,14 +63,13 @@ class AuthTest {
         // Токен другого игрока не командует чужим именем
         val stranger = KeyValues.decode(post(GameApi.GUEST, "", 200))["token"]!!
         mvc.perform(
-            post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN)
-                .content(GameProtocol.poseRequest(playerId, 2f, 0f, 0f, 0f))
+            gamePost(GameProtocol.poseRequest(playerId, 2f, 0f, 0f, 0f))
                 .header("Authorization", GameApi.authorization(stranger)),
         ).andExpect(status().isUnauthorized)
 
         // Голый вход без секрета — это новый гость, а не аккаунт по одному id
         val bare = mvc.perform(
-            post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest()),
+            gamePost(GameProtocol.joinRequest()),
         ).andExpect(status().isOk).andReturn().response.contentAsString
         assertTrue(GameProtocol.parseSnapshot(bare).selfId != playerId)
     }
@@ -114,7 +113,7 @@ class AuthTest {
             .andExpect(status().isUnauthorized)
         // Отозванный токен не открывает и мир
         mvc.perform(
-            post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest())
+            gamePost(GameProtocol.joinRequest())
                 .header("Authorization", GameApi.authorization(token)),
         ).andExpect(status().isUnauthorized)
     }
@@ -154,9 +153,13 @@ class AuthTest {
             .andExpect(status().`is`(expected))
             .andReturn().response.contentAsString
 
+    private fun gamePost(message: String) =
+        post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN).content(message)
+            .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
+
     private fun exchangeGame(message: String, token: String): String =
         mvc.perform(
-            post(GameProtocol.PATH).contentType(MediaType.TEXT_PLAIN).content(message)
+            gamePost(message)
                 .header("Authorization", GameApi.authorization(token)),
         )
             .andExpect(status().isOk)
@@ -179,6 +182,7 @@ class AuthTest {
             "existsByUsernameIgnoreCase" -> dbPlayers.values.any {
                 it.username.equals(args!![0] as String, ignoreCase = true)
             }
+            "savePosition" -> 1
             else -> error("$method is not stubbed")
         }
     }

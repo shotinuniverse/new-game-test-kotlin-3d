@@ -7,12 +7,14 @@ data class UpdateManifest(
     val sha256: String,
     val size: Long,
     val notes: List<String> = emptyList(),
+    val protocol: Int? = null,
 ) {
     fun encode(): String = buildString {
         append("version=").append(version).append('\n')
         append("file=").append(file).append('\n')
         append("sha256=").append(sha256).append('\n')
         append("size=").append(size).append('\n')
+        protocol?.let { append("protocol=").append(it).append('\n') }
         for (note in notes) append("note=").append(note).append('\n')
     }
 
@@ -32,6 +34,7 @@ data class UpdateManifest(
                 sha256 = value("sha256"),
                 size = value("size").toLongOrNull() ?: throw IllegalArgumentException("Manifest has a bad size"),
                 notes = values.filter { it.first == "note" }.map { it.second },
+                protocol = values.firstOrNull { it.first == "protocol" }?.second?.toIntOrNull(),
             )
             require(SAFE_NAME.matches(manifest.version) && SAFE_NAME.matches(manifest.file)) {
                 "Manifest has an unsafe name"

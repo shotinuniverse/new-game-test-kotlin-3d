@@ -12,12 +12,12 @@ internal object AdventureHud {
 
     fun tracker(state: AdventureSnapshot, w: Float, points: Int?) {
         val x = w - 258f
-        Ui.rect(x, 79f, 246f, 77f, 0.035f, 0.055f, 0.09f, 0.88f)
-        Ui.rect(x, 79f, 3f, 77f, 0.92f, 0.71f, 0.32f, 1f)
-        Ui.text("J   ${FirstQuest.title}", x + 13f, 86f, 16f, 1f, 0.83f, 0.42f)
-        Ui.text(objectiveText(state), x + 13f, 108f, 14f, 0.93f, 0.95f, 1f)
+        Ui.rect(x, 102f, 246f, 77f, 0.035f, 0.055f, 0.09f, 0.88f)
+        Ui.rect(x, 102f, 3f, 77f, 0.92f, 0.71f, 0.32f, 1f)
+        Ui.text("J   ${FirstQuest.title}", x + 13f, 109f, 16f, 1f, 0.83f, 0.42f)
+        Ui.text(objectiveText(state), x + 13f, 131f, 14f, 0.93f, 0.95f, 1f)
         val label = points?.let { "K   Атрибуты     Очки: $it" } ?: "K   Атрибуты"
-        Ui.text(label, x + 13f, 131f, 15f, 0.65f, 0.84f, 1f)
+        Ui.text(label, x + 13f, 154f, 15f, 0.65f, 0.84f, 1f)
     }
 
     fun quest(state: AdventureSnapshot, w: Float, h: Float, bellStage: Int = 0) {

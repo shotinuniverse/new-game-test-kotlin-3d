@@ -8,6 +8,7 @@ import game.shared.PlayerSnapshot
 import game.shared.Terrain
 import game.shared.WorldCollision
 import game.shared.WorldRules
+import game.shared.CombatRules
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
@@ -24,9 +25,9 @@ class Player {
         const val JUMP_FORCE = 8.0f
         const val MOVE_SPEED = WorldCollision.WALK_SPEED
         const val SPRINT_MULTIPLIER = WorldCollision.SPRINT_MULTIPLIER
-        const val INTERACTION_RANGE = 3f
+        const val INTERACTION_RANGE = WorldRules.INTERACTION_RANGE
         const val CYLINDER_SLICES = 16
-        const val ATTACK_RANGE = 2.0f
+        const val ATTACK_RANGE = CombatRules.PLAYER_ATTACK_RANGE
         const val ATTACK_COOLDOWN = WorldRules.ATTACK_COOLDOWN
         // То же правило, что и на сервере, — см. Leveling.RESPAWN_SECONDS
         const val RESPAWN_TIME = Leveling.RESPAWN_SECONDS
@@ -138,8 +139,7 @@ class Player {
         if (isDead || blocking) return emptyList()
 
         // Урон растёт с уровнем и от предметов (меч, кольцо)
-        val baseDamage = Leveling.attackDamage(level) + damageBonus + skillBonus
-        val damage = if (critical) baseDamage + baseDamage / 3 else baseDamage
+        val damage = CombatRules.meleeDamage(level, damageBonus, skillBonus, critical)
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -155,7 +155,7 @@ class Player {
                     entity.isDead = true
                     entity.deathTime = 0f
                     // Опыт — сразу, а золото с крипа падает монетой (её подбирают на месте)
-                    gainXp(CombatEntity.XP_REWARD)
+                    gainXp(CombatRules.CREEP_XP_REWARD)
                 }
             }
         }
@@ -242,7 +242,7 @@ class Player {
 
     /** Урон по игроку: защита гасит его, но удар всегда снимает хотя бы 1. Возвращает снятое. */
     fun takeDamage(raw: Int, extraDefense: Int = 0, absorb: (Int) -> Int = { 0 }): Int {
-        val reduced = maxOf(1, raw - defense - extraDefense - wardrobe.protection)
+        val reduced = CombatRules.mitigatedDamage(raw, defense + extraDefense, wardrobe.protection)
         val dealt = minOf(hp, reduced - absorb(reduced))
         hp = maxOf(0, hp - dealt)
         return dealt

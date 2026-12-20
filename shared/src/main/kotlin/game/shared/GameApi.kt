@@ -31,8 +31,10 @@ class GameApi(
         const val LOGOUT = "/auth/logout"
         const val MANIFEST = "/update/manifest"
         const val DOWNLOAD = "/update/download"
+        const val PROTOCOL = GameProtocol.PROTOCOL_PATH
 
         private const val BEARER = "Bearer "
+        private val PROTOCOL_TIMEOUT = Duration.ofSeconds(5)
 
         fun authorization(token: String): String = BEARER + token
 
@@ -70,6 +72,12 @@ class GameApi(
 
     /** Что сейчас опубликовано на сервере. */
     fun manifest(): UpdateManifest = UpdateManifest.parse(text(GET(MANIFEST)))
+
+    /** Версия игрового протокола, на которой говорит сервер. */
+    fun protocol(): Int {
+        val body = text(GET(PROTOCOL, PROTOCOL_TIMEOUT)).trim()
+        return body.toIntOrNull() ?: throw IOException("Server sent a bad protocol version")
+    }
 
     /**
      * Скачивает опубликованный архив и передаёт его поток в [consume]. Архив читается целиком,
@@ -114,8 +122,8 @@ class GameApi(
             .header("Content-Type", "text/plain; charset=UTF-8")
             .POST(HttpRequest.BodyPublishers.ofString(body))
 
-    private fun GET(path: String): HttpRequest.Builder =
-        HttpRequest.newBuilder(server.resolve(path)).timeout(Duration.ofSeconds(30)).GET()
+    private fun GET(path: String, timeout: Duration = Duration.ofSeconds(30)): HttpRequest.Builder =
+        HttpRequest.newBuilder(server.resolve(path)).timeout(timeout).GET()
 }
 
 /** Считает прочитанные байты и сообщает их число: прогресс загрузки обновления. */

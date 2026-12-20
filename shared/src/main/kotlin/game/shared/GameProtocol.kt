@@ -128,8 +128,23 @@ sealed class ClientCommand {
 object GameProtocol {
     const val PATH = "/game"
 
+    /**
+     * Версия текстового протокола. Меняется вместе с раскладкой снимка или команд:
+     * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
+     */
+    const val VERSION = 1
+
+    /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
+    const val VERSION_HEADER = "X-Game-Protocol"
+
     /** Заголовок с секретом сессии. Без него команда от имени игрока не выполняется. */
     const val SESSION_HEADER = "X-Game-Session"
+
+    const val PROTOCOL_PATH = "/protocol"
+
+    fun protocolBody(): String = VERSION.toString()
+
+    fun protocolMatches(header: String?): Boolean = header?.toIntOrNull() == VERSION
 
     fun joinRequest(playerId: Long = 0): String =
         if (playerId == 0L) "JOIN" else "JOIN $playerId"
@@ -250,6 +265,9 @@ object GameProtocol {
     }
 
     fun encodeSnapshot(snapshot: WorldSnapshot): String = buildString {
+        append("V ")
+        append(VERSION)
+        append('\n')
         append(snapshot.selfId)
         for (player in snapshot.players) {
             append('\n')
@@ -355,7 +373,9 @@ object GameProtocol {
     fun parseSnapshot(message: String): WorldSnapshot {
         val lines = message.trim().lines().filter { it.isNotBlank() }
         require(lines.isNotEmpty()) { "Empty snapshot" }
-        val selfId = lines[0].toLongOrNull() ?: error("Snapshot id is not a number")
+        val version = snapshotVersion(lines[0])
+        require(version == VERSION) { "Snapshot protocol $version is not $VERSION" }
+        val selfId = lines.getOrNull(1)?.toLongOrNull() ?: error("Snapshot id is not a number")
         val players = mutableListOf<PlayerSnapshot>()
         val entities = mutableListOf<EntitySnapshot>()
         val chests = mutableListOf<ChestSnapshot>()
@@ -366,7 +386,7 @@ object GameProtocol {
         val projectiles = mutableListOf<ProjectileView>()
         var progress: CharacterProgress? = null
         val combat = mutableListOf<CombatEvent>()
-        for (line in lines.drop(1)) {
+        for (line in lines.drop(2)) {
             val parts = line.split(' ')
             if (parts.firstOrNull() == "A") {
                 require(parts.size == 15) { "Bad adventure line" }
@@ -461,6 +481,12 @@ object GameProtocol {
         }
         return WorldSnapshot(selfId, armed, entities, shop, inventory, chests, adventure, combat, progress, projectiles,
             supportsWeapons = selfId in gear || players.none { it.id == selfId })
+    }
+
+    private fun snapshotVersion(line: String): Int {
+        val parts = line.split(' ')
+        require(parts.size == 2 && parts[0] == "V") { "Snapshot has no protocol version" }
+        return parts[1].toIntOrNull() ?: error("Snapshot protocol is not a number")
     }
 
     private fun parseMove(parts: List<String>): ClientCommand.Move? {
