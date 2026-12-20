@@ -3,7 +3,6 @@ package game.server
 import game.server.auth.PasswordHash
 import game.server.auth.newSessionToken
 import game.server.entities.Inventory
-import game.server.entities.MovementLog
 import game.server.entities.Player
 import game.server.entities.PurchaseRequest
 import game.server.entities.PurchaseRequestKey
@@ -24,7 +23,6 @@ import game.shared.WorldSnapshot
 import game.shared.AdventureState
 import game.shared.CombatEvent
 import game.shared.CombatKind
-import game.shared.FirstQuest
 import game.shared.QuestTarget
 import game.shared.QuestType
 import game.shared.Attribute
@@ -41,15 +39,16 @@ import game.shared.BellQuest
 import game.shared.QuestInteraction
 import game.shared.CreepCamp
 import game.shared.WorldRules
+import game.shared.CombatRules
+import game.shared.AdventureRules
 import game.shared.Weapon
 import game.shared.Flintlock
 import game.shared.ShotPoint
 import game.shared.ShotTarget
 import game.shared.BanditArms
 import org.springframework.stereotype.Component
+import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.annotation.Transactional
-import org.springframework.transaction.support.TransactionSynchronization
-import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -57,6 +56,7 @@ import java.security.SecureRandom
 import java.time.Duration
 import java.time.ZonedDateTime
 import java.util.HexFormat
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.atan2
@@ -70,9 +70,21 @@ class GameWorld(
     private val inventoryRepo: InventoryRepository,
     private val purchaseRepo: PurchaseRequestRepository,
     private val objectRepo: WorldObjectRepository,
-    private val transactions: TransactionTemplate? = null,
+    transactionTemplate: TransactionTemplate? = null,
+    transactionManager: PlatformTransactionManager? = null,
 ) {
+    // Spring Boot не создаёт бин TransactionTemplate: в бою шаблон собирается из менеджера,
+    // иначе flush писал бы каждую строку своей транзакцией репозитория.
+    private val transactions = transactionTemplate ?: transactionManager?.let { TransactionTemplate(it) }
     private val lock = Any()
+    // Замок на владельца данных: медленная запись одного игрока не держит чужие flush'и.
+    private val persistOwnerLocks = HashMap<Long, Any>()
+    private val persistSignal = java.lang.Object()
+    private val persistWriterRunning = AtomicBoolean(false)
+    private var persistThread: Thread? = null
+    @Volatile private var persistRequested = false
+    @Volatile private var persistBusy = false
+    @Volatile private var lastPersistError: Exception? = null
     private val players = LinkedHashMap<Long, SimPlayer>()
     private val sessionByPlayer = HashMap<Long, String>()
     private val random = SecureRandom()
@@ -81,6 +93,18 @@ class GameWorld(
     private var nextCombatEvent = 0L
     private var chestOpen: Boolean? = null
     private val dirtyPositions = mutableSetOf<Long>()
+    private val dirtyProgress = mutableSetOf<Long>()
+    private val departed = mutableListOf<SimPlayer>()
+    private val pendingInventoryInserts = mutableListOf<Pair<Long, SimItem>>()
+    private val pendingInventoryDeletes = mutableListOf<Pair<Long, Long>>()
+    // Отрицательные id живут только до первой успешной записи: ноль столкнул бы две покупки
+    // и дал бы finishReloads списать патрон, который writePersistJob потом не удалит.
+    private var nextTempInvId = -1L
+    private val pendingPurchases = mutableListOf<PurchaseRequest>()
+    private val memoryPurchases = HashSet<PurchaseRequestKey>()
+    private var pendingChestOpen = false
+    private var positionCheckpointDue = false
+    private var logPruneBefore: ZonedDateTime? = null
     private var lastPositionSaveAt: Long? = null
     private val chest = ChestSnapshot(
         1001L, WorldCollision.CHEST.x, WorldCollision.CHEST.y, WorldCollision.CHEST.z, isOpen = false,
@@ -99,6 +123,23 @@ class GameWorld(
         shopCache ?: itemRepo.findAll()
             .map { SimShopItem(it.id, it.type, it.name, it.price) }
             .also { shopCache = it }
+
+    /** Каталог лавки и сундук читаются до замка мира: снимок и вход не ждут базу внутри симуляции. */
+    fun preloadPersistent() {
+        val catalog = shopCache ?: itemRepo.findAll().map { SimShopItem(it.id, it.type, it.name, it.price) }
+        val storedChest = chestOpen ?: objectRepo.isOpen(chest.id)
+        synchronized(lock) {
+            if (shopCache == null) shopCache = catalog
+            if (chestOpen == null) chestOpen = storedChest
+        }
+    }
+
+    /** Ключ покупки уже записан: повтор после обрыва не должен списать золото второй раз. */
+    fun purchaseRecorded(playerId: Long, requestKey: String): Boolean {
+        val key = PurchaseRequestKey(playerId, requestKey)
+        if (synchronized(lock) { key in memoryPurchases }) return true
+        return purchaseRepo.existsById(key)
+    }
 
     /** Общий замок тика и HTTP-команд: мир не пишут два потока сразу. */
     fun <T> locked(block: () -> T): T = synchronized(lock) { block() }
@@ -156,37 +197,13 @@ class GameWorld(
         data object Conflict : JoinResult
     }
 
-    @Transactional
     fun join(playerId: Long, token: String?): JoinResult {
-        val dbPlayer = when {
-            playerId != 0L -> {
-                val stored = playerRepo.findById(playerId).orElse(null) ?: return JoinResult.Unknown
-                if (!sameSecret(stored.sessionToken, token)) return JoinResult.Unauthorized
-                if (isJoined(playerId)) return JoinResult.Conflict
-                // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
-                if (playerId in players) leave(playerId)
-                stored
-            }
-            // Токен однозначно указывает на строку игрока: так в мир входит аккаунт из
-            // лаунчера и гость, чей секрет клиент сохранил. Неизвестный токен — отказ,
-            // иначе чужой или отозванный секрет молча открывал бы нового гостя.
-            token != null -> {
-                val stored = playerRepo.findBySessionToken(token) ?: return JoinResult.Unauthorized
-                if (isJoined(stored.id)) return JoinResult.Conflict
-                if (stored.id in players) leave(stored.id)
-                stored
-            }
-            // Быстрый вход без аккаунта. Username уникален всегда (в т.ч. после
-            // рестарта на постоянной БД), поэтому строится из времени, а nextId
-            // остаётся видимым номером displayName. Секрет сессии — единственное
-            // доказательство, что следующее окно — то же самое.
-            else -> playerRepo.save(Player(
-                username = "player_${System.nanoTime()}",
-                passwordHash = "",
-                displayName = "Player ${nextId++}",
-                sessionToken = newSessionToken(),
-            ))
+        preloadPersistent()
+        val loaded = loadJoiningPlayer(playerId, token)
+        if (loaded !is JoinLoad.Ready) {
+            return if (loaded is JoinLoad.Unknown) JoinResult.Unknown else JoinResult.Unauthorized
         }
+        val dbPlayer = loaded.player
         val session = dbPlayer.sessionToken ?: return JoinResult.Unauthorized
 
         // Инвентарь игрока из базы; бонусы к характеристикам выводятся из его предметов
@@ -194,6 +211,43 @@ class GameWorld(
         val items = inventoryRepo.findByPlayerId(dbPlayer.id).mapNotNull { row ->
             catalog.find { it.id == row.itemId }?.let { SimItem(row.id, it.id, it.type) }
         }.toMutableList()
+        return locked { attachJoined(dbPlayer, session, items) }
+    }
+
+    private sealed interface JoinLoad {
+        data class Ready(val player: Player) : JoinLoad
+        data object Unknown : JoinLoad
+        data object Unauthorized : JoinLoad
+    }
+
+    private fun loadJoiningPlayer(playerId: Long, token: String?): JoinLoad = when {
+        playerId != 0L -> {
+            val stored = playerRepo.findById(playerId).orElse(null) ?: return JoinLoad.Unknown
+            if (!sameSecret(stored.sessionToken, token)) JoinLoad.Unauthorized else JoinLoad.Ready(stored)
+        }
+        // Токен однозначно указывает на строку игрока: так в мир входит аккаунт из
+        // лаунчера и гость, чей секрет клиент сохранил. Неизвестный токен — отказ,
+        // иначе чужой или отозванный секрет молча открывал бы нового гостя.
+        token != null -> playerRepo.findBySessionToken(token)?.let { JoinLoad.Ready(it) } ?: JoinLoad.Unauthorized
+        // Быстрый вход без аккаунта. Username уникален всегда (в т.ч. после
+        // рестарта на постоянной БД), поэтому строится из времени, а nextId
+        // остаётся видимым номером displayName. Секрет сессии — единственное
+        // доказательство, что следующее окно — то же самое.
+        else -> {
+            val displayName = locked { "Player ${nextId++}" }
+            JoinLoad.Ready(playerRepo.save(Player(
+                username = "player_${System.nanoTime()}",
+                passwordHash = "",
+                displayName = displayName,
+                sessionToken = newSessionToken(),
+            )))
+        }
+    }
+
+    private fun attachJoined(dbPlayer: Player, session: String, items: MutableList<SimItem>): JoinResult {
+        if (isJoined(dbPlayer.id)) return JoinResult.Conflict
+        // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
+        if (dbPlayer.id in players) leave(dbPlayer.id)
         val maxHp = maxHpFor(dbPlayer.level, items)
         val hp = dbPlayer.hp.coerceIn(0, maxHp)
         val now = clock()
@@ -231,11 +285,9 @@ class GameWorld(
         players[player.id] = player
         inventories[player.id] = items
         sessionByPlayer[player.id] = session
-
         return JoinResult.Ok(snapshot(player.id), session)
     }
 
-    @Transactional
     fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         if (player.isDead) return snapshot(playerId)
@@ -258,15 +310,10 @@ class GameWorld(
             if (next.first == player.x) next = walk(player.x, nz)
         }
         updatePosition(player, next.first, next.second, next.third, yaw)
-        movementLogRepo.save(MovementLog(
-            playerId = playerId,
-            x = player.x, y = player.y, z = player.z, yaw = player.yaw
-        ))
 
         return snapshot(playerId)
     }
 
-    @Transactional
     fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?, blocking: Boolean = false): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
@@ -275,10 +322,6 @@ class GameWorld(
         val elapsed = player.consumeMovementTime(now)
         val (nx, ny, nz) = WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget)
         updatePosition(player, nx, ny, nz, yaw)
-        movementLogRepo.save(MovementLog(
-            playerId = playerId,
-            x = player.x, y = player.y, z = player.z, yaw = player.yaw
-        ))
 
         return snapshot(playerId)
     }
@@ -309,12 +352,12 @@ class GameWorld(
         val now = clock()
         if (attacker.isDead || attacker.weapon != Weapon.SWORD || now < attacker.weaponReadyAt || attacker.blocking(now)) return false
 
-        val creep = nearestCreep(attacker, ATTACK_RANGE, targetId) ?: return targetId == null
+        val creep = nearestCreep(attacker, CombatRules.PLAYER_ATTACK_RANGE, targetId) ?: return targetId == null
         if (attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
-        val damage = Leveling.attackDamage(attacker.level) + itemBonuses(attacker.id).damage +
-            attacker.progress.meleeDamageBonus()
         val counter = attacker.counterAt?.let { now - it <= COUNTER_NANOS } == true
-        val power = if (counter) damage + damage / 3 else damage
+        val power = CombatRules.meleeDamage(
+            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), counter,
+        )
         hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, counter)
         attacker.lastAttackAt = now
         attacker.counterAt = null
@@ -324,16 +367,12 @@ class GameWorld(
     private fun hitCreep(creep: SimCreep, attacker: SimPlayer, power: Int, skill: Skill, now: Long, counter: Boolean = false) {
         val dealt = minOf(creep.hp, power)
         if (creep.hp == dealt) {
-            val quest = AdventureState(attacker.adventure.questStep, attacker.adventure.questCount)
-            if (!creep.bandit) quest.progress(QuestType.KILL, QuestTarget.CREEP)
-            val lab = if (creep.slot.id == Laboratory.GUARDIAN &&
-                attacker.laboratory in Laboratory.UNSTARTED..Laboratory.BRIEFED) Laboratory.CABINET_UNLOCKED
-                else attacker.laboratory
-            val trained = attacker.progress.practice(skill, CharacterProgress.COMBAT_XP)
-            reward(attacker, CREEP_GOLD_REWARD, CREEP_XP_REWARD,
-                attacker.copy(adventure = quest, laboratory = lab, progress = trained))
-            attacker.adventure = quest
-            attacker.laboratory = lab
+            val kill = AdventureRules.afterCreepKill(
+                attacker.adventure, attacker.progress, attacker.laboratory,
+                creep.bandit, creep.slot.id == Laboratory.GUARDIAN, skill,
+            )
+            reward(attacker, kill.gold, kill.xp, attacker.copy(laboratory = kill.laboratory, progress = kill.progress))
+            attacker.laboratory = kill.laboratory
             creep.diedAt = now
         }
         creep.hp -= dealt
@@ -385,11 +424,8 @@ class GameWorld(
             if (now < deadline) continue
             val round = ammo(player.id)
             if (!player.isDead && round != null) {
-                val persist = {
-                    saveProgress(player.copy(pistolLoaded = true))
-                    inventoryRepo.deleteById(round.id)
-                }
-                if (transactions == null) persist() else transactions.executeWithoutResult { persist() }
+                saveProgress(player.copy(pistolLoaded = true))
+                queueInventoryDelete(player.id, round)
                 inventories[player.id]?.remove(round)
                 player.pistolLoaded = true
             }
@@ -444,7 +480,6 @@ class GameWorld(
         ))
     }
 
-    @Transactional
     fun dress(playerId: Long, wardrobe: Wardrobe): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Игрок не найден")
         if (player.isDead) return Outcome.Refused("Дождитесь возрождения")
@@ -467,7 +502,6 @@ class GameWorld(
         return Outcome.Ok(snapshot(playerId))
     }
 
-    @Transactional
     fun interact(playerId: Long, targetId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
@@ -475,10 +509,9 @@ class GameWorld(
             if (!GameItems.isNearMerchant(player.x, player.z) || kotlin.math.abs(player.y) > WorldRules.INTERACTION_RANGE) {
                 return Outcome.Refused("Торговец слишком далеко")
             }
-            if (player.adventure.progress(QuestType.TALK, QuestTarget.MERCHANT)) {
-                reward(player, FirstQuest.GOLD, FirstQuest.XP, player.copy(
-                    progress = player.progress.practice(Skill.ELOQUENCE, CharacterProgress.TASK_XP),
-                ))
+            val talk = AdventureRules.talkToMerchant(player.adventure, player.progress)
+            if (talk.completed) {
+                reward(player, talk.gold, talk.xp, player.copy(progress = talk.progress))
             } else saveProgress(player)
             return Outcome.Ok(snapshot(playerId))
         }
@@ -511,34 +544,14 @@ class GameWorld(
             return Outcome.Refused("Chest is out of reach")
         }
         if (isChestOpen()) return Outcome.Ok(snapshot(playerId))
-        if (objectRepo.open(chest.id)) {
-            val before = player.copy()
-            val questStep = player.adventure.questStep
-            val questCount = player.adventure.questCount
-            if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
-                    override fun afterCompletion(status: Int) {
-                        if (status == TransactionSynchronization.STATUS_COMMITTED) return
-                        chestOpen = null
-                        player.gold = before.gold
-                        player.xp = before.xp
-                        player.level = before.level
-                        player.maxHp = before.maxHp
-                        player.hp = before.hp
-                        player.adventure.questStep = questStep
-                        player.adventure.questCount = questCount
-                    }
-                })
-            }
-            player.adventure.progress(QuestType.COLLECT, QuestTarget.CHEST)
-            reward(player, CHEST_GOLD_REWARD, 0)
-        }
+        pendingChestOpen = true
+        player.adventure.progress(QuestType.COLLECT, QuestTarget.CHEST)
+        reward(player, CombatRules.CHEST_GOLD_REWARD, 0)
         chestOpen = true
         return Outcome.Ok(snapshot(playerId))
     }
 
-    private fun isChestOpen(): Boolean =
-        chestOpen ?: objectRepo.isOpen(chest.id).also { chestOpen = it }
+    private fun isChestOpen(): Boolean = chestOpen == true
 
     private fun distanceTo(player: SimPlayer, x: Float, y: Float, z: Float) =
         WorldRules.distanceSquared(x - player.x, y - player.y, z - player.z)
@@ -572,10 +585,9 @@ class GameWorld(
     }
 
     /** Купить товар у торговца: золото списывается, предмет кладётся в инвентарь (и в базу). */
-    @Transactional
     fun buy(playerId: Long, itemId: Long, requestKey: String? = null): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
-        if (requestKey != null && purchaseRepo.existsById(PurchaseRequestKey(playerId, requestKey))) {
+        if (requestKey != null && PurchaseRequestKey(playerId, requestKey) in memoryPurchases) {
             return Outcome.Ok(snapshot(playerId))
         }
         if (player.isDead) return Outcome.Refused("Player is dead")
@@ -583,28 +595,30 @@ class GameWorld(
         if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
         if (player.gold < item.price) return Outcome.Refused("Not enough gold")
 
-        val row = inventoryRepo.save(Inventory(playerId = playerId, itemId = item.id))
-        inventories.getOrPut(playerId) { mutableListOf() } += SimItem(row.id, item.id, item.type)
+        val row = SimItem(nextTempInvId--, item.id, item.type)
+        inventories.getOrPut(playerId) { mutableListOf() } += row
+        pendingInventoryInserts += playerId to row
         player.gold -= item.price
         val previousMaxHp = player.maxHp
         updateMaxHp(player)
         player.hp += player.maxHp - previousMaxHp
         saveProgress(player)
         if (requestKey != null) {
-            purchaseRepo.save(PurchaseRequest(PurchaseRequestKey(playerId, requestKey), item.id))
+            val key = PurchaseRequestKey(playerId, requestKey)
+            memoryPurchases += key
+            pendingPurchases += PurchaseRequest(key, item.id)
         }
         return Outcome.Ok(snapshot(playerId))
     }
 
     /** Использовать расходник (зелье) и сохранить восстановленное здоровье. */
-    @Transactional
     fun use(playerId: Long, invId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
         val item = inventories[playerId]?.find { it.id == invId } ?: return Outcome.Refused("No such item")
         SkillBook.forItem(item.type)?.let { book ->
             val studied = player.progress.read(book) ?: return Outcome.Refused("Эта книга уже прочитана")
-            inventoryRepo.deleteById(invId)
+            queueInventoryDelete(playerId, item)
             saveProgress(player.copy(progress = studied))
             player.progress = studied
             inventories[playerId]?.remove(item)
@@ -621,7 +635,6 @@ class GameWorld(
     }
 
     /** Продать предмет торговцу за половину цены. */
-    @Transactional
     fun sell(playerId: Long, invId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
@@ -635,7 +648,6 @@ class GameWorld(
     }
 
     /** Выбросить предмет — без возврата золота. */
-    @Transactional
     fun drop(playerId: Long, invId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         takeItem(playerId, invId) ?: return Outcome.Refused("No such item")
@@ -649,9 +661,30 @@ class GameWorld(
     private fun takeItem(playerId: Long, invId: Long): SimItem? {
         val items = inventories[playerId] ?: return null
         val item = items.find { it.id == invId } ?: return null
-        inventoryRepo.deleteById(invId)
+        queueInventoryDelete(playerId, item)
         items.remove(item)
         return item
+    }
+
+    /** Пока строки нет в базе, расход снимает отложенную вставку; иначе в очередь удаления идёт текущий id. */
+    private fun queueInventoryDelete(playerId: Long, item: SimItem) {
+        if (item.id > 0L) {
+            pendingInventoryDeletes += playerId to item.id
+            return
+        }
+        val pending = pendingInventoryInserts.indexOfFirst { (_, row) -> row === item }
+        if (pending >= 0) {
+            pendingInventoryInserts.removeAt(pending)
+            return
+        }
+        pendingInventoryDeletes += playerId to item.id
+    }
+
+    private fun remapInventoryDelete(from: Long, to: Long) {
+        for (i in pendingInventoryDeletes.indices) {
+            val (owner, id) = pendingInventoryDeletes[i]
+            if (id == from) pendingInventoryDeletes[i] = owner to to
+        }
     }
 
     /** Максимальное здоровье уровня плюс бонусы от предметов игрока. */
@@ -664,25 +697,10 @@ class GameWorld(
         if (player.hp > player.maxHp) player.hp = player.maxHp
     }
 
-    /** Записывает прогресс игрока (золото, опыт, уровень, здоровье) и его последнее положение в БД. */
+    /** Помечает прогресс игрока к записи после замка: золото, опыт, уровень, здоровье и поза. */
     private fun saveProgress(player: SimPlayer) {
-        val dbPlayer = playerRepo.findById(player.id).orElse(null) ?: return
-        playerRepo.save(dbPlayer.copy(
-            gold = player.gold,
-            xp = player.xp,
-            characterProgress = player.progress.encode(includeRighteousness = true),
-            pistolLoaded = player.pistolLoaded,
-            wardrobe = player.wardrobe.code,
-            questStep = player.adventure.questStep,
-            questCount = player.adventure.questCount,
-            bellQuest = player.bellQuest, laboratory = player.laboratory,
-            level = player.level,
-            hp = player.hp,
-            x = player.x,
-            y = player.y,
-            z = player.z,
-            yaw = player.yaw,
-        ))
+        dirtyProgress.add(player.id)
+        dirtyPositions.add(player.id)
     }
 
     /** Сохранённая координата, если она конечна и в пределах карты; иначе начало координат. */
@@ -694,10 +712,10 @@ class GameWorld(
         val now = clock()
         dropExpired(now)
         respawnPlayers(now)
-        savePositions(now)
+        markPositionCheckpoint(now)
         finishReloads(now)
         updateCamp(now)
-        pruneMovementLogs(now)
+        markLogPrune(now)
     }
 
     /** Молчащий игрок выходит из мира. Прогресс и секрет сессии в базе остаются. */
@@ -706,15 +724,10 @@ class GameWorld(
         for (id in stale) leave(id)
     }
 
-    private fun savePositions(now: Long) {
+    private fun markPositionCheckpoint(now: Long) {
         val last = lastPositionSaveAt
         if (last != null && now - last < POSITION_SAVE_INTERVAL_NANOS) return
-        val pending = dirtyPositions.iterator()
-        while (pending.hasNext()) {
-            val player = players.getValue(pending.next())
-            if (!player.isDead) playerRepo.savePosition(player.id, player.x, player.y, player.z, player.yaw)
-            pending.remove()
-        }
+        positionCheckpointDue = true
         lastPositionSaveAt = now
     }
 
@@ -747,7 +760,8 @@ class GameWorld(
                 creep.lastAttackAt = now
                 val victim = players[creep.victim]
                 if (victim != null && !victim.isDead && sessionIsActive(victim,now) &&
-                    distanceTo(victim,creep.x,Terrain.walkingHeight(creep.x,creep.z),creep.z) <= 1.7f*1.7f &&
+                    distanceTo(victim,creep.x,Terrain.walkingHeight(creep.x,creep.z),creep.z) <=
+                        CombatRules.GUARDIAN_STRIKE_RANGE * CombatRules.GUARDIAN_STRIKE_RANGE &&
                     creep.navigation.canReach(creep.x,creep.z,victim.x,victim.z))
                     damagePlayer(victim,creep,now,heavy = true)
             }
@@ -757,13 +771,15 @@ class GameWorld(
             .filter { !it.isDead && sessionIsActive(it, now) }
             .map { it to distanceTo(it, creep.x, Terrain.walkingHeight(creep.x, creep.z), creep.z) }
             .filter { (target, distance) ->
-                val range = target.progress.detectionRange(target.wardrobe.detectionRange + if (creep.bandit) 1f else 0f)
+                val range = target.progress.detectionRange(
+                    target.wardrobe.detectionRange + if (creep.bandit) CombatRules.BANDIT_DETECTION_BONUS else 0f,
+                )
                 distance <= range * range
             }
             .minByOrNull { (_, distance) -> distance }
         val (player, distance) = target ?: run {
             if (creep.bandit) creep.arms.update(dt, Float.POSITIVE_INFINITY, false)
-            moveCreep(creep, creep.slot.x, creep.slot.z, CREEP_SPEED * dt)
+            moveCreep(creep, creep.slot.x, creep.slot.z, CombatRules.CREEP_SPEED * dt)
             return
         }
         if (creep.bandit) {
@@ -772,19 +788,21 @@ class GameWorld(
             val clear = Flintlock.clearLine(origin, goal)
             creep.yaw = atan2(player.x - creep.x, creep.z - player.z)
             when (creep.arms.update(dt, sqrt(distance), clear)) {
-                BanditArms.Action.APPROACH -> moveCreep(creep, player.x, player.z, CREEP_SPEED * dt)
+                BanditArms.Action.APPROACH -> moveCreep(creep, player.x, player.z, CombatRules.CREEP_SPEED * dt)
                 BanditArms.Action.SWING -> damagePlayer(player, creep, now)
-                BanditArms.Action.FIRE -> startShot(creep.feet(), creep.yaw, Flintlock.pitch(origin, goal), 0.14f, null)
+                BanditArms.Action.FIRE -> startShot(
+                    creep.feet(), creep.yaw, Flintlock.pitch(origin, goal), CombatRules.BANDIT_SHOT_SPREAD, null,
+                )
                 BanditArms.Action.WAIT -> Unit
             }
             return
         }
-        if (distance <= CREEP_ATTACK_RANGE * CREEP_ATTACK_RANGE &&
+        if (distance <= CombatRules.CREEP_ATTACK_RANGE * CombatRules.CREEP_ATTACK_RANGE &&
             creep.navigation.canReach(creep.x,creep.z,player.x,player.z)) {
             if (creep.lastAttackAt?.let { now - it < CREEP_ATTACK_COOLDOWN_NANOS } != true) {
                 if (creep.slot.id == Laboratory.GUARDIAN) {
                     creep.victim = player.id
-                    creep.strikeAt = now + 750_000_000L
+                    creep.strikeAt = now + GUARDIAN_WINDUP_NANOS
                     creep.yaw = atan2(player.x-creep.x,creep.z-player.z)
                 } else {
                     damagePlayer(player, creep, now)
@@ -792,7 +810,7 @@ class GameWorld(
                 }
             }
         } else {
-            moveCreep(creep, player.x, player.z, CREEP_SPEED * dt)
+            moveCreep(creep, player.x, player.z, CombatRules.CREEP_SPEED * dt)
         }
     }
 
@@ -804,7 +822,9 @@ class GameWorld(
     }
 
     private fun damagePlayer(player: SimPlayer, creep: SimCreep, now: Long, heavy: Boolean = false) {
-        val damage = maxOf(1, (if (heavy) 18 else CREEP_ATTACK_DAMAGE) - itemBonuses(player.id).defense - player.wardrobe.protection)
+        val damage = CombatRules.mitigatedDamage(
+            CombatRules.creepHitDamage(heavy), itemBonuses(player.id).defense, player.wardrobe.protection,
+        )
         val blocked = if (!heavy && player.blocking(now))
             WorldRules.blockedDamage(damage, player.yaw, creep.x-player.x, creep.z-player.z) else 0
         if (blocked > 0 && player.progress.skillStage(Skill.ONE_HANDED) >= SkillStage.TRAINED) player.counterAt = now
@@ -813,7 +833,9 @@ class GameWorld(
     }
 
     private fun hurtPlayer(player: SimPlayer, power: Int, now: Long, mitigated: Boolean = false) {
-        val damage = if (mitigated) power else maxOf(1, power - itemBonuses(player.id).defense - player.wardrobe.protection)
+        val damage = if (mitigated) power else CombatRules.mitigatedDamage(
+            power, itemBonuses(player.id).defense, player.wardrobe.protection,
+        )
         val dealt = minOf(player.hp, damage)
         if (dealt == 0) return
         record(player, CombatKind.HURT, dealt)
@@ -861,20 +883,19 @@ class GameWorld(
         }
     }
 
-    /** Запись в лог движения идёт с каждой позой (до 20 в секунду на игрока), поэтому
-     * в постоянной базе записи старше [LOG_RETENTION] удаляются — не чаще раза в час. */
-    private fun pruneMovementLogs(now: Long) {
+    /** Старые строки лога движения удаляются не чаще раза в час, уже вне замка мира. */
+    private fun markLogPrune(now: Long) {
         val last = lastLogPruneAt
         if (last != null && now - last < LOG_PRUNE_INTERVAL_NANOS) return
-        movementLogRepo.deleteByCreatedAtBefore(ZonedDateTime.now().minus(LOG_RETENTION))
+        logPruneBefore = ZonedDateTime.now().minus(LOG_RETENTION)
         lastLogPruneAt = now
     }
 
-    @Transactional
     fun leave(playerId: Long): Boolean {
         val player = players.remove(playerId) ?: return false
         dirtyPositions.remove(playerId)
-        saveProgress(player)
+        dirtyProgress.remove(playerId)
+        departed += player.copy()
         inventories.remove(playerId)
         sessionByPlayer.remove(playerId)
         return true
@@ -900,13 +921,361 @@ class GameWorld(
 
     /** Память процесса пропала, база — нет. Так тест изображает аварийную остановку. */
     internal fun discardMemoryForTest() {
+        awaitPersistence()
+        flushPersistence()
         chestOpen = null
         dirtyPositions.clear()
+        dirtyProgress.clear()
+        departed.clear()
+        pendingInventoryInserts.clear()
+        pendingInventoryDeletes.clear()
+        pendingPurchases.clear()
+        memoryPurchases.clear()
+        pendingChestOpen = false
+        positionCheckpointDue = false
+        logPruneBefore = null
         lastPositionSaveAt = null
+        lastLogPruneAt = null
         players.clear()
         inventories.clear()
         sessionByPlayer.clear()
+        shopCache = null
     }
+
+    /** Фоновый писатель: тик и HTTP только будят его, запись в базу их не держит. */
+    fun startPersistenceWriter() {
+        if (!persistWriterRunning.compareAndSet(false, true)) return
+        persistThread = Thread(this::persistLoop, "game-persist").also { thread ->
+            thread.isDaemon = true
+            thread.start()
+        }
+    }
+
+    fun stopPersistenceWriter() {
+        if (persistWriterRunning.compareAndSet(true, false)) {
+            synchronized(persistSignal) { persistSignal.notifyAll() }
+            persistThread?.join(5_000)
+            persistThread = null
+        }
+        flushPersistence()
+    }
+
+    /** Будит писателя. Без фонового потока пишет сразу — так живут тесты без тикера. */
+    fun requestPersistence() {
+        if (!persistWriterRunning.get()) {
+            flushPersistence()
+            return
+        }
+        synchronized(persistSignal) {
+            persistRequested = true
+            persistSignal.notifyAll()
+        }
+    }
+
+    /**
+     * Ждёт записи изменений. С [playerId] — только данных этого игрока, не всей очереди:
+     * медленная база другого игрока или непрерывный поток тиков не задерживают ответ.
+     * Без аргумента ждёт, пока опустеет вся очередь.
+     */
+    fun awaitPersistence(playerId: Long? = null) {
+        if (playerId != null) {
+            if (!persistWriterRunning.get()) {
+                flushOwner(playerId)
+                return
+            }
+            requestPersistence()
+            flushOwner(playerId)
+            return
+        }
+        if (!persistWriterRunning.get()) {
+            flushPersistence()
+            return
+        }
+        requestPersistence()
+        synchronized(persistSignal) {
+            while (persistWriterRunning.get()) {
+                val pending = persistRequested || persistBusy || locked { hasPendingPersist() }
+                if (!pending) {
+                    lastPersistError?.let { throw it }
+                    return
+                }
+                val error = lastPersistError
+                if (error != null && !persistBusy && !persistRequested) throw error
+                persistSignal.wait(50)
+            }
+        }
+        flushPersistence()
+    }
+
+    /** Для JOIN по токену: узнать id аккаунта до ожидания его записи. */
+    fun awaitJoinPersistence(playerId: Long, token: String?): Long? {
+        val target = when {
+            playerId != 0L -> playerId
+            token != null -> playerRepo.findBySessionToken(token)?.id
+            else -> null
+        }
+        if (target != null) awaitPersistence(target)
+        return target
+    }
+
+    /** Пишет накопленные изменения в базу. Вызывать после [locked], не внутри него.
+     *  Границу транзакции держит [transactions]: коммит заканчивается до назначения id. */
+    fun flushPersistence() {
+        var firstError: Exception? = null
+        try {
+            for (owner in locked {
+                if (positionCheckpointDue && dirtyPositions.isEmpty()) positionCheckpointDue = false
+                pendingOwners()
+            }) {
+                try {
+                    flushOwner(owner)
+                } catch (error: Exception) {
+                    if (firstError == null) firstError = error else error.printStackTrace()
+                }
+            }
+        } finally {
+            synchronized(persistSignal) { persistSignal.notifyAll() }
+        }
+        firstError?.let { throw it }
+    }
+
+    private fun ownerLock(owner: Long): Any =
+        synchronized(persistOwnerLocks) { persistOwnerLocks.getOrPut(owner) { Any() } }
+
+    /** Один владелец = один игрок (или [GLOBAL_OWNER] для сундука и уборки лога). */
+    private fun flushOwner(owner: Long) {
+        synchronized(ownerLock(owner)) {
+            val job = locked { capturePersistJob(owner) } ?: return
+            try {
+                val write = { writePersistJob(job) }
+                if (transactions == null) write() else transactions.executeWithoutResult { write() }
+            } catch (error: Exception) {
+                locked { restorePersistJob(job) }
+                throw error
+            }
+            if (job.insertedIds.isNotEmpty()) {
+                locked {
+                    for ((item, id) in job.insertedIds) {
+                        val tempId = item.id
+                        item.id = id
+                        remapInventoryDelete(tempId, id)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistLoop() {
+        while (persistWriterRunning.get()) {
+            synchronized(persistSignal) {
+                if (!persistRequested && persistWriterRunning.get()) {
+                    persistSignal.wait(if (lastPersistError != null) 200L else 0L)
+                }
+                persistRequested = false
+            }
+            if (!persistWriterRunning.get()) break
+            persistBusy = true
+            try {
+                while (persistWriterRunning.get()) {
+                    flushPersistence()
+                    lastPersistError = null
+                    if (!locked { hasPendingPersist() }) break
+                }
+            } catch (error: Exception) {
+                lastPersistError = error
+                System.err.println("Game persist failed: ${error.message}")
+            } finally {
+                persistBusy = false
+                synchronized(persistSignal) { persistSignal.notifyAll() }
+            }
+        }
+    }
+
+    private fun hasPendingPersist(): Boolean =
+        dirtyProgress.isNotEmpty() || departed.isNotEmpty() ||
+            pendingInventoryInserts.isNotEmpty() || pendingInventoryDeletes.isNotEmpty() ||
+            pendingPurchases.isNotEmpty() || pendingChestOpen || logPruneBefore != null ||
+            positionCheckpointDue
+
+    private fun pendingOwners(): Set<Long> {
+        val owners = LinkedHashSet<Long>()
+        owners += dirtyProgress
+        owners += departed.map { it.id }
+        owners += pendingInventoryInserts.map { it.first }
+        owners += pendingInventoryDeletes.map { it.first }
+        owners += pendingPurchases.map { it.id.playerId }
+        if (positionCheckpointDue) owners += dirtyPositions
+        if (pendingChestOpen || logPruneBefore != null) owners += GLOBAL_OWNER
+        return owners
+    }
+
+    private fun capturePersistJob(owner: Long? = null): PersistJob? {
+        reconcilePendingInventory()
+        if (owner != null) return captureOwnerJob(owner)
+        val progressIds = dirtyProgress.toList()
+        val progress = progressIds.mapNotNull { id ->
+            (players[id] ?: departed.find { it.id == id })?.let(::progressWrite)
+        } + departed.filter { it.id !in progressIds }.map(::progressWrite)
+        val positions = if (!positionCheckpointDue) emptyList() else dirtyPositions.mapNotNull { id ->
+            val player = players[id] ?: return@mapNotNull null
+            if (player.isDead || id in dirtyProgress) null
+            else PositionWrite(player.id, player.x, player.y, player.z, player.yaw)
+        }
+        val inserts = pendingInventoryInserts.toList()
+        val deletes = pendingInventoryDeletes.toList()
+        val purchases = pendingPurchases.toList()
+        val openChest = pendingChestOpen
+        val pruneBefore = logPruneBefore
+        if (progress.isEmpty() && positions.isEmpty() && inserts.isEmpty() && deletes.isEmpty() &&
+            purchases.isEmpty() && !openChest && pruneBefore == null
+        ) {
+            if (positionCheckpointDue) {
+                dirtyPositions.clear()
+                positionCheckpointDue = false
+            }
+            return null
+        }
+        dirtyProgress.clear()
+        if (positionCheckpointDue) dirtyPositions.clear()
+        positionCheckpointDue = false
+        val leaving = departed.toList()
+        departed.clear()
+        pendingInventoryInserts.clear()
+        pendingInventoryDeletes.clear()
+        pendingPurchases.clear()
+        pendingChestOpen = false
+        logPruneBefore = null
+        return PersistJob(progress, positions, inserts, deletes, purchases, openChest, pruneBefore, leaving)
+    }
+
+    private fun captureOwnerJob(owner: Long): PersistJob? {
+        if (owner == GLOBAL_OWNER) {
+            val openChest = pendingChestOpen
+            val pruneBefore = logPruneBefore
+            if (!openChest && pruneBefore == null) return null
+            pendingChestOpen = false
+            logPruneBefore = null
+            return PersistJob(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), openChest, pruneBefore)
+        }
+        val wasDirtyProgress = owner in dirtyProgress
+        val departedPlayer = departed.find { it.id == owner }
+        val progress = when {
+            wasDirtyProgress -> (players[owner] ?: departedPlayer)?.let(::progressWrite)
+            departedPlayer != null -> progressWrite(departedPlayer)
+            else -> null
+        }
+        val checkpointDue = positionCheckpointDue
+        val position = if (checkpointDue && owner in dirtyPositions) {
+            val player = players[owner]
+            if (player != null && !player.isDead && !wasDirtyProgress) {
+                PositionWrite(player.id, player.x, player.y, player.z, player.yaw)
+            } else null
+        } else null
+        val inserts = pendingInventoryInserts.filter { it.first == owner }
+        val deletes = pendingInventoryDeletes.filter { it.first == owner }
+        val purchases = pendingPurchases.filter { it.id.playerId == owner }
+        if (checkpointDue && owner in dirtyPositions) {
+            dirtyPositions.remove(owner)
+            if (dirtyPositions.isEmpty()) positionCheckpointDue = false
+        }
+        if (progress == null && position == null && inserts.isEmpty() && deletes.isEmpty() && purchases.isEmpty()) {
+            return null
+        }
+        if (wasDirtyProgress) dirtyProgress.remove(owner)
+        val leaving = if (departedPlayer != null) {
+            departed.removeAll { it.id == owner }
+            listOf(departedPlayer)
+        } else emptyList()
+        if (inserts.isNotEmpty()) pendingInventoryInserts.removeAll { it.first == owner }
+        if (deletes.isNotEmpty()) pendingInventoryDeletes.removeAll { it.first == owner }
+        if (purchases.isNotEmpty()) pendingPurchases.removeAll { it.id.playerId == owner }
+        return PersistJob(
+            progress?.let(::listOf) ?: emptyList(),
+            position?.let(::listOf) ?: emptyList(),
+            inserts, deletes, purchases, false, null, leaving,
+        )
+    }
+
+    private fun restorePersistJob(job: PersistJob) {
+        val departedIds = job.departed.mapTo(HashSet()) { it.id }
+        dirtyProgress += job.progress.map { it.id }.filter { it in players || it !in departedIds }
+        dirtyPositions += job.positions.map { it.id }
+        val present = departed.mapTo(HashSet()) { it.id }
+        for (player in job.departed) {
+            if (player.id !in present && player.id !in players) departed += player
+        }
+        pendingInventoryInserts += job.inserts
+        pendingInventoryDeletes += job.deletes
+        pendingPurchases += job.purchases
+        if (job.openChest) pendingChestOpen = true
+        if (job.pruneBefore != null) logPruneBefore = job.pruneBefore
+        if (job.positions.isNotEmpty()) positionCheckpointDue = true
+    }
+
+    /** После неудачной записи вставка и расход одного временного id снова лежат в одной очереди. */
+    private fun reconcilePendingInventory() {
+        val cancelled = pendingInventoryInserts.mapNotNull { (_, item) ->
+            item.id.takeIf { tempId -> tempId < 0L && pendingInventoryDeletes.any { it.second == tempId } }
+        }.toHashSet()
+        if (cancelled.isEmpty()) return
+        pendingInventoryInserts.removeAll { (_, item) -> item.id in cancelled }
+        pendingInventoryDeletes.removeAll { it.second in cancelled }
+    }
+
+    private fun writePersistJob(job: PersistJob) {
+        for (row in job.progress) {
+            val dbPlayer = playerRepo.findById(row.id).orElse(null) ?: continue
+            playerRepo.save(dbPlayer.copy(
+                gold = row.gold,
+                xp = row.xp,
+                characterProgress = row.characterProgress,
+                pistolLoaded = row.pistolLoaded,
+                wardrobe = row.wardrobe,
+                questStep = row.questStep,
+                questCount = row.questCount,
+                bellQuest = row.bellQuest,
+                laboratory = row.laboratory,
+                level = row.level,
+                hp = row.hp,
+                x = row.x,
+                y = row.y,
+                z = row.z,
+                yaw = row.yaw,
+            ))
+        }
+        for (row in job.positions) {
+            playerRepo.savePosition(row.id, row.x, row.y, row.z, row.yaw)
+        }
+        for ((playerId, item) in job.inserts) {
+            val saved = inventoryRepo.save(Inventory(playerId = playerId, itemId = item.itemId))
+            job.insertedIds += item to saved.id
+        }
+        for ((_, id) in job.deletes) {
+            if (id > 0L) inventoryRepo.deleteById(id)
+        }
+        for (purchase in job.purchases) purchaseRepo.save(purchase)
+        if (job.openChest) objectRepo.open(chest.id)
+        job.pruneBefore?.let { movementLogRepo.deleteByCreatedAtBefore(it) }
+    }
+
+    private fun progressWrite(player: SimPlayer) = ProgressWrite(
+        id = player.id,
+        gold = player.gold,
+        xp = player.xp,
+        characterProgress = player.progress.encode(includeRighteousness = true),
+        pistolLoaded = player.pistolLoaded,
+        wardrobe = player.wardrobe.code,
+        questStep = player.adventure.questStep,
+        questCount = player.adventure.questCount,
+        bellQuest = player.bellQuest,
+        laboratory = player.laboratory,
+        level = player.level,
+        hp = player.hp,
+        x = player.x,
+        y = player.y,
+        z = player.z,
+        yaw = player.yaw,
+    )
 
     internal fun snapshot(selfId: Long) = WorldSnapshot(
         selfId = selfId,
@@ -948,7 +1317,40 @@ class GameWorld(
 
     private data class FlyingShot(val projectile: Flintlock.Projectile, val owner: SimPlayer?)
 
-    private class SimItem(val id: Long, val itemId: Long, val type: String)
+    private data class ProgressWrite(
+        val id: Long,
+        val gold: Int,
+        val xp: Int,
+        val characterProgress: String,
+        val pistolLoaded: Boolean,
+        val wardrobe: Int,
+        val questStep: Int,
+        val questCount: Int,
+        val bellQuest: Int,
+        val laboratory: Int,
+        val level: Int,
+        val hp: Int,
+        val x: Float,
+        val y: Float,
+        val z: Float,
+        val yaw: Float,
+    )
+
+    private data class PositionWrite(val id: Long, val x: Float, val y: Float, val z: Float, val yaw: Float)
+
+    private class PersistJob(
+        val progress: List<ProgressWrite>,
+        val positions: List<PositionWrite>,
+        val inserts: List<Pair<Long, SimItem>>,
+        val deletes: List<Pair<Long, Long>>,
+        val purchases: List<PurchaseRequest>,
+        val openChest: Boolean,
+        val pruneBefore: ZonedDateTime?,
+        val departed: List<SimPlayer> = emptyList(),
+        val insertedIds: MutableList<Pair<SimItem, Long>> = mutableListOf(),
+    )
+
+    private class SimItem(var id: Long, val itemId: Long, val type: String)
 
     private class SimShopItem(val id: Long, val type: String, val name: String, val price: Int)
 
@@ -1013,6 +1415,8 @@ class GameWorld(
     }
 
     private companion object {
+        // Игроки получают id >= 1, поэтому 0 — владелец общих данных (сундук и уборка лога)
+        const val GLOBAL_OWNER = 0L
         const val TURN_SPEED = 1.5f
         const val MAX_DT = 0.1f
         const val POSITION_SAVE_INTERVAL_NANOS = 5_000_000_000L
@@ -1021,18 +1425,12 @@ class GameWorld(
         const val LIMIT = WorldCollision.MAP_LIMIT
 
         // Здоровье и урон игрока растут с уровнем — см. Leveling
-        const val ATTACK_RANGE = 2.0f
         val ATTACK_COOLDOWN_NANOS = (WorldRules.ATTACK_COOLDOWN * 1_000_000_000L).toLong()
 
-        const val CREEP_SPEED = 2.5f
-        const val CREEP_ATTACK_DAMAGE = 10
-        const val CREEP_ATTACK_RANGE = 1.5f
-        const val CREEP_ATTACK_COOLDOWN_NANOS = 1_000_000_000L
+        val CREEP_ATTACK_COOLDOWN_NANOS = (CombatRules.CREEP_ATTACK_COOLDOWN * 1_000_000_000L).toLong()
         const val CREEP_RESPAWN_NANOS = CreepCamp.RESPAWN_SECONDS * 1_000_000_000L
-        const val COUNTER_NANOS = 1_200_000_000L
-        const val CREEP_GOLD_REWARD = 15
-        const val CREEP_XP_REWARD = 25
-        const val CHEST_GOLD_REWARD = 50
+        val COUNTER_NANOS = (CombatRules.COUNTER_SECONDS * 1_000_000_000L).toLong()
+        val GUARDIAN_WINDUP_NANOS = (CombatRules.GUARDIAN_WINDUP_SECONDS * 1_000_000_000L).toLong()
 
         // Лог движения хранится сутки, уборка — не чаще раза в час
         const val LOG_PRUNE_INTERVAL_NANOS = 3_600_000_000_000L

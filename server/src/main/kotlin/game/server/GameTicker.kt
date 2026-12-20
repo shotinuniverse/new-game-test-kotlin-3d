@@ -14,6 +14,7 @@ class GameTicker(private val world: GameWorld) {
     private val thread = Thread(this::loop, "game-tick")
 
     init {
+        world.startPersistenceWriter()
         thread.isDaemon = true
         thread.start()
     }
@@ -23,6 +24,7 @@ class GameTicker(private val world: GameWorld) {
             val started = System.nanoTime()
             try {
                 world.locked { world.updateWorld() }
+                world.requestPersistence()
             } catch (error: Exception) {
                 System.err.println("Game tick failed: ${error.message}")
             }
@@ -41,6 +43,7 @@ class GameTicker(private val world: GameWorld) {
     fun stop() {
         running.set(false)
         thread.interrupt()
+        world.stopPersistenceWriter()
     }
 
     private companion object {

@@ -131,11 +131,15 @@ internal fun connect(endpoint: URI, token: String?, tokenStore: Path = guestToke
         return offline("server refused the guest session")
     } catch (error: Exception) {
         return offline(
-            if (error is GameResponseException && error.status == 409) {
-                // Аккаунт уже в мире: например, прошлое окно игры закрылось аварийно меньше 30 секунд назад
-                "this account is already in the game"
-            } else {
-                "server is unavailable (${error.message})"
+            when {
+                error is GameResponseException && error.status == 409 ->
+                    // Аккаунт уже в мире: например, прошлое окно игры закрылось аварийно меньше 30 секунд назад
+                    "this account is already in the game"
+                error is GameResponseException && error.status == 426 ->
+                    "game protocol does not match the server"
+                error.message?.contains("protocol", ignoreCase = true) == true ->
+                    "game protocol does not match the server"
+                else -> "server is unavailable (${error.message})"
             },
         )
     }

@@ -39,8 +39,9 @@ class GameApiTest {
                     else -> respond(401, "Unauthorized")
                 }
                 GameApi.LOGOUT -> respond(200, "OK")
+                GameApi.PROTOCOL -> respond(200, GameProtocol.protocolBody())
                 GameApi.MANIFEST ->
-                    respond(200, "version=1.2\nfile=game-1.2.zip\nsha256=abc\nsize=3\nnote=first\nnote=second\n")
+                    respond(200, "version=1.2\nfile=game-1.2.zip\nsha256=abc\nsize=3\nprotocol=1\nnote=first\nnote=second\n")
                 GameApi.DOWNLOAD -> respond(200, "abc")
                 else -> respond(404, "No such path")
             }
@@ -88,7 +89,13 @@ class GameApiTest {
     @Test
     fun `manifest is parsed with its notes`() {
         val manifest = api.manifest()
-        assertEquals(UpdateManifest("1.2", "game-1.2.zip", "abc", 3, listOf("first", "second")), manifest)
+        assertEquals(UpdateManifest("1.2", "game-1.2.zip", "abc", 3, listOf("first", "second"), protocol = 1), manifest)
+    }
+
+    @Test
+    fun `protocol version is read from the server`() {
+        assertEquals(GameProtocol.VERSION, api.protocol())
+        assertEquals(GameApi.PROTOCOL, calls.last().path)
     }
 
     @Test
@@ -122,7 +129,7 @@ class GameApiTest {
 
     @Test
     fun `manifest round trip and unsafe names`() {
-        val manifest = UpdateManifest("1.2", "game-1.2.zip", "abc", 3, listOf("одна", "две"))
+        val manifest = UpdateManifest("1.2", "game-1.2.zip", "abc", 3, listOf("одна", "две"), protocol = 1)
         assertEquals(manifest, UpdateManifest.parse(manifest.encode()))
 
         assertFailsWith<IllegalArgumentException> {

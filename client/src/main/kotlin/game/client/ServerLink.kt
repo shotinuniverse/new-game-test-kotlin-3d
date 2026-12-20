@@ -261,6 +261,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     private fun tryReconnect(error: Exception): Boolean {
         if (sessionToken == null || selfId <= 0) return false
         if (error is GameResponseException && error.status != 400) return false
+        if (error.message?.contains("protocol", ignoreCase = true) == true) return false
         val now = System.nanoTime()
         if (now < reconnectNotBefore) return false
         reconnectNotBefore = now + 1_000_000_000L
@@ -279,12 +280,17 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             .timeout(Duration.ofSeconds(5))
             .header("Authorization", GameApi.authorization(token))
             .header("Content-Type", "text/plain; charset=UTF-8")
+            .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
         sessionToken?.let { builder.header(GameProtocol.SESSION_HEADER, it) }
         val request = builder.POST(HttpRequest.BodyPublishers.ofString(message)).build()
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         response.headers().firstValue(GameProtocol.SESSION_HEADER).ifPresent { sessionToken = it }
         if (response.statusCode() != 200) {
             throw GameResponseException(response.statusCode(), response.body())
+        }
+        val remote = response.headers().firstValue(GameProtocol.VERSION_HEADER).orElse(null)
+        if (!GameProtocol.protocolMatches(remote)) {
+            throw GameResponseException(426, "Protocol ${GameProtocol.VERSION} required")
         }
         return response.body()
     }

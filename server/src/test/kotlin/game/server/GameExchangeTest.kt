@@ -18,17 +18,27 @@ import game.shared.Attribute
 import game.shared.Skill
 import game.shared.Leveling
 import game.shared.Terrain
+import game.shared.Weapon
 import game.shared.WorldCollision
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.time.ZonedDateTime
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.springframework.http.MediaType
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.TransactionStatus
+import org.springframework.transaction.support.SimpleTransactionStatus
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.test.web.servlet.ResultActions
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
@@ -53,6 +63,10 @@ class GameExchangeTest {
     // JOIN входит этим игроком вместо нового гостя; null — тест просит свежего гостя
     private var joining: Long? = null
 
+    private var failPlayerSave = false
+    private var playerSaveEntered: CountDownLatch? = null
+    private var blockPlayerSave: CountDownLatch? = null
+    private var blockedPlayerSaveId: Long? = null
     private var storedChestOpen = false
     private val objects = Mockito.mock(WorldObjectRepository::class.java).also {
         Mockito.doAnswer { storedChestOpen }.`when`(it).isOpen(1001L)
@@ -256,15 +270,31 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `commands without the matching protocol version are rejected`() {
+        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("JOIN"))
+            .andExpect(status().isUpgradeRequired)
+        mvc.perform(
+            post("/game").contentType(MediaType.TEXT_PLAIN).content("JOIN")
+                .header(GameProtocol.VERSION_HEADER, "0"),
+        ).andExpect(status().isUpgradeRequired)
+        mvc.perform(get(GameProtocol.PROTOCOL_PATH))
+            .andExpect(status().isOk)
+            .andExpect { result ->
+                assertEquals(GameProtocol.protocolBody(), result.response.contentAsString)
+                assertEquals(GameProtocol.VERSION.toString(), result.response.getHeader(GameProtocol.VERSION_HEADER))
+            }
+    }
+
+    @Test
     fun `commands without a session are rejected`() {
         val me = snapshot(exchange("JOIN")).selfId
         // Свой id без подписи ничего не даёт: так было до сессий, когда хватало одного числа
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.moveRequest(me, 1, 0, 0)))
+        mvc.perform(gamePost(GameProtocol.moveRequest(me, 1, 0, 0)))
             .andExpect(status().isUnauthorized)
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.leaveRequest(me)))
+        mvc.perform(gamePost(GameProtocol.leaveRequest(me)))
             .andExpect(status().isUnauthorized)
         // Разобранная команда отклоняется и без сессии
-        mvc.perform(post("/game").contentType(MediaType.TEXT_PLAIN).content("HELLO"))
+        mvc.perform(gamePost("HELLO"))
             .andExpect(status().isBadRequest)
         refuse("MOVE 1 2 0 0")
         refuse("STATE 1 90 500 999")
@@ -277,8 +307,7 @@ class GameExchangeTest {
         val stranger = snapshot(exchange("JOIN")).selfId
 
         val response = mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN)
-                .content(GameProtocol.poseRequest(me, 1f, 0f, 0f, 0f))
+            gamePost(GameProtocol.poseRequest(me, 1f, 0f, 0f, 0f))
                 .header(GameProtocol.SESSION_HEADER, tokens.getValue(stranger)),
         ).andExpect(status().isUnauthorized).andReturn().response
         // Свой секрет в ответе не приходит: узнать его через чужой id нельзя
@@ -398,15 +427,185 @@ class GameExchangeTest {
 
         clock.addAndGet(5_000_000_000L)
         world.updateWorld()
+        world.flushPersistence()
         world.discardMemoryForTest()
         assertEquals(moved, snapshot(joinAs(id)).players.single { it.id == id })
+    }
+
+    @Test
+    fun `a failed leave flush keeps departed progress for the next write`() {
+        val id = snapshot(exchange("JOIN")).selfId
+        clock.addAndGet(500_000_000L)
+        val moved = snapshot(exchange("POSE $id 2 0 0 0.5 0")).players.single { it.id == id }
+        assertNotEquals(0f, moved.x)
+        val storedX = dbPlayers.getValue(id).x
+        val storedGold = dbPlayers.getValue(id).gold
+        val storedHp = dbPlayers.getValue(id).hp
+
+        failPlayerSave = true
+        world.locked { world.leave(id) }
+        assertThrows(IllegalStateException::class.java) { world.flushPersistence() }
+        assertEquals(storedX, dbPlayers.getValue(id).x)
+        assertEquals(storedGold, dbPlayers.getValue(id).gold)
+        assertEquals(storedHp, dbPlayers.getValue(id).hp)
+
+        failPlayerSave = false
+        world.flushPersistence()
+        assertEquals(moved.x, dbPlayers.getValue(id).x, 0.001f)
+        assertEquals(moved.gold, dbPlayers.getValue(id).gold)
+        assertEquals(moved.hp, dbPlayers.getValue(id).hp)
+
+        world.discardMemoryForTest()
+        val rejoined = snapshot(joinAs(id)).players.single { it.id == id }
+        assertEquals(moved.x, rejoined.x, 0.001f)
+        assertEquals(moved.gold, rejoined.gold)
+        assertEquals(moved.hp, rejoined.hp)
+    }
+
+    @Test
+    fun `a failed commit restores the persist queue and leaves inventory ids unassigned`() {
+        val commits = CommitProbe()
+        val txWorld = GameWorld(
+            playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(), objects,
+            TransactionTemplate(commits),
+        ).also { it.setClockForTest(clock::get) }
+        val id = nextPlayerId.incrementAndGet()
+        val shopZ = GameItems.MERCHANT_Z - 1.1f
+        dbPlayers[id] = Player(
+            id = id, username = "commit-$id", passwordHash = "", displayName = "commit-$id",
+            gold = 200, hp = 100, sessionToken = "secret-$id",
+            x = GameItems.MERCHANT_X, y = Terrain.walkingHeight(GameItems.MERCHANT_X, shopZ), z = shopZ,
+        )
+        assertTrue(txWorld.join(id, "secret-$id") is GameWorld.JoinResult.Ok)
+        txWorld.flushPersistence()
+
+        commits.failCommit = true
+        val storedGold = dbPlayers.getValue(id).gold
+        val bought = txWorld.locked { txWorld.buy(id, 1) }
+        assertTrue(bought is GameWorld.Outcome.Ok)
+        assertTrue(txWorld.locked { txWorld.snapshot(id) }.inventory.single().invId < 0L)
+
+        assertThrows(IllegalStateException::class.java) { txWorld.flushPersistence() }
+        assertEquals(storedGold, dbPlayers.getValue(id).gold)
+        assertTrue(dbInventory.values.none { it.playerId == id })
+        assertTrue(txWorld.locked { txWorld.snapshot(id) }.inventory.single().invId < 0L)
+
+        commits.failCommit = false
+        txWorld.flushPersistence()
+        val saved = txWorld.locked { txWorld.snapshot(id) }.inventory.single()
+        assertTrue(saved.invId > 0L)
+        assertEquals(saved.invId, dbInventory.keys.single { dbInventory.getValue(it).playerId == id })
+        assertEquals(100, dbPlayers.getValue(id).gold)
+    }
+
+    @Test
+    fun `a reload before persist consumes a newly bought round without leaving a database row`() {
+        val id = joinWithProgress(gold = 40)
+        enterShop(id)
+        world.locked { world.equip(id, Weapon.PISTOL) }
+        clock.addAndGet(600_000_000L)
+        world.locked { world.fire(id, 0f) }
+        world.flushPersistence()
+
+        val first = world.locked { world.buy(id, 6) }
+        val second = world.locked { world.buy(id, 6) }
+        assertTrue(first is GameWorld.Outcome.Ok)
+        assertTrue(second is GameWorld.Outcome.Ok)
+        val pending = world.locked { world.snapshot(id) }.inventory
+        assertEquals(2, pending.size)
+        assertTrue(pending.all { it.invId < 0L })
+        assertEquals(2, pending.map { it.invId }.toSet().size)
+        assertTrue(dbInventory.values.none { it.playerId == id })
+
+        world.locked { world.reload(id) }
+        clock.addAndGet(4_000_000_000L)
+        world.locked { world.updateWorld() }
+        assertEquals(1, world.locked { world.snapshot(id) }.inventory.size)
+
+        world.flushPersistence()
+        assertEquals(1, dbInventory.values.count { it.playerId == id })
+        val kept = world.locked { world.snapshot(id) }.inventory.single()
+        assertTrue(kept.invId > 0L)
+        assertEquals(kept.invId, dbInventory.keys.single { dbInventory.getValue(it).playerId == id })
+
+        world.locked { world.drop(id, kept.invId) }
+        world.flushPersistence()
+        assertTrue(dbInventory.values.none { it.playerId == id })
+
+        world.discardMemoryForTest()
+        assertTrue(snapshot(joinAs(id)).inventory.isEmpty())
+    }
+
+    @Test
+    fun `slow persistence does not stall the tick or another player`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        playerSaveEntered = entered
+        blockPlayerSave = release
+        world.startPersistenceWriter()
+        try {
+            val first = joinWithProgress(gold = 200)
+            val second = snapshot(exchange("JOIN")).selfId
+            enterShop(first)
+            world.locked { world.buy(first, 1) }
+            world.requestPersistence()
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+
+            val tickStarted = System.nanoTime()
+            world.locked { world.updateWorld() }
+            val tickMs = (System.nanoTime() - tickStarted) / 1_000_000L
+            assertTrue(tickMs < 500, "tick waited ${tickMs}ms for a slow persist")
+
+            val snapStarted = System.nanoTime()
+            snapshot(exchange(GameProtocol.snapshotRequest(second)))
+            val snapMs = (System.nanoTime() - snapStarted) / 1_000_000L
+            assertTrue(snapMs < 500, "snapshot waited ${snapMs}ms for a slow persist")
+        } finally {
+            release.countDown()
+            playerSaveEntered = null
+            blockPlayerSave = null
+            world.stopPersistenceWriter()
+        }
+    }
+
+    @Test
+    fun `a trade command waits only for its own player's persistence`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        playerSaveEntered = entered
+        blockPlayerSave = release
+        world.startPersistenceWriter()
+        try {
+            val first = joinWithProgress(gold = 200)
+            val second = joinWithProgress(gold = 200)
+            enterShop(first)
+            enterShop(second)
+            blockedPlayerSaveId = first
+            world.locked { world.buy(first, 1) }
+            world.requestPersistence()
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+
+            val started = System.nanoTime()
+            val bought = snapshot(exchange(GameProtocol.buyRequest(second, 1)))
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            assertTrue(elapsedMs < 1500, "buy waited ${elapsedMs}ms for another player's slow save")
+            assertTrue(bought.inventory.single().invId > 0L)
+            assertEquals(100, bought.players.first { it.id == second }.gold)
+            assertEquals(100, dbPlayers.getValue(second).gold)
+        } finally {
+            release.countDown()
+            blockedPlayerSaveId = null
+            playerSaveEntered = null
+            blockPlayerSave = null
+            world.stopPersistenceWriter()
+        }
     }
 
     @Test
     fun `join with an unknown session is rejected instead of opening a new guest`() {
         // Отозванный или устаревший секрет не должен молча превращаться в нового игрока
         val response = mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest())
+            gamePost(GameProtocol.joinRequest())
                 .header(GameProtocol.SESSION_HEADER, "no-such-session"),
         ).andExpect(status().isUnauthorized).andReturn().response
         assertEquals(null, response.getHeader(GameProtocol.SESSION_HEADER))
@@ -426,11 +625,35 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `a failed persist during join does not keep the account in the world`() {
+        val id = snapshot(exchange("JOIN")).selfId
+        approach(id, 2f, 0f, 3f)
+        clock.addAndGet(31_000_000_000L)
+
+        failPlayerSave = true
+        assertThrows(Exception::class.java) {
+            mvc.perform(
+                gamePost(GameProtocol.joinRequest(id))
+                    .header(GameProtocol.SESSION_HEADER, tokens.getValue(id)),
+            ).andReturn()
+        }
+        assertTrue(!world.isJoined(id))
+
+        failPlayerSave = false
+        val rejoined = mvc.perform(
+            gamePost(GameProtocol.joinRequest(id))
+                .header(GameProtocol.SESSION_HEADER, tokens.getValue(id)),
+        ).andExpect(status().isOk).andReturn().response
+        assertEquals(id, snapshot(rejoined.contentAsString).selfId)
+        assertEquals(2f, rejoined.contentAsString.self().x, 0.05f)
+    }
+
+    @Test
     fun `already connected player cannot join again`() {
         val me = snapshot(exchange("JOIN")).selfId
         approach(me, 5f, 0f, 2f)
         mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest())
+            gamePost(GameProtocol.joinRequest())
                 .header(GameProtocol.SESSION_HEADER, tokens.getValue(me)),
         ).andExpect(status().isConflict)
         assertEquals(5f, exchange(GameProtocol.snapshotRequest(me)).self().x)
@@ -448,18 +671,18 @@ class GameExchangeTest {
 
         // Секрет сессии и id возвращают того же игрока с тем же прогрессом
         val rejoined = mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(me))
+            gamePost(GameProtocol.joinRequest(me))
                 .header(GameProtocol.SESSION_HEADER, tokens.getValue(me)),
         ).andExpect(status().isOk).andReturn().response
         assertEquals(me, snapshot(rejoined.contentAsString).selfId)
 
         // Чужой секрет под тем же id не подходит, а несуществующего игрока сервер не знает
         mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(me))
+            gamePost(GameProtocol.joinRequest(me))
                 .header(GameProtocol.SESSION_HEADER, "someone-elses-secret"),
         ).andExpect(status().isUnauthorized)
         mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(999L))
+            gamePost(GameProtocol.joinRequest(999L))
                 .header(GameProtocol.SESSION_HEADER, tokens.getValue(me)),
         ).andExpect(status().isBadRequest)
     }
@@ -764,14 +987,14 @@ class GameExchangeTest {
         val joined = exchange(GameProtocol.joinRequest(id)).self()
         assertEquals(id, joined.id)
         mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.moveRequest(id, 1, 0, 0)),
+            gamePost(GameProtocol.moveRequest(id, 1, 0, 0)),
         ).andExpect(status().isUnauthorized)
 
         // Отозванный секрет больше не открывает игрока
         val secret = tokens.getValue(id)
         dbPlayers[id] = dbPlayers.getValue(id).copy(sessionToken = "replaced-secret")
         mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(GameProtocol.joinRequest(id))
+            gamePost(GameProtocol.joinRequest(id))
                 .header(GameProtocol.SESSION_HEADER, secret),
         ).andExpect(status().isUnauthorized)
     }
@@ -818,7 +1041,7 @@ class GameExchangeTest {
 
     /** Отказ игры: команда подписана секретом того игрока, чей id в ней стоит. */
     private fun refuse(message: String) {
-        val request = post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
+        val request = gamePost(message)
         // Неизвестному id заводится аккаунт: проверяется правило игры, а не отсутствие входа
         commandPlayerId(message)?.let { request.header(GameProtocol.SESSION_HEADER, tokens.getOrPut(it) { createAccount(it).sessionToken!! }) }
         mvc.perform(request).andExpect(status().isBadRequest)
@@ -851,7 +1074,7 @@ class GameExchangeTest {
             else -> null
         }
         val response = mvc.perform(
-            post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
+            gamePost(message)
                 .also { if (secret != null) it.header(GameProtocol.SESSION_HEADER, secret) },
         )
             .andExpect(status().isOk)
@@ -872,7 +1095,7 @@ class GameExchangeTest {
 
     /** Команда как есть: с секретом игрока из её id, если тот уже известен. */
     private fun perform(message: String): ResultActions {
-        val builder = post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
+        val builder = gamePost(message)
         commandPlayerId(message)?.let { tokens[it] }?.let { builder.header(GameProtocol.SESSION_HEADER, it) }
         return mvc.perform(builder)
     }
@@ -882,13 +1105,22 @@ class GameExchangeTest {
 
     private fun snapshot(body: String) = GameProtocol.parseSnapshot(body)
 
-    private fun playerLines(body: String) = body.trim().lines().drop(1)
+    private fun gamePost(message: String) =
+        post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
+            .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
+
+    private fun playerLines(body: String) = body.trim().lines().drop(2)
 
     // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
     private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
         when (method) {
             "save" -> {
+                if (failPlayerSave) error("db down")
                 val player = args!![0] as Player
+                if (blockedPlayerSaveId == null || player.id == blockedPlayerSaveId) {
+                    playerSaveEntered?.countDown()
+                    blockPlayerSave?.await(5, TimeUnit.SECONDS)
+                }
                 val saved = if (player.id == 0L) player.copy(id = nextPlayerId.incrementAndGet()) else player
                 dbPlayers[saved.id] = saved
                 saved
@@ -972,6 +1204,66 @@ class GameExchangeTest {
     @Suppress("UNCHECKED_CAST")
     private fun <T> stub(type: Class<T>, answer: (String, Array<Any?>?) -> Any?): T =
         Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args -> answer(method.name, args) } as T
+
+    /** Коммит падает после записи в карты теста: откат возвращает снимок, как настоящая транзакция. */
+    private inner class CommitProbe : PlatformTransactionManager {
+        var failCommit = false
+        private var playersSnap: LinkedHashMap<Long, Player>? = null
+        private var inventorySnap: LinkedHashMap<Long, Inventory>? = null
+        private var purchasesSnap: LinkedHashMap<PurchaseRequestKey, PurchaseRequest>? = null
+        private var chestSnap: Boolean? = null
+        private var pruneSnap: List<ZonedDateTime>? = null
+
+        override fun getTransaction(definition: TransactionDefinition?): TransactionStatus {
+            playersSnap = LinkedHashMap(dbPlayers)
+            inventorySnap = LinkedHashMap(dbInventory)
+            purchasesSnap = LinkedHashMap(dbPurchases)
+            chestSnap = storedChestOpen
+            pruneSnap = logPrunes.toList()
+            return SimpleTransactionStatus()
+        }
+
+        override fun commit(status: TransactionStatus) {
+            if (failCommit) {
+                restore()
+                throw IllegalStateException("commit failed")
+            }
+            clear()
+        }
+
+        override fun rollback(status: TransactionStatus) {
+            restore()
+        }
+
+        private fun restore() {
+            playersSnap?.let {
+                dbPlayers.clear()
+                dbPlayers.putAll(it)
+            }
+            inventorySnap?.let {
+                dbInventory.clear()
+                dbInventory.putAll(it)
+            }
+            purchasesSnap?.let {
+                dbPurchases.clear()
+                dbPurchases.putAll(it)
+            }
+            chestSnap?.let { storedChestOpen = it }
+            pruneSnap?.let {
+                logPrunes.clear()
+                logPrunes.addAll(it)
+            }
+            clear()
+        }
+
+        private fun clear() {
+            playersSnap = null
+            inventorySnap = null
+            purchasesSnap = null
+            chestSnap = null
+            pruneSnap = null
+        }
+    }
 
     /** Подходит к крипу так, чтобы следующий тик уже бил, а этот шаг игрока ещё не убил.
      *  Удар считается в начале команды, поза применяется после, поэтому войти в радиус можно живым. */

@@ -76,11 +76,13 @@ val publishUpdate by tasks.registering {
         writeBundle(partial, version, server, jars, scripts.asFile)
 
         val sha256 = sha256(partial)
+        val protocol = protocolVersion()
         val manifest = buildString {
             append("version=").append(version).append('\n')
             append("file=game-").append(version).append(".zip\n")
             append("sha256=").append(sha256).append('\n')
             append("size=").append(partial.length()).append('\n')
+            append("protocol=").append(protocol).append('\n')
             append("note=").append(note).append('\n')
         }
 
@@ -143,6 +145,12 @@ fun unpack(archive: File, into: File) {
             }
         }
     }
+}
+
+fun protocolVersion(): String {
+    val source = rootProject.file("shared/src/main/kotlin/game/shared/GameProtocol.kt").readText()
+    return Regex("""const val VERSION = (\d+)""").find(source)?.groupValues?.get(1)
+        ?: error("GameProtocol.VERSION is missing")
 }
 
 fun sha256(file: File): String {

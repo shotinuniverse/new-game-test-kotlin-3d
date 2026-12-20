@@ -18,8 +18,6 @@ import game.shared.FirstQuest
 import game.shared.BellQuest
 import game.shared.QuestInteraction
 import game.shared.Laboratory
-import game.shared.QuestTarget
-import game.shared.QuestType
 import game.shared.Attribute
 import game.shared.CharacterProgress
 import game.shared.SkillBook
@@ -30,6 +28,8 @@ import game.shared.CreepCamp
 import game.shared.WorldCollision
 import game.shared.WorldSnapshot
 import game.shared.WorldRules
+import game.shared.CombatRules
+import game.shared.AdventureRules
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.*
@@ -214,6 +214,7 @@ class GameWindow(
     private var uiMode = UiMode.NONE
     private var cursorX = 0f
     private var cursorY = 0f
+    private var displayedFps = 0
 
     private class UiRect(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val action: () -> Unit) {
         fun contains(x: Float, y: Float) = x in x1..x2 && y in y1..y2
@@ -502,7 +503,8 @@ class GameWindow(
                 fpsFrames++
                 fpsSeconds += frameSeconds
                 if (fpsSeconds >= 0.5f) {
-                    glfwSetWindowTitle(window, "$baseTitle | ${(fpsFrames / fpsSeconds).toInt()} FPS")
+                    displayedFps = (fpsFrames / fpsSeconds).toInt()
+                    glfwSetWindowTitle(window, "$baseTitle | $displayedFps FPS")
                     fpsFrames = 0
                     fpsSeconds = 0f
                 }
@@ -593,23 +595,23 @@ class GameWindow(
             link.interact(GameItems.MERCHANT_ID, player.respawnCount)
             return
         }
-        val before = offlineAdventure.questStep
-        if (offlineAdventure.progress(QuestType.TALK, QuestTarget.MERCHANT)) {
-            offlineProgress = offlineProgress.practice(Skill.ELOQUENCE, CharacterProgress.TASK_XP)
-            player.gold += FirstQuest.GOLD
-            player.gainXp(FirstQuest.XP)
+        val talk = AdventureRules.talkToMerchant(offlineAdventure, offlineProgress)
+        offlineProgress = talk.progress
+        if (talk.completed) {
+            player.gold += talk.gold
+            player.gainXp(talk.xp)
             showNotice("Задание выполнено: ${FirstQuest.title}")
-        } else if (offlineAdventure.questStep != before) showNotice("Получено задание: ${FirstQuest.title}")
+        } else if (talk.accepted) showNotice("Получено задание: ${FirstQuest.title}")
     }
 
     private fun onOfflineKill(entity: CombatEntity, skill: Skill = Skill.ONE_HANDED) {
-        if (entity.guardian && localLaboratory in Laboratory.UNSTARTED..Laboratory.BRIEFED) {
-            localLaboratory = Laboratory.CABINET_UNLOCKED
-            showNotice(Laboratory.journal(localLaboratory))
-        }
-        offlineProgress = offlineProgress.practice(skill, CharacterProgress.COMBAT_XP)
-        goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
-        if (!entity.bandit) offlineAdventure.progress(QuestType.KILL, QuestTarget.CREEP)
+        val kill = AdventureRules.afterCreepKill(
+            offlineAdventure, offlineProgress, localLaboratory, entity.bandit, entity.guardian, skill,
+        )
+        offlineProgress = kill.progress
+        localLaboratory = kill.laboratory
+        if (kill.unlockedCabinet) showNotice(Laboratory.journal(localLaboratory))
+        goldDrops += GoldDrop(entity.position, kill.gold)
     }
 
     private fun recordLocal(
@@ -712,7 +714,7 @@ class GameWindow(
                 if (target.hp == 0) {
                     target.isDead = true
                     target.deathTime = 0f
-                    player.gainXp(CombatEntity.XP_REWARD)
+                    player.gainXp(CombatRules.CREEP_XP_REWARD)
                     onOfflineKill(target, Skill.PISTOLS)
                 }
             }
@@ -746,20 +748,26 @@ class GameWindow(
             entity.position.y = Terrain.height(entity.position.x, entity.position.z)
             if (entity.isDead) continue
             val damage = if (entity.bandit) {
-                val action = entity.actArmed(dt, player, offlineProgress.detectionRange(player.wardrobe.detectionRange + 1f))
+                val action = entity.actArmed(
+                    dt, player, offlineProgress.detectionRange(player.wardrobe.detectionRange + CombatRules.BANDIT_DETECTION_BONUS),
+                )
                 if (action == BanditArms.Action.FIRE) {
                     val origin = Flintlock.muzzle(entity.feet())
                     val target = player.feet().let { it.copy(y = it.y + 1.05f) }
-                    makeLocalShot(entity.feet(), entity.yaw, Flintlock.pitch(origin, target), 0.14f, hostile = true)
+                    makeLocalShot(
+                        entity.feet(), entity.yaw, Flintlock.pitch(origin, target), CombatRules.BANDIT_SHOT_SPREAD, hostile = true,
+                    )
                 }
-                if (action == BanditArms.Action.SWING) CombatEntity.ATTACK_DAMAGE else 0
+                if (action == BanditArms.Action.SWING) CombatRules.CREEP_ATTACK_DAMAGE else 0
             } else if (!player.isDead) entity.tryAttack(player) else 0
             if (damage > 0) {
                 val taken = player.takeDamage(damage) { reduced ->
                     val blocked = if (player.blocking && !entity.guardian) WorldRules.blockedDamage(reduced, player.yaw,
                         entity.position.x-player.position.x, entity.position.z-player.position.z) else 0
                     if (blocked > 0) {
-                        if (offlineProgress.skillStage(Skill.ONE_HANDED) >= SkillStage.TRAINED) counterTime = 1.2f
+                        if (offlineProgress.skillStage(Skill.ONE_HANDED) >= SkillStage.TRAINED) {
+                            counterTime = CombatRules.COUNTER_SECONDS
+                        }
                         recordLocal(CombatKind.ABSORBED, blocked, y = player.position.y + 1.75f)
                     }
                     blocked
@@ -904,6 +912,7 @@ class GameWindow(
             }
         }
         if (isOverlayOpen) overlayMenu.draw(w, h, cursorX, cursorY)
+        drawFpsCounter(w)
 
         glEnable(GL_DEPTH_TEST)
         glMatrixMode(GL_PROJECTION); glPopMatrix()
@@ -956,8 +965,8 @@ class GameWindow(
 
         // Золото, уровень и опыт (правый верхний угол)
         if (!player.isDead && uiMode != UiMode.SHOP) {
-            Ui.text("Золото: ${player.gold}", w - 210f, 20f, 20f, 1f, 0.84f, 0f)
-            Ui.text("Уровень: ${player.level}  Опыт: ${player.xp}", w - 210f, 50f, 15f, 0.6f, 0.8f, 1f)
+            Ui.text("Золото: ${player.gold}", w - 210f, 46f, 20f, 1f, 0.84f, 0f)
+            Ui.text("Уровень: ${player.level}  Опыт: ${player.xp}", w - 210f, 74f, 15f, 0.6f, 0.8f, 1f)
         }
 
         // Сообщение о возрождении (по центру экрана)
@@ -1130,6 +1139,18 @@ class GameWindow(
         // Полупрозрачный красный слой
         val pulse = kotlin.math.sin(glfwGetTime().toFloat() * 2f) * 0.05f + 0.15f
         Ui.rect(0f, 0f, w, h, 0.6f, 0.05f, 0.05f, pulse)
+    }
+
+    private fun drawFpsCounter(w: Float) {
+        val label = if (displayedFps > 0) "$displayedFps FPS" else "-- FPS"
+        val px = 16f
+        val padX = 10f
+        val textW = Ui.textWidth(label, px)
+        val textH = Ui.textHeight(px)
+        val x = w - textW - 18f
+        val y = 10f
+        Ui.rect(x - padX, y - 4f, textW + padX * 2f, textH + 8f, 0.04f, 0.05f, 0.06f, 0.72f)
+        Ui.text(label, x, y, px, 0.92f, 0.95f, 0.88f)
     }
 
     /** Строка по центру экрана. */

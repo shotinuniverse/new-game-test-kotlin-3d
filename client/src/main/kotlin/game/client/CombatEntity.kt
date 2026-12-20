@@ -7,6 +7,7 @@ import game.shared.BanditArms
 import game.shared.Flintlock
 import game.shared.ShotPoint
 import game.shared.Weapon
+import game.shared.CombatRules
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.glfwGetTime
 import org.lwjgl.opengl.GL11.*
@@ -62,19 +63,18 @@ class CombatEntity {
         const val CREEP_HEIGHT = 0.6f
         const val CREEP_DEPTH = 0.5f
         const val RESPAWN_TIME = CreepCamp.RESPAWN_SECONDS.toFloat()
-        const val MOVE_SPEED = 2.5f
+        const val MOVE_SPEED = CombatRules.CREEP_SPEED
         const val CHASE_RANGE = 8f
-        const val ATTACK_RANGE = 1.5f
-        const val ATTACK_DAMAGE = 10
+        const val ATTACK_RANGE = CombatRules.CREEP_ATTACK_RANGE
+        const val ATTACK_DAMAGE = CombatRules.CREEP_ATTACK_DAMAGE
         const val WANDER_RANGE = 1.25f
         const val LOSE_PLAYER_RANGE = 12f
 
         // Размер «пикселя» цифр урона в мировых единицах (рост крипа — 0.6)
         private const val DAMAGE_TEXT_PIXEL = 0.04f
 
-        // Награда за убийство крипа (совпадает с серверной)
-        const val GOLD_REWARD = 15
-        const val XP_REWARD = 25
+        const val GOLD_REWARD = CombatRules.CREEP_GOLD_REWARD
+        const val XP_REWARD = CombatRules.CREEP_XP_REWARD
     }
 
     var respawnTimer = RESPAWN_TIME
@@ -245,7 +245,7 @@ class CombatEntity {
                     aiTimer = 0f
                 } else if (attackCooldown <= 0f) {
                     // Наносим урон игроку
-                    attackCooldown = 1.0f
+                    attackCooldown = CombatRules.CREEP_ATTACK_COOLDOWN
                     // Атака наносит урон — в реальной игре отправлялось бы на сервер
                 }
 
@@ -320,16 +320,16 @@ class CombatEntity {
         if (guardian && windup) {
             if (windupLeft > 0f) return 0
             windup = false
-            attackCooldown = 1f
-            return if (inReach && dist <= 1.7f) 18 else 0
+            attackCooldown = CombatRules.CREEP_ATTACK_COOLDOWN
+            return if (inReach && dist <= CombatRules.GUARDIAN_STRIKE_RANGE) CombatRules.GUARDIAN_DAMAGE else 0
         }
         if (dist <= ATTACK_RANGE && inReach) {
             if (guardian) {
                 windup = true
-                windupLeft = 0.75f
+                windupLeft = CombatRules.GUARDIAN_WINDUP_SECONDS
                 return 0
             }
-            attackCooldown = 1.0f
+            attackCooldown = CombatRules.CREEP_ATTACK_COOLDOWN
             return ATTACK_DAMAGE
         }
         return 0

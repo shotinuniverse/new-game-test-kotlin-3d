@@ -2,6 +2,8 @@ package game.shared
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class GameProtocolTest {
     @Test
@@ -13,14 +15,28 @@ class GameProtocolTest {
 
         val parsed = GameProtocol.parseSnapshot(body)
 
+        assertTrue(body.startsWith("V ${GameProtocol.VERSION}\n"))
         assertEquals(listOf(alive, dead), parsed.players)
         assertEquals(listOf(chest), parsed.chests)
     }
 
     @Test
+    fun `unversioned or foreign snapshots are rejected`() {
+        assertFailsWith<IllegalArgumentException> {
+            GameProtocol.parseSnapshot("1\n7 1 2 3 0.5 80 100 15 125 0")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            GameProtocol.parseSnapshot("V 99\n1\n1 0 0 0 0")
+        }
+        assertEquals(false, GameProtocol.protocolMatches(null))
+        assertEquals(false, GameProtocol.protocolMatches("0"))
+        assertEquals(true, GameProtocol.protocolMatches(GameProtocol.VERSION.toString()))
+    }
+
+    @Test
     fun `snapshot without level is read as level one`() {
         // Формат до появления уровня: живой игрок и мёртвый с таймером возрождения
-        val parsed = GameProtocol.parseSnapshot("1\n7 1 2 3 0.5 80 100 15 125 0\n8 1 2 3 0.5 0 100 0 0 1 4.25")
+        val parsed = GameProtocol.parseSnapshot("V 1\n1\n7 1 2 3 0.5 80 100 15 125 0\n8 1 2 3 0.5 0 100 0 0 1 4.25")
 
         assertEquals(listOf(1, 1), parsed.players.map { it.level })
         assertEquals(4.25f, parsed.players[1].respawnTimer, 1e-6f)
@@ -51,7 +67,7 @@ class GameProtocolTest {
 
     @Test
     fun `shop and inventory travel in snapshot lines`() {
-        val body = "1\n" +
+        val body = "V 1\n1\n" +
             "1 0 0 0 0 100 100 50 25 0 1\n" +
             "E 1000 5 0 5 0 creep 80 80 0\n" +
             "S 1 100 armor Броня\n" +
