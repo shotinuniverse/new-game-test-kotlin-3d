@@ -4,6 +4,7 @@ import game.shared.Attribute
 import game.shared.CharacterProgress
 import game.shared.Skill
 import game.shared.SkillStage
+import java.awt.image.BufferedImage
 import org.lwjgl.opengl.GL11.*
 
 internal object CharacterPanel {
@@ -31,6 +32,7 @@ internal object CharacterPanel {
 
     fun draw(
         progress: CharacterProgress, level: Int, width: Float, height: Float, cursorX: Float, cursorY: Float,
+        image: (String) -> BufferedImage? = { null },
         onControl: (Float, Float, Float, Float, () -> Unit) -> Unit = { _, _, _, _, _ -> },
         onNavigate: (String) -> Unit = {},
         onButton: (Float, Float, Float, Float, Attribute, Int) -> Unit,
@@ -69,7 +71,7 @@ internal object CharacterPanel {
             tx += widths[i]
         }
         if (skillsOpen) {
-            drawSkills(progress, mx, my, ::control)
+            drawSkills(progress, mx, my, ::control, image)
         } else {
             val points = progress.attributePoints(level)
             text("Уровень героя  $level", 43f, 72f, 21f, INK)
@@ -107,21 +109,22 @@ internal object CharacterPanel {
     }
 
     private fun drawSkills(p: CharacterProgress, mx: Float, my: Float,
-                           control: (Float, Float, Float, Float, () -> Unit) -> Unit) {
+                           control: (Float, Float, Float, Float, () -> Unit) -> Unit,
+                           image: (String) -> BufferedImage?) {
         val all = Skill.entries
         val size = 8
         val start = skillPage * size
         text("Навыки героя", 44f, 73f, 23f, INK)
         all.drop(start).take(size).forEachIndexed { row, skill ->
             val y = 112f + row * 52f
+            skillPicture(skill, image, 48f, y + 2f, 49f, 39f)
             if (mx in 42f..530f && my in y..y + 48f) skillIndex = start + row
             if (all[skillIndex] == skill) {
-                inkLine(55f, y + 34f, Ui.textWidth(skill.title, 20f), row + 14, RED, 0.8f, 1.4f)
+                inkLine(103f, y + 34f, Ui.textWidth(skill.title, 17f), row + 14, RED, 0.8f, 1.4f)
             }
-            text(skill.title, 55f, y + 7f, 20f, INK)
+            text(skill.title, 103f, y + 8f, 17f, INK)
             val count = "${p.skillLevel(skill)} / ${p.skillCap(skill)}"
             text(count, 506f - Ui.textWidth(count, 18f), y + 9f, 18f, RED)
-            inkLine(47f, y + 47f, 473f, row + 20, INK, 0.27f, 1f)
         }
         text("‹ Назад", 50f, 548f, 20f, if (skillPage > 0) RED else 0xA68F77)
         text("Вперёд ›", 402f, 548f, 20f, if (start + size < all.size) RED else 0xA68F77)
@@ -130,10 +133,8 @@ internal object CharacterPanel {
         val skill = all[skillIndex.coerceIn(all.indices)]
         text(skill.title, 600f, 80f, 26f, RED)
         text("${p.skillStage(skill).title}   ${p.skillLevel(skill)} / ${p.skillCap(skill)}", 600f, 129f, 22f, INK)
-        if (skill == Skill.BREWING) {
-            NotebookArt.drawContained("transparent-brewing", 600f, 169f, 430f, 245f)
-        }
-        val detailTop = if (skill == Skill.BREWING) 424f else 180f
+        skillPicture(skill, image, 638f, 164f, 355f, 245f)
+        val detailTop = 424f
         wrap(skill.description(p.skillStage(skill)), 450f, 22f).forEachIndexed { i, line ->
             text(line, 600f, detailTop + i * 29f, 22f, INK)
         }
@@ -142,9 +143,23 @@ internal object CharacterPanel {
             val extra = skill.secondary?.let { " и ${it.title} ${next.secondary}" }.orEmpty()
             "Для ступени «${next.title}»: ${skill.primary.title} ${next.primary}$extra"
         }
-        val requirementTop = if (skill == Skill.BREWING) 490f else 289f
+        val requirementTop = 490f
         wrap(requirement, 450f, 19f).forEachIndexed { i, line -> text(line, 600f, requirementTop + i * 27f, 19f, INK) }
-        text("Запас опыта: ${p.bufferedExperience(skill)}", 600f, if (skill == Skill.BREWING) 550f else 370f, 19f, INK)
+        text("Запас опыта: ${p.bufferedExperience(skill)}", 600f, 550f, 19f, INK)
+    }
+
+    private fun skillPicture(skill: Skill, image: (String) -> BufferedImage?, x: Float, y: Float, width: Float, height: Float) {
+        val region = SkillArt.region(skill)
+        val bitmap = image(region.key)
+        if (bitmap != null) {
+            val aspect = bitmap.width * (region.u1 - region.u0) / (bitmap.height * (region.v1 - region.v0))
+            val drawWidth = minOf(width, height * aspect)
+            val drawHeight = drawWidth / aspect
+            Ui.imageRegion(region.key, bitmap, x + (width - drawWidth) / 2f, y + (height - drawHeight) / 2f,
+                drawWidth, drawHeight, region.u0, region.v0, region.u1, region.v1)
+        } else {
+            NotebookArt.drawRegionContained(region.key, x, y, width, height, region.u0, region.v0, region.u1, region.v1)
+        }
     }
 
     private fun tooltip(p: CharacterProgress, level: Int, attribute: Attribute) {

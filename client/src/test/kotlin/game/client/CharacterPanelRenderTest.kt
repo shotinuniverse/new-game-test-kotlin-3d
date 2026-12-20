@@ -18,6 +18,58 @@ import org.lwjgl.opengl.GL11.*
 
 class CharacterPanelRenderTest {
     @Test
+    fun `skill notebook renders illustrations from static images`() {
+        assumeFalse(GraphicsEnvironment.isHeadless())
+        check(glfwInit())
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE)
+        val width = 1120
+        val height = 700
+        val window = glfwCreateWindow(width, height, "Skill notebook test", 0, 0)
+        check(window != 0L)
+        try {
+            glfwMakeContextCurrent(window)
+            GL.createCapabilities()
+            Ui.init()
+            glMatrixMode(GL_PROJECTION)
+            glOrtho(0.0, width.toDouble(), height.toDouble(), 0.0, -1.0, 1.0)
+            glMatrixMode(GL_MODELVIEW)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            val images = listOf("skills-atlas", "skills-revised-atlas").associateWith {
+                requireNotNull(ImageIO.read(File("../server/src/main/resources/static-images/$it.png")))
+            }
+            CharacterPanel.showSkills(true)
+            fun render(withImages: Boolean): Int {
+                glClear(GL_COLOR_BUFFER_BIT)
+                CharacterPanel.draw(CharacterProgress.START, 1, width.toFloat(), height.toFloat(), 0f, 0f,
+                    image = { if (withImages) images[it] else null }) { _, _, _, _, _, _ -> }
+                val pixels = ByteBuffer.allocateDirect(width * height * 4)
+                glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+                assertEquals(GL_NO_ERROR, glGetError())
+                pixels.rewind()
+                val bytes = ByteArray(pixels.remaining())
+                pixels.get(bytes)
+                if (withImages) {
+                    val picture = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+                    for (row in 0 until height) for (column in 0 until width) {
+                        val at = ((height - 1 - row) * width + column) * 4
+                        picture.setRGB(column, row, ((bytes[at].toInt() and 255) shl 16) or
+                            ((bytes[at + 1].toInt() and 255) shl 8) or (bytes[at + 2].toInt() and 255))
+                    }
+                    ImageIO.write(picture, "png", File("build/skills-notebook.png"))
+                }
+                return bytes.contentHashCode()
+            }
+            assertNotEquals(render(false), render(true))
+        } finally {
+            CharacterPanel.showSkills(false)
+            Ui.dispose()
+            glfwDestroyWindow(window)
+            glfwTerminate()
+        }
+    }
+
+    @Test
     fun `hover reveals skills and spending the last point disables all buttons`() {
         assumeFalse(GraphicsEnvironment.isHeadless())
         check(glfwInit())

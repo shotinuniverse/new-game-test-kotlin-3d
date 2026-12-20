@@ -49,7 +49,7 @@ class MigrationCompatibilityTest {
             flyway(url, "classpath:db/migration", null).migrate()
             val after = checksums(url)
             assertEquals(applied, after.take(6))
-            assertEquals(listOf("7", "8", "9", "10", "11", "12", "13", "14"), after.drop(6).map { it.first })
+            assertEquals(listOf("7", "8", "9", "10", "11", "12", "13", "14", "15"), after.drop(6).map { it.first })
             DriverManager.getConnection(url, "sa", "").use { conn ->
                 conn.createStatement().executeQuery("SELECT request_key FROM purchase_requests").close()
                 conn.createStatement().executeQuery("SELECT session_token, learned_skills, quest_step, quest_count, laboratory, bell_quest, character_progress, pistol_loaded FROM players").close()
@@ -67,7 +67,7 @@ class MigrationCompatibilityTest {
                 flyway(h2Url, "classpath:db/migration", "1").migrate()
                 assertEquals(checksums(h2Url).single(), checksums(postgresUrl).single())
                 flyway(postgresUrl, "classpath:db/postgresql", null).migrate()
-                assertEquals((1..14).map { it.toString() }, checksums(postgresUrl).map { it.first })
+                assertEquals((1..15).map { it.toString() }, checksums(postgresUrl).map { it.first })
                 DriverManager.getConnection(postgresUrl, "sa", "").use { conn ->
                     conn.createStatement().executeQuery("SELECT bell_quest, character_progress, pistol_loaded FROM players").close()
                     conn.createStatement().executeQuery("SELECT COUNT(*) FROM items").use { rows ->

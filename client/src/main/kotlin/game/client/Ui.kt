@@ -28,6 +28,8 @@ object Ui {
     private val MAX_CODE = charset.maxOf { it.code } + 1
 
     private var texture = 0
+    private data class ImageTexture(val image: BufferedImage, val texture: Int)
+    private val imageTextures = mutableMapOf<String, ImageTexture>()
     private var cellW = 0
     private var cellH = 0
     private var cols = 0
@@ -39,7 +41,51 @@ object Ui {
     fun dispose() {
         NotebookArt.dispose()
         if (texture != 0) glDeleteTextures(texture)
+        imageTextures.values.forEach { glDeleteTextures(it.texture) }
         texture = 0
+        imageTextures.clear()
+    }
+
+    fun icon(key: String, image: BufferedImage?, fallback: String, x: Float, y: Float, size: Float) {
+        if (image == null) {
+            text(fallback, x, y + 3f, 13f, 1f, 1f, 1f)
+            return
+        }
+        imageRegion(key, image, x, y, size, size, 0f, 0f, 1f, 1f)
+    }
+
+    fun imageRegion(key: String, image: BufferedImage?, x: Float, y: Float, width: Float, height: Float,
+                    u0: Float, v0: Float, u1: Float, v1: Float) {
+        if (image == null) {
+            return
+        }
+        var entry = imageTextures[key]
+        if (entry?.image !== image) {
+            if (entry != null) glDeleteTextures(entry.texture)
+            val pixels = BufferUtils.createByteBuffer(image.width * image.height * 4)
+            for (row in 0 until image.height) for (column in 0 until image.width) {
+                val pixel = image.getRGB(column, row)
+                pixels.put((pixel shr 16).toByte()).put((pixel shr 8).toByte()).put(pixel.toByte()).put((pixel ushr 24).toByte())
+            }
+            pixels.flip()
+            val imageTexture = glGenTextures()
+            glBindTexture(GL_TEXTURE_2D, imageTexture)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image.width, image.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+            entry = ImageTexture(image, imageTexture)
+            imageTextures[key] = entry
+        }
+        glEnable(GL_TEXTURE_2D)
+        glBindTexture(GL_TEXTURE_2D, entry.texture)
+        glColor4f(1f, 1f, 1f, 1f)
+        glBegin(GL_QUADS)
+        glTexCoord2f(u0, v0); glVertex2f(x, y)
+        glTexCoord2f(u1, v0); glVertex2f(x + width, y)
+        glTexCoord2f(u1, v1); glVertex2f(x + width, y + height)
+        glTexCoord2f(u0, v1); glVertex2f(x, y + height)
+        glEnd()
+        glDisable(GL_TEXTURE_2D)
     }
 
     fun init() {
