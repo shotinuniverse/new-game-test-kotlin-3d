@@ -64,7 +64,7 @@ class LandscapeRenderTest {
                     val map = WorldMap()
                     map.drawFull(w.toFloat(),h.toFloat(),listOf(WorldMap.Point(0f,0f,WorldMap.Marker.SELF)))
                     map.dispose()
-                } else OverlayMenu(true,{},{},{},GraphicsOptions(),{},{}).draw(w.toFloat(),h.toFloat(),150f,275f)
+                } else OverlayMenu(true,{},{},{},{},GraphicsOptions(),{},{}).draw(w.toFloat(),h.toFloat(),150f,275f)
                 glDisable(GL_BLEND)
                 glEnable(GL_DEPTH_TEST)
                 glMatrixMode(GL_PROJECTION)

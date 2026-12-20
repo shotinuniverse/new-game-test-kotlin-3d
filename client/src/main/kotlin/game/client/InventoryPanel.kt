@@ -13,12 +13,14 @@ internal class InventoryPanel {
 
     private fun text(value: String, x: Float, y: Float, size: Float, color: Int = 0xF2EEE3, center: Boolean = false) {
         val left = if (center) x-Ui.textWidth(value,size)/2 else x
-        Ui.text(value,left,y,size,(color shr 16)/255f,((color shr 8) and 255)/255f,(color and 255)/255f)
+        val ink = if (color == 0xEDC487) 0x792016 else 0x392316
+        Ui.text(value,left,y,size,(ink shr 16)/255f,((ink shr 8) and 255)/255f,(ink and 255)/255f)
     }
 
     fun draw(w: Float, h: Float, mx: Float, my: Float, player: Player, snapshot: WorldSnapshot?,
              wear: (Wardrobe) -> Unit, close: () -> Unit,
              progress: CharacterProgress? = snapshot?.progress,
+             navigate: (String) -> Unit = {},
              hit: (Float,Float,Float,Float,Long?,()->Unit) -> Unit) {
         val scale = min(w/1140f,h/752f)
         val ox = (w-1100*scale)/2
@@ -39,14 +41,17 @@ internal class InventoryPanel {
         fun button(x: Float,y: Float,width: Float,title: String,selected: Boolean = false,action: () -> Unit) {
             val hot = region(x,y,width,42f,action = action)
             val v = if (hot) 0.08f else 0f
-            if (selected) Ui.rect(x,y,width,42f,0.91f+v,0.74f+v,0.49f+v,1f)
-            else Ui.rect(x,y,width,42f,0.11f+v,0.18f+v,0.2f+v,1f)
+            if (selected) Ui.rect(x,y,width,42f,0.72f,0.39f+v,0.25f+v,0.35f)
+            else Ui.rect(x,y,width,42f,0.72f,0.53f+v,0.35f+v,0.18f)
             text(title,x+width/2,y+9f,17f,if (selected) 0x162229 else 0xE3E9E7,true)
         }
-        Ui.rect(0f,0f,1100f,700f,0.047f,0.081f,0.10f,0.99f)
-        Ui.frame(0f,0f,1100f,700f,0.83f,0.67f,0.42f,0.68f,1.5f)
-        text("Инвентарь",30f,17f,32f)
-        text("Уровень ${player.level}",228f,29f,16f,gray)
+        NotebookArt.draw("notebook-blank",0f,0f,1100f,700f)
+        text("Атрибуты",30f,23f,20f)
+        text("Навыки",166f,23f,20f)
+        text("Журнал",276f,23f,20f)
+        text("Инвентарь",385f,23f,20f,gold)
+        Ui.rect(385f,52f,115f,2f,0.47f,0.12f,0.08f,0.9f)
+        text("Уровень ${player.level}",590f,29f,16f,gray)
         text("Золото   ${player.gold}",835f,28f,17f,gold)
         button(980f,19f,90f,"Esc   ×",action = close)
         for (set in Outfit.entries) {
@@ -54,7 +59,7 @@ internal class InventoryPanel {
         }
         // A separate depth pass uses the exact skeleton and equipment of the world player.
         glBegin(GL_TRIANGLE_FAN)
-        glColor4f(0.28f,0.39f,0.4f,1f)
+        glColor4f(0.56f,0.39f,0.23f,0.28f)
         glVertex2f(550f,344f)
         glColor4f(0.05f,0.09f,0.1f,0f)
         for (i in 0..64) {
@@ -90,8 +95,8 @@ internal class InventoryPanel {
             val equipped = look.wearing(slot)
             val hot = region(x,y,320f,72f) { wear(look.toggle(slot)) }
             val brightness = if (hot) 0.095f else if (equipped) 0.036f else 0f
-            Ui.rect(x,y,320f,72f,0.063f+brightness,0.113f+brightness,0.137f+brightness,1f)
-            Ui.rect(x,y,3f,72f,0.91f,0.73f,0.46f,if (equipped) 1f else 0.12f)
+            Ui.rect(x,y,320f,72f,0.67f+brightness,0.44f+brightness,0.26f+brightness,0.20f)
+            Ui.rect(x,y,3f,72f,0.45f,0.16f,0.08f,if (equipped) 0.8f else 0.12f)
             icon(slot,x+39f,y+36f,equipped)
             text(slot.label.uppercase(),x+76f,y+10f,13f,if (equipped) gold else gray)
             text(slot.nameIn(look.outfit),x+76f,y+32f,17f,if (equipped) 0xF6F1E6 else 0x8AA0A6)
@@ -116,20 +121,23 @@ internal class InventoryPanel {
                 val item = snapshot?.shop?.find { it.itemId == row.itemId }
                 val x = 30f+i*262f
                 val hot = region(x,610f,254f,66f,row.invId) {}
-                Ui.rect(x,610f,254f,66f,0.14f,0.21f,0.24f,if (hot) 1f else 0.67f)
+                Ui.rect(x,610f,254f,66f,0.66f,0.42f,0.25f,if (hot) 0.3f else 0.16f)
                 val name = item?.name ?: "Предмет"
                 val fontSize = minOf(17f, 228f / Ui.textWidth(name, 1f).coerceAtLeast(1f))
                 text(name, x+13f, 617f, fontSize)
                 text(GameItems.descriptionOf(item?.type.orEmpty()),x+13f,645f,15f,gray)
             }
         }
+        region(30f,18f,130f,40f) { navigate("attributes") }
+        region(166f,18f,100f,40f) { navigate("skills") }
+        region(276f,18f,100f,40f) { navigate("journal") }
         glPopMatrix()
     }
 
     private fun icon(slot: WearSlot, x: Float, y: Float, active: Boolean) {
         glPushMatrix()
         glTranslatef(x,y,0f)
-        glColor4f(0.92f,0.77f,0.53f,if (active) 1f else 0.38f)
+        glColor4f(0.31f,0.18f,0.10f,if (active) 1f else 0.38f)
         glLineWidth(2f)
         fun outline(vararg points: Int) {
             glBegin(GL_LINE_LOOP)

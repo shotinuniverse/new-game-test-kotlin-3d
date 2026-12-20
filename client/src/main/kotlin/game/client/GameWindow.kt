@@ -578,6 +578,22 @@ class GameWindow(
         }
     }
 
+    private fun navigateNotebook(tab: String) {
+        val mode = when (tab) {
+            "attributes", "skills" -> UiMode.ATTRIBUTES
+            "journal" -> UiMode.QUESTS
+            "inventory" -> UiMode.INVENTORY
+            else -> return
+        }
+        if ((mode == UiMode.ATTRIBUTES && characterProgress == null) ||
+            (mode == UiMode.QUESTS && adventure == null)) {
+            showNotice("Для этой панели обнови игровой сервер")
+            return
+        }
+        if (mode == UiMode.ATTRIBUTES) CharacterPanel.showSkills(tab == "skills")
+        openUi(mode)
+    }
+
     private fun raiseAttribute(attribute: Attribute, target: Int) {
         if (player.isDead) return
         if (link != null) {
@@ -897,7 +913,7 @@ class GameWindow(
                 dressing.draw(w,h,cursorX,cursorY,player,lastServerSnapshot, {
                     player.wardrobe = it
                     link?.dress(it)
-                }, ::closeUi, characterProgress) { x,y,width,height,item,action ->
+                }, ::closeUi, characterProgress, navigate = ::navigateNotebook) { x,y,width,height,item,action ->
                     val rect = UiRect(x,y,x+width,y+height,action)
                     uiRects += rect
                     if (item != null) inventoryRows += rect to item
@@ -924,10 +940,11 @@ class GameWindow(
         val vitalsBottom = h
         drawHealthBar(vitalsBottom)
         val staminaY = vitalsBottom - 84f
-        Ui.rect(18f,staminaY,254f,16f,0.12f,0.08f,0.04f,0.94f)
-        Ui.rect(20f,staminaY+2f,2.5f*player.stamina,12f,0.85f,if (player.exhausted) 0.22f else 0.58f,0.12f,1f)
+        Ui.rect(52f,staminaY,220f,16f,0.12f,0.08f,0.04f,0.94f)
+        Ui.rect(54f,staminaY+2f,2.16f*player.stamina.coerceIn(0f,100f),12f,0.85f,if (player.exhausted) 0.22f else 0.58f,0.12f,1f)
+        NotebookArt.draw("lung-stamina", 17f, staminaY - 8f, 32f, 32f)
         val staminaLabel = if (player.exhausted) "Одышка" else "Выносливость"
-        Ui.text("$staminaLabel ${player.stamina.toInt()}/100",28f,staminaY+1f,13f,1f,1f,1f)
+        Ui.text("$staminaLabel ${player.stamina.toInt()}/100",60f,staminaY+1f,13f,1f,1f,1f)
         if (!player.isDead && uiMode == UiMode.NONE) {
             val target = bellTarget()
             if (target != null) {
@@ -1071,11 +1088,18 @@ class GameWindow(
             UiMode.SHOP -> drawShop(w, h)
             UiMode.INVENTORY -> Unit
             UiMode.ATTRIBUTES -> characterProgress?.let { state ->
-                CharacterPanel.draw(state, player.level, w, h, cursorX, cursorY) { x1, y1, x2, y2, attribute, target ->
+                CharacterPanel.draw(state, player.level, w, h, cursorX, cursorY,
+                    onControl = { x1, y1, x2, y2, action -> uiRects += UiRect(x1, y1, x2, y2, action) },
+                    onNavigate = ::navigateNotebook,
+                ) { x1, y1, x2, y2, attribute, target ->
                     uiRects += UiRect(x1, y1, x2, y2) { raiseAttribute(attribute, target) }
                 }
             }
-            UiMode.QUESTS -> progression?.let { AdventureHud.quest(it, w, h, bellStage) }
+            UiMode.QUESTS -> progression?.let {
+                AdventureHud.quest(it, w, h, bellStage,
+                    control = { x1, y1, x2, y2, action -> uiRects += UiRect(x1, y1, x2, y2, action) },
+                    navigate = ::navigateNotebook)
+            }
             UiMode.NONE -> {}
         }
     }
@@ -1110,9 +1134,9 @@ class GameWindow(
 
     /** Полоска здоровья в левом нижнем углу. */
     private fun drawHealthBar(windowHeight: Float) {
-        val barX = 20f
+        val barX = 54f
         val barY = windowHeight - 65f
-        val barWidth = 250f
+        val barWidth = 216f
         val barHeight = 22f
 
         // Тёмная рамка
@@ -1132,6 +1156,7 @@ class GameWindow(
 
         // Значение здоровья прямо на полоске
         Ui.text("${player.hp} / ${player.maxHp}", barX + 10, barY + 4, 15f, 1f, 1f, 1f)
+        NotebookArt.draw("heart-hp", 17f, barY - 5f, 32f, 32f)
     }
 
     /** Красная виньетка при смерти. */
