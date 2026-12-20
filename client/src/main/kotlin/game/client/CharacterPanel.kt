@@ -1,132 +1,257 @@
-package game.client
+﻿package game.client
 
 import game.shared.Attribute
 import game.shared.CharacterProgress
 import game.shared.Skill
+import game.shared.SkillStage
+import java.awt.image.BufferedImage
 import org.lwjgl.opengl.GL11.*
 
 internal object CharacterPanel {
-    private const val LEFT = 270f
-    private const val RIGHT = 456f
-    private const val HEIGHT = 540f
-    private const val GOLD = 0xE2BD80
-    private const val PAPER = 0xF0E3CE
-    private const val MUTED = 0xB8A892
+    private const val W = 1120f
+    private const val H = 630f
+    private const val INK = 0x392316
+    private const val RED = 0x792016
+    private val order = listOf(Attribute.STRENGTH, Attribute.DEXTERITY, Attribute.INTELLECT,
+        Attribute.ENLIGHTENMENT, Attribute.CHARISMA, Attribute.ARCANE_KNOWLEDGE)
+    private val pictures = listOf("transparent-strength", "transparent-dexterity", "transparent-intelligence",
+        "transparent-enlightenment", "transparent-charisma", "transparent-arcane")
+    private val descriptions = listOf(
+        "Укрепляет тело, помогает владеть оружием и переносить нагрузки.",
+        "Делает выстрел точнее, шаг тише, а движения проворнее.",
+        "Помогает постигать устройство механизмов и законы природы.",
+        "Открывает взору то, что сокрыто от обыкновенного человека.",
+        "Придаёт словам вес, помогает убеждать людей и заключать сделки.",
+        "Позволяют постигать зельеварение и неоалхимическую защиту.",
+    )
+    private var selected = Attribute.STRENGTH
+    private var skillIndex = 0
+    private var skillPage = 0
+    private var skillsOpen = false
+    fun showSkills(show: Boolean) { skillsOpen = show }
 
     fun draw(
         progress: CharacterProgress, level: Int, width: Float, height: Float, cursorX: Float, cursorY: Float,
+        image: (String) -> BufferedImage? = { null },
+        onControl: (Float, Float, Float, Float, () -> Unit) -> Unit = { _, _, _, _, _ -> },
+        onNavigate: (String) -> Unit = {},
         onButton: (Float, Float, Float, Float, Attribute, Int) -> Unit,
     ) {
         if (width <= 24f || height <= 24f) return
-        val scale = minOf(1f, (width - 24f) / (LEFT + RIGHT), (height - 24f) / HEIGHT)
-        val x = (width - (LEFT + RIGHT) * scale) / 2f
-        val y = (height - HEIGHT * scale) / 2f
-        val mx = (cursorX - x) / scale
-        val my = (cursorY - y) / scale
-        val points = progress.attributePoints(level)
-        val hovered = Attribute.entries.firstOrNull {
-            mx in 12f..LEFT && my in top(it)..top(it) + 48f
+        val scale = minOf((width - 24f) / W, (height - 24f) / H, 1.35f)
+        val ox = (width - W * scale) / 2f
+        val oy = (height - H * scale) / 2f
+        val mx = (cursorX - ox) / scale
+        val my = (cursorY - oy) / scale
+        fun control(x: Float, y: Float, w: Float, h: Float, action: () -> Unit) {
+            onControl(ox + x * scale, oy + y * scale, ox + (x + w) * scale, oy + (y + h) * scale, action)
         }
-
-        Ui.rect(0f, 0f, width, height, 0.06f, 0.04f, 0.03f, 0.52f)
+        Ui.rect(0f, 0f, width, height, 0.06f, 0.04f, 0.03f, 0.68f)
         glPushMatrix()
-        glTranslatef(x, y, 0f)
+        glTranslatef(ox, oy, 0f)
         glScalef(scale, scale, 1f)
-        panel(0f, LEFT, HEIGHT)
-        text("Характеристики", 20f, 14f, 25f, GOLD)
-        text("Уровень $level   •   Свободные очки: $points", 20f, 57f, 16f, PAPER)
-
-        for (attribute in Attribute.entries) {
-            val row = top(attribute)
-            val value = progress.attribute(attribute)
-            val available = points > 0 && value < CharacterProgress.MAX_ATTRIBUTE
-            val buttonX = LEFT - 51f
-            val buttonY = row + 8f
-            fill(12f, row, LEFT - 24f, 48f, if (attribute == hovered) 0x4E3C2B else 0x30261F)
-            fill(12f, row + 47f, LEFT - 24f, 1f, if (attribute == hovered) GOLD else 0x695039)
-            text(attribute.title, 20f, row + 12f, 18f, PAPER)
-            text(value.toString(), LEFT - 82f, row + 12f, 18f, GOLD)
-            fill(buttonX, buttonY, 32f, 32f, when {
-                !available -> 0x302820
-                mx in buttonX..buttonX + 32f && my in buttonY..buttonY + 32f -> 0x8B673E
-                else -> 0x57402B
-            })
-            text("+", buttonX + 9f, buttonY, 24f, if (available) GOLD else MUTED)
-            if (available) onButton(x + buttonX * scale, y + buttonY * scale,
-                x + (buttonX + 32f) * scale, y + (buttonY + 32f) * scale, attribute, value + 1)
+        NotebookArt.draw("notebook-blank", 0f, 0f, W, H)
+        val tabs = listOf("Атрибуты", "Навыки", "Журнал", "Инвентарь")
+        val widths = listOf(132f, 105f, 106f, 130f)
+        var tx = 42f
+        tabs.forEachIndexed { i, label ->
+            val x = tx
+            text(label, x, 24f, 21f, if ((i == 0 && !skillsOpen) || (i == 1 && skillsOpen)) RED else INK)
+            control(x, 20f, widths[i], 34f) {
+                when (i) {
+                    0 -> skillsOpen = false
+                    1 -> skillsOpen = true
+                    2 -> onNavigate("journal")
+                    3 -> onNavigate("inventory")
+                }
+            }
+            if ((i == 0 && !skillsOpen) || (i == 1 && skillsOpen)) {
+                inkLine(x, 53f, widths[i] - 12f, i, RED, 0.85f, 1.5f)
+            }
+            tx += widths[i]
         }
-        val conscience = if (progress.conscience > 0) "+${progress.conscience}" else progress.conscience.toString()
-        text("Совесть   $conscience", 20f, 432f, 17f, PAPER)
-        text("Наведи на атрибут для просмотра", 20f, 475f, 14f, MUTED)
-        text("K / Esc   Закрыть", 20f, 505f, 14f, GOLD)
-
-        if (hovered != null) details(progress, hovered)
+        if (skillsOpen) {
+            drawSkills(progress, mx, my, ::control, image)
+        } else {
+            val points = progress.attributePoints(level)
+            text("Уровень героя  $level", 43f, 72f, 21f, INK)
+            text("Свободных очков  $points", 280f, 72f, 20f, INK)
+            var hoveredButton: Attribute? = null
+            order.forEachIndexed { index, attribute ->
+                val y = 111f + index * 76f
+                val value = progress.attribute(attribute)
+                val hot = mx in 40f..529f && my in y..y + 69f
+                if (hot) selected = attribute
+                if (selected == attribute) {
+                    inkLine(139f, y + 46f, Ui.textWidth(attribute.title, 24f), index + 8, RED, 0.85f, 1.6f)
+                }
+                val iconEdges = floatArrayOf(0f, 0.20f, 0.36f, 0.51f, 0.68f, 0.83f, 1f)
+                NotebookArt.drawRegionContained("transparent-attribute-icons", 47f, y + 6f, 79f, 55f,
+                    0.29f, iconEdges[index], 0.71f, iconEdges[index + 1])
+                text(attribute.title, 138f, y + 14f, 24f, INK)
+                text(value.toString(), 434f, y + 14f, 24f, INK)
+                val canRaise = points > 0 && value < CharacterProgress.MAX_ATTRIBUTE
+                val buttonHot = mx in 479f..520f && my in y + 9f..y + 55f
+                if (buttonHot) hoveredButton = attribute
+                inkButton(499.5f, y + 30.5f, index, if (canRaise) 0.9f else 0.30f, buttonHot && canRaise)
+                if (canRaise) onButton(ox + 479f * scale, oy + (y + 10f) * scale,
+                    ox + 520f * scale, oy + (y + 51f) * scale, attribute, value + 1)
+            }
+            val idx = order.indexOf(selected).coerceAtLeast(0)
+            text(selected.title, 604f, 30f, 30f, RED)
+            NotebookArt.drawContained(pictures[idx], 597f, 82f, 456f, 405f)
+            wrap(descriptions[idx], 454f, 23f).forEachIndexed { i, line -> text(line, 603f, 501f + i * 29f, 23f, 0x1C100B) }
+            text("Совесть  ${progress.conscience}", 44f, 583f, 17f, INK)
+            if (hoveredButton != null) tooltip(progress, level, hoveredButton!!)
+        }
+        text("K / Esc — закрыть", 853f, 586f, 16f, INK)
         glPopMatrix()
     }
 
-    private fun details(progress: CharacterProgress, attribute: Attribute) {
-        val left = LEFT + 16f
-        val width = RIGHT - 32f
-        val skills = Skill.entries.filter { it.relatedTo(attribute) }
-        panel(LEFT, RIGHT, if (skills.isEmpty()) 148f else 102f + skills.size * 85f)
-        text(attribute.title, left, 16f, 23f, GOLD)
-        wrap(attribute.description, width, 15f).forEachIndexed { i, line ->
-            text(line, left, 47f + i * 18f, 15f, PAPER)
+    private fun drawSkills(p: CharacterProgress, mx: Float, my: Float,
+                           control: (Float, Float, Float, Float, () -> Unit) -> Unit,
+                           image: (String) -> BufferedImage?) {
+        val all = Skill.entries
+        val size = 8
+        val start = skillPage * size
+        text("Навыки героя", 44f, 73f, 23f, INK)
+        all.drop(start).take(size).forEachIndexed { row, skill ->
+            val y = 112f + row * 52f
+            skillPicture(skill, image, 48f, y + 2f, 49f, 39f)
+            if (mx in 42f..530f && my in y..y + 48f) skillIndex = start + row
+            if (all[skillIndex] == skill) {
+                inkLine(103f, y + 34f, Ui.textWidth(skill.title, 17f), row + 14, RED, 0.8f, 1.4f)
+            }
+            text(skill.title, 103f, y + 8f, 17f, INK)
+            val count = "${p.skillLevel(skill)} / ${p.skillCap(skill)}"
+            text(count, 506f - Ui.textWidth(count, 18f), y + 9f, 18f, RED)
         }
-        if (skills.isEmpty()) {
-            text("Связанных навыков нет", left, 101f, 16f, MUTED)
-            return
+        text("‹ Назад", 50f, 548f, 20f, if (skillPage > 0) RED else 0xA68F77)
+        text("Вперёд ›", 402f, 548f, 20f, if (start + size < all.size) RED else 0xA68F77)
+        if (skillPage > 0) control(45f, 543f, 110f, 35f) { skillPage-- }
+        if (start + size < all.size) control(395f, 543f, 125f, 35f) { skillPage++ }
+        val skill = all[skillIndex.coerceIn(all.indices)]
+        text(skill.title, 600f, 80f, 26f, RED)
+        text("${p.skillStage(skill).title}   ${p.skillLevel(skill)} / ${p.skillCap(skill)}", 600f, 129f, 22f, INK)
+        skillPicture(skill, image, 638f, 164f, 355f, 245f)
+        val detailTop = 424f
+        wrap(skill.description(p.skillStage(skill)), 450f, 22f).forEachIndexed { i, line ->
+            text(line, 600f, detailTop + i * 29f, 22f, INK)
         }
-        for ((index, skill) in skills.withIndex()) {
-            val y = 92f + index * 85f
-            val stage = progress.skillStage(skill)
-            fill(left, y, width, 1f, 0x6A5038)
-            text(skill.title, left, y + 5f, 16f, PAPER)
-            val buffered = progress.bufferedExperience(skill)
-            val current = buildString {
-                append("Ур. ${progress.skillLevel(skill)} / ${progress.skillCap(skill)}")
-                if (buffered > 0) append("  •  Запас $buffered")
-            }
-            text(current, left + width - Ui.textWidth(current, 16f), y + 5f, 16f, GOLD)
-            val description = "${stage.title} • ${skill.description(stage)}"
-            wrap(description, width, 14f).forEachIndexed { i, line ->
-                text(line, left, y + 28f + i * 17f, 14f, PAPER)
-            }
-            val next = progress.nextRequirement(skill)
-            val requirement = if (next == null) "Открыт предел 100" else {
-                val secondary = skill.secondary?.let { " + ${it.title} ${next.secondary}" }.orEmpty()
-                "${next.title} (${next.cap})   ${skill.primary.title} ${next.primary}$secondary"
-            }
-            text(requirement, left, y + 63f, 13f, MUTED)
+        val next = p.nextRequirement(skill)
+        val requirement = if (next == null) "Открыт предел 100" else {
+            val extra = skill.secondary?.let { " и ${it.title} ${next.secondary}" }.orEmpty()
+            "Для ступени «${next.title}»: ${skill.primary.title} ${next.primary}$extra"
+        }
+        val requirementTop = 490f
+        wrap(requirement, 450f, 19f).forEachIndexed { i, line -> text(line, 600f, requirementTop + i * 27f, 19f, INK) }
+        text("Запас опыта: ${p.bufferedExperience(skill)}", 600f, 550f, 19f, INK)
+    }
+
+    private fun skillPicture(skill: Skill, image: (String) -> BufferedImage?, x: Float, y: Float, width: Float, height: Float) {
+        val region = SkillArt.region(skill)
+        val bitmap = image(region.key)
+        if (bitmap != null) {
+            val aspect = bitmap.width * (region.u1 - region.u0) / (bitmap.height * (region.v1 - region.v0))
+            val drawWidth = minOf(width, height * aspect)
+            val drawHeight = drawWidth / aspect
+            Ui.imageRegion(region.key, bitmap, x + (width - drawWidth) / 2f, y + (height - drawHeight) / 2f,
+                drawWidth, drawHeight, region.u0, region.v0, region.u1, region.v1)
+        } else {
+            NotebookArt.drawRegionContained(region.key, x, y, width, height, region.u0, region.v0, region.u1, region.v1)
         }
     }
 
-    private fun top(attribute: Attribute) = 84f + attribute.ordinal * 55f
-
-    private fun panel(x: Float, width: Float, height: Float) {
-        fill(x, 0f, width, height, 0x241C17)
-        Ui.frame(x, 0f, width, height, 0.59f, 0.43f, 0.27f, 1f)
+    private fun tooltip(p: CharacterProgress, level: Int, attribute: Attribute) {
+        val current = p.attribute(attribute)
+        // Preview is available even when no points remain; this temporary value is never saved.
+        val previewLevel = level + if (p.attributePoints(level) == 0) 1 else 0
+        val raised = p.raise(attribute, previewLevel, current + 1)
+        val lines = mutableListOf<String>()
+        lines += if (current >= CharacterProgress.MAX_ATTRIBUTE) "Достигнут максимум" else "${attribute.title}: $current → ${current + 1}"
+        when {
+            current >= CharacterProgress.MAX_ATTRIBUTE -> Unit
+            raised == null -> lines += "Повышение недоступно"
+            else -> {
+                if (p.attributePoints(level) == 0) lines += "Нет свободных очков"
+                val affected = Skill.entries.filter { it.relatedTo(attribute) }
+                val changes = affected.filter { raised.skillCap(it) > p.skillCap(it) }
+                if (changes.isNotEmpty()) {
+                    changes.forEach { lines += "${it.title}: ${p.skillCap(it)} → ${raised.skillCap(it)}" }
+                } else {
+                    lines += "Пределы навыков без изменений"
+                    val next = affected.mapNotNull { skill ->
+                        p.nextRequirement(skill)?.let { stage ->
+                            val requirement = if (skill.primary == attribute) stage.primary else stage.secondary
+                            if (requirement > current) stage to requirement else null
+                        }
+                    }.minByOrNull { it.second }
+                    if (next != null) lines += "${next.first.title}: ${attribute.title} ${next.second}"
+                }
+                if (attribute == Attribute.STRENGTH) lines += "Урон ближнего боя: ${p.meleeDamageBonus()} → ${raised.meleeDamageBonus()}"
+            }
+        }
+        val boxH = 38f + lines.size * 23f
+        fill(570f, 125f, 500f, boxH, 0xF7E5BD, 0.97f)
+        Ui.frame(570f, 125f, 500f, boxH, 0.39f, 0.24f, 0.14f, 0.9f, 1f)
+        lines.forEachIndexed { i, line -> text(line, 583f, 136f + i * 23f, 17f, INK) }
     }
 
     private fun wrap(value: String, width: Float, px: Float): List<String> = buildList {
         var line = ""
         for (word in value.split(' ')) {
             val joined = if (line.isEmpty()) word else "$line $word"
-            if (line.isNotEmpty() && Ui.textWidth(joined, px) > width) {
-                add(line)
-                line = word
-            } else line = joined
+            if (line.isNotEmpty() && Ui.textWidth(joined, px) > width) { add(line); line = word } else line = joined
         }
         if (line.isNotEmpty()) add(line)
     }
 
-    private fun text(value: String, x: Float, y: Float, px: Float, color: Int) =
-        Ui.text(value, x, y, px, red(color), green(color), blue(color))
+    private fun text(s: String, x: Float, y: Float, px: Float, c: Int) =
+        Ui.text(s, x, y, px, (c shr 16 and 255) / 255f, (c shr 8 and 255) / 255f, (c and 255) / 255f)
 
-    private fun fill(x: Float, y: Float, w: Float, h: Float, color: Int) =
-        Ui.rect(x, y, w, h, red(color), green(color), blue(color), 1f)
+    /** Fixed variations look like ink strokes and stay still between frames. */
+    private fun inkLine(x: Float, y: Float, length: Float, variant: Int, color: Int, alpha: Float, width: Float) {
+        glPushAttrib(GL_LINE_BIT or GL_CURRENT_BIT or GL_ENABLE_BIT)
+        glDisable(GL_TEXTURE_2D)
+        glEnable(GL_LINE_SMOOTH)
+        glLineWidth(width)
+        glBegin(GL_LINE_STRIP)
+        for (i in 0..32) {
+            val t = i / 32f
+            val wave = kotlin.math.sin(t * 8.3f + variant * 1.7f) * 0.65f +
+                kotlin.math.sin(t * 17.1f + variant * 0.9f) * 0.24f
+            val fade = (minOf(t, 1f - t) * 9f).coerceIn(0.18f, 1f)
+            glColor4f((color shr 16 and 255) / 255f, (color shr 8 and 255) / 255f,
+                (color and 255) / 255f, alpha * fade)
+            glVertex2f(x + length * t, y + wave)
+        }
+        glEnd()
+        glPopAttrib()
+    }
 
-    private fun red(color: Int) = (color shr 16 and 255) / 255f
-    private fun green(color: Int) = (color shr 8 and 255) / 255f
-    private fun blue(color: Int) = (color and 255) / 255f
+    private fun inkButton(cx: Float, cy: Float, variant: Int, alpha: Float, hot: Boolean) {
+        glPushAttrib(GL_LINE_BIT or GL_CURRENT_BIT or GL_ENABLE_BIT)
+        glDisable(GL_TEXTURE_2D)
+        glEnable(GL_LINE_SMOOTH)
+        glLineWidth(if (hot) 2.2f else 1.5f)
+        glColor4f(0.46f, 0.13f, 0.08f, alpha)
+        glBegin(GL_LINE_STRIP)
+        for (i in 0..40) {
+            val angle = i * 2f * kotlin.math.PI.toFloat() / 40f
+            val wobble = kotlin.math.sin(angle * 3f + variant * 0.7f) * 0.8f
+            glVertex2f(cx + kotlin.math.cos(angle) * (18f + wobble),
+                cy + kotlin.math.sin(angle) * (17f + wobble * 0.6f))
+        }
+        glEnd()
+        glPopAttrib()
+        inkLine(cx - 8f, cy, 16f, variant + 31, RED, alpha, 1.6f)
+        glPushMatrix()
+        glTranslatef(cx, cy, 0f)
+        glRotatef(90f, 0f, 0f, 1f)
+        inkLine(-8f, 0f, 16f, variant + 37, RED, alpha, 1.6f)
+        glPopMatrix()
+    }
+
+    private fun fill(x: Float, y: Float, w: Float, h: Float, c: Int, a: Float) =
+        Ui.rect(x, y, w, h, (c shr 16 and 255) / 255f, (c shr 8 and 255) / 255f, (c and 255) / 255f, a)
 }

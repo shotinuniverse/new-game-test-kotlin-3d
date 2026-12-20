@@ -30,7 +30,7 @@ fun main(args: Array<String>) {
     val graphics = GraphicsOptions()
     while (true) {
         val link = if (mainMenu) null else connect(endpoint, activeToken, tokenStoreFor(endpoint)).link
-        val window = GameWindow(link, mainMenu, graphics)
+        val window = GameWindow(link, mainMenu, graphics, endpoint)
         val destination = try {
             link?.startSync()
             window.run()

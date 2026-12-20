@@ -36,6 +36,7 @@ import org.lwjgl.glfw.GLFW.*
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.GL11.*
 import org.lwjgl.system.MemoryStack
+import java.net.URI
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -60,6 +61,7 @@ class GameWindow(
     private val link: ServerLink?,
     private val mainMenu: Boolean = false,
     private val graphics: GraphicsOptions = GraphicsOptions(),
+    private val imageServer: URI = URI.create("http://127.0.0.1:8080/game"),
 ) {
     enum class Destination { EXIT, MAIN_MENU, PLAY, NETWORK }
 
@@ -71,6 +73,7 @@ class GameWindow(
     }
 
     private val player = Player()
+    private val staticImages = StaticImageCache(imageServer)
     private var input = PlayerInput()
     private val interactables = mutableListOf<InteractableObject>()
     private val entities = mutableListOf<CombatEntity>()
@@ -243,6 +246,14 @@ class GameWindow(
             glfwSwapInterval(1)
             GL.createCapabilities()
             Ui.init()
+            if (!mainMenu) {
+                staticImages.load("heart-hp")
+                staticImages.load("lung-stamina")
+                staticImages.load("hotbar-saber")
+                staticImages.load("hotbar-pistol")
+                staticImages.load("skills-atlas")
+                staticImages.load("skills-revised-atlas")
+            }
             glEnable(GL_DEPTH_TEST)
             glClearColor(0.34f, 0.42f, 0.43f, 1f)
             MemoryStack.stackPush().use { stack ->
@@ -344,10 +355,11 @@ class GameWindow(
                         GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.ATTRIBUTES)
                         GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
                         GLFW_KEY_R -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) reloadPistol()
-                        in GLFW_KEY_1..GLFW_KEY_8, GLFW_KEY_KP_1, GLFW_KEY_KP_2 -> if (action == GLFW_PRESS) {
-                            val slot = if (key >= GLFW_KEY_KP_1) key - GLFW_KEY_KP_1 else key - GLFW_KEY_1
-                            if (uiMode == UiMode.SHOP) buyByIndex(slot)
-                            else if (uiMode == UiMode.NONE && !player.isDead) {
+                        in GLFW_KEY_0..GLFW_KEY_9, in GLFW_KEY_KP_0..GLFW_KEY_KP_9 -> if (action == GLFW_PRESS) {
+                            val slot = hotbarSlot(key)
+                            if (uiMode == UiMode.SHOP) {
+                                if (slot in 0..7) buyByIndex(slot)
+                            } else if (uiMode == UiMode.NONE && !player.isDead) {
                                 when (slot) {
                                     0 -> selectWeapon(Weapon.SWORD)
                                     1 -> selectWeapon(Weapon.PISTOL)
@@ -576,6 +588,22 @@ class GameWindow(
             }
             !player.isDead -> openUi(mode)
         }
+    }
+
+    private fun navigateNotebook(tab: String) {
+        val mode = when (tab) {
+            "attributes", "skills" -> UiMode.ATTRIBUTES
+            "journal" -> UiMode.QUESTS
+            "inventory" -> UiMode.INVENTORY
+            else -> return
+        }
+        if ((mode == UiMode.ATTRIBUTES && characterProgress == null) ||
+            (mode == UiMode.QUESTS && adventure == null)) {
+            showNotice("Для этой панели обнови игровой сервер")
+            return
+        }
+        if (mode == UiMode.ATTRIBUTES) CharacterPanel.showSkills(tab == "skills")
+        openUi(mode)
     }
 
     private fun raiseAttribute(attribute: Attribute, target: Int) {
@@ -897,7 +925,7 @@ class GameWindow(
                 dressing.draw(w,h,cursorX,cursorY,player,lastServerSnapshot, {
                     player.wardrobe = it
                     link?.dress(it)
-                }, ::closeUi, characterProgress) { x,y,width,height,item,action ->
+                }, ::closeUi, characterProgress, navigate = ::navigateNotebook) { x,y,width,height,item,action ->
                     val rect = UiRect(x,y,x+width,y+height,action)
                     uiRects += rect
                     if (item != null) inventoryRows += rect to item
@@ -922,12 +950,7 @@ class GameWindow(
     private fun drawGameHud(w: Float, h: Float) {
         val progression = adventure
         val vitalsBottom = h
-        drawHealthBar(vitalsBottom)
-        val staminaY = vitalsBottom - 84f
-        Ui.rect(18f,staminaY,254f,16f,0.12f,0.08f,0.04f,0.94f)
-        Ui.rect(20f,staminaY+2f,2.5f*player.stamina,12f,0.85f,if (player.exhausted) 0.22f else 0.58f,0.12f,1f)
-        val staminaLabel = if (player.exhausted) "Одышка" else "Выносливость"
-        Ui.text("$staminaLabel ${player.stamina.toInt()}/100",28f,staminaY+1f,13f,1f,1f,1f)
+        drawHotbar(w, vitalsBottom)
         if (!player.isDead && uiMode == UiMode.NONE) {
             val target = bellTarget()
             if (target != null) {
@@ -937,10 +960,10 @@ class GameWindow(
                     bellStage == 0 -> "Взять задание у отца Матвея"
                     else -> "Поговорить с отцом Матвеем"
                 }
-                uiCentered(w,"E — $action",h-142f,18f,1f,0.86f,0.53f)
-            } else nearbyCitizen()?.let { uiCentered(w,"E — говорить · "+it.name,h-142f,18f,1f,0.86f,0.53f) }
+                uiCentered(w,"E — $action",h-162f,18f,1f,0.86f,0.53f)
+            } else nearbyCitizen()?.let { uiCentered(w,"E — говорить · "+it.name,h-162f,18f,1f,0.86f,0.53f) }
             residents.people.firstOrNull { it.speaking != null && it.pos.distanceSquared(player.position)<49f }
-                ?.let { uiCentered(w,it.name+" — "+it.speaking,h-168f,16f,0.91f,0.83f,0.68f) }
+                ?.let { uiCentered(w,it.name+" — "+it.speaking,h-186f,16f,0.91f,0.83f,0.68f) }
         }
         nearbyStation()?.let { station ->
             val prompt = when (station) {
@@ -953,9 +976,9 @@ class GameWindow(
                 Laboratory.Station.RETORT -> "E — нагреть образец"
                 Laboratory.Station.BUYER -> "E — продать образцы"
             }
-            uiCentered(w,prompt,h-142f,18f,1f,0.86f,0.53f)
+            uiCentered(w,prompt,h-162f,18f,1f,0.86f,0.53f)
         }
-        if (player.blocking && !player.isDead) Ui.text("БЛОК", 22f, vitalsBottom-102f, 17f, 1f, 0.82f, 0.43f)
+        if (player.blocking && !player.isDead) Ui.text("БЛОК", 22f, vitalsBottom-162f, 17f, 1f, 0.82f, 0.43f)
         if (progression != null) {
             if (!player.isDead && uiMode == UiMode.NONE) {
                 AdventureHud.tracker(progression, w, characterProgress?.attributePoints(player.level))
@@ -989,21 +1012,21 @@ class GameWindow(
                     2 -> "E — сдать задание торговцу"
                     else -> "E — торговать"
                 }
-                uiCentered(w, label, h - if (w < 1080f) 153f else 110f, 18f, 1f, 0.9f, 0.2f, pulse)
+                uiCentered(w, label, h - if (w < 1080f) 176f else 162f, 18f, 1f, 0.9f, 0.2f, pulse)
             } else if (link != null) {
                 nearbyChest()?.let { chest ->
                     val label = if (chest.interacted) "Сундук открыт" else "E: открыть сундук"
-                    uiCentered(w, label, h - 110f, 18f, 1f, 1f, 0.3f, pulse)
+                    uiCentered(w, label, h - 162f, 18f, 1f, 1f, 0.3f, pulse)
                 }
             } else {
                 val nearby = player.getNearbyInteractable(interactables)
                 if (nearby != null && displayMessage == null) {
-                    uiCentered(w, "Нажмите E: ${nearby.name}", h - 110f, 18f, 1f, 1f, pulse)
+                    uiCentered(w, "Нажмите E: ${nearby.name}", h - 162f, 18f, 1f, 1f, pulse)
                 }
             }
         }
 
-        if (!player.isDead && uiMode == UiMode.NONE) drawWeapons(w, h)
+        if (!player.isDead && uiMode == UiMode.NONE) drawPistolSight(w, h)
         // Индикатор атаки (круг вверху по центру)
         if (!player.isDead && player.weapon == Weapon.SWORD) {
             val cdY = 50f
@@ -1071,67 +1094,144 @@ class GameWindow(
             UiMode.SHOP -> drawShop(w, h)
             UiMode.INVENTORY -> Unit
             UiMode.ATTRIBUTES -> characterProgress?.let { state ->
-                CharacterPanel.draw(state, player.level, w, h, cursorX, cursorY) { x1, y1, x2, y2, attribute, target ->
+                CharacterPanel.draw(state, player.level, w, h, cursorX, cursorY,
+                    image = staticImages::image,
+                    onControl = { x1, y1, x2, y2, action -> uiRects += UiRect(x1, y1, x2, y2, action) },
+                    onNavigate = ::navigateNotebook,
+                ) { x1, y1, x2, y2, attribute, target ->
                     uiRects += UiRect(x1, y1, x2, y2) { raiseAttribute(attribute, target) }
                 }
             }
-            UiMode.QUESTS -> progression?.let { AdventureHud.quest(it, w, h, bellStage) }
+            UiMode.QUESTS -> progression?.let {
+                AdventureHud.quest(it, w, h, bellStage,
+                    control = { x1, y1, x2, y2, action -> uiRects += UiRect(x1, y1, x2, y2, action) },
+                    navigate = ::navigateNotebook)
+            }
             UiMode.NONE -> {}
         }
     }
 
-    private fun drawWeapons(w: Float, h: Float) {
-        val x = w * 0.5f - 160f
-        val y = h - 73f
-        Ui.rect(x, y, 320f, 42f, 0.11f, 0.085f, 0.064f, 0.92f)
-        val swordSelected = player.weapon == Weapon.SWORD
-        Ui.rect(x + if (swordSelected) 0f else 84f, y, if (swordSelected) 84f else 236f, 42f, 0.46f, 0.29f, 0.12f, 0.8f)
-        Ui.text("1  Меч", x + 12f, y + 8f, 16f, 0.94f, if (player.weapon == Weapon.SWORD) 0.79f else 0.73f, 0.52f)
-        Ui.text("2  Кремневый пистолет", x + 95f, y + 2f, 16f, 0.94f, if (player.weapon == Weapon.PISTOL) 0.83f else 0.71f, 0.52f)
-        val status = when {
-            reloadLeft > 0f -> "Заряжание ${kotlin.math.ceil(reloadLeft).toInt()} с"
-            loaded -> "Заряжен 1/1"
-            else -> "Пуст 0/1   R — зарядить"
-        }
-        Ui.text("$status   •   Пули $spareRounds", x + 95f, y + 22f, 13f, 0.88f, 0.80f, 0.68f)
-        if (player.weapon == Weapon.PISTOL) {
-            val progress = characterProgress ?: CharacterProgress.START
-            val spread = Flintlock.spread(progress.attribute(Attribute.DEXTERITY), progress.skillLevel(Skill.PISTOLS))
-            val gap = h * kotlin.math.tan(spread) / (2f * kotlin.math.tan(FIELD_OF_VIEW / 2f))
-            val cx = w * 0.5f
-            val cy = h * 0.5f
-            Ui.rect(cx - 1f, cy - 1f, 2f, 2f, 0.94f, 0.85f, 0.66f, 0.9f)
-            for (side in listOf(-1f, 1f)) {
-                Ui.rect(cx + side * gap - 3f, cy, 6f, 1f, 0.94f, 0.85f, 0.66f, 0.9f)
-                Ui.rect(cx, cy + side * gap - 3f, 1f, 6f, 0.94f, 0.85f, 0.66f, 0.9f)
-            }
+    private fun drawPistolSight(w: Float, h: Float) {
+        if (player.weapon != Weapon.PISTOL) return
+        val progress = characterProgress ?: CharacterProgress.START
+        val spread = Flintlock.spread(progress.attribute(Attribute.DEXTERITY), progress.skillLevel(Skill.PISTOLS))
+        val gap = h * kotlin.math.tan(spread) / (2f * kotlin.math.tan(FIELD_OF_VIEW / 2f))
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        Ui.rect(cx - 1f, cy - 1f, 2f, 2f, 0.94f, 0.85f, 0.66f, 0.9f)
+        for (side in listOf(-1f, 1f)) {
+            Ui.rect(cx + side * gap - 3f, cy, 6f, 1f, 0.94f, 0.85f, 0.66f, 0.9f)
+            Ui.rect(cx, cy + side * gap - 3f, 1f, 6f, 0.94f, 0.85f, 0.66f, 0.9f)
         }
     }
 
-    /** Полоска здоровья в левом нижнем углу. */
-    private fun drawHealthBar(windowHeight: Float) {
-        val barX = 20f
-        val barY = windowHeight - 65f
-        val barWidth = 250f
-        val barHeight = 22f
+    /** Общая латунная пластина: готовая панель жизней слева, десять слотов справа. */
+    private fun drawHotbar(w: Float, windowHeight: Float) {
+        val slot = 46f
+        val gap = 6f
+        val slotsW = 10f * slot + 9f * gap
+        val vitalsW = 300f
+        val vitalsH = 91f
+        val inset = 16f
+        val rightInset = 23f
+        val mid = 14f
+        val width = inset + vitalsW + mid + slotsW + rightInset
+        val height = 114f
+        val x = kotlin.math.floor(((w - width) / 2f).coerceAtLeast(12f))
+        val y = kotlin.math.floor(windowHeight - height - 28f)
+        drawBrassPlate(x, y, width, height)
 
-        // Тёмная рамка
-        Ui.rect(barX - 2, barY - 2, barWidth + 4, barHeight + 4, 0f, 0f, 0f, 0.7f)
+        val vx = x + inset
+        val vy = kotlin.math.floor(y + (height - vitalsH) / 2f)
+        Ui.rect(vx + 43f, vy + 7f, 1f, vitalsH - 14f, 0.45f, 0.32f, 0.17f, 0.8f)
+        Ui.rect(vx + 49f, vy + 45f, vitalsW - 57f, 1f, 0.32f, 0.25f, 0.15f, 0.7f)
 
-        // Фон HP (красный)
-        Ui.rect(barX, barY, barWidth, barHeight, 0.5f, 0.1f, 0.1f, 0.85f)
-
-        // HP (зелёный/жёлтый/красный)
-        val hpPercent = player.hp.toFloat() / player.maxHp
-        val (hpR, hpG, hpB) = when {
-            hpPercent > 0.6f -> Triple(0.15f, 0.75f, 0.15f)
-            hpPercent > 0.3f -> Triple(0.85f, 0.75f, 0.1f)
-            else -> Triple(0.8f, 0.15f, 0.15f)
+        val hpPercent = (player.hp.toFloat() / player.maxHp).coerceIn(0f, 1f)
+        val hpColor = when {
+            hpPercent > 0.6f -> Triple(0.34f, 0.48f, 0.19f)
+            hpPercent > 0.3f -> Triple(0.66f, 0.48f, 0.16f)
+            else -> Triple(0.62f, 0.20f, 0.13f)
         }
-        Ui.rect(barX, barY, barWidth * hpPercent, barHeight, hpR, hpG, hpB, 0.9f)
+        val staminaLabel = if (player.exhausted) "Одышка" else "Выносливость"
+        drawVitalRow(vx, vy + 6f, "lung-stamina", "В", staminaLabel,
+            "${player.stamina.toInt()}/100", (player.stamina / 100f).coerceIn(0f, 1f),
+            if (player.exhausted) Triple(0.65f, 0.24f, 0.12f) else Triple(0.68f, 0.43f, 0.13f))
+        drawVitalRow(vx, vy + 50f, "heart-hp", "HP", "Здоровье",
+            "${player.hp}/${player.maxHp}", hpPercent, hpColor)
 
-        // Значение здоровья прямо на полоске
-        Ui.text("${player.hp} / ${player.maxHp}", barX + 10, barY + 4, 15f, 1f, 1f, 1f)
+        val dividerX = kotlin.math.floor(x + inset + vitalsW + 6f)
+        Ui.rect(dividerX, y + 16f, 1f, height - 32f, 0.45f, 0.32f, 0.17f, 0.8f)
+
+        val slotsX = kotlin.math.floor(x + width - rightInset - slotsW)
+        val slotsBlock = slot + 16f
+        val slotsY = kotlin.math.floor(y + (height - slotsBlock) / 2f)
+        val labels = arrayOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+        for (i in 0 until 10) {
+            val sx = slotsX + i * (slot + gap)
+            Ui.rect(sx, slotsY, slot, slot, 0.62f, 0.50f, 0.34f, 0.96f)
+            Ui.frame(sx, slotsY, slot, slot, 0.38f, 0.27f, 0.14f, 0.95f, 1f)
+            val selected = (i == 0 && player.weapon == Weapon.SWORD) || (i == 1 && player.weapon == Weapon.PISTOL)
+            if (selected) Ui.frame(sx - 2f, slotsY - 2f, slot + 4f, slot + 4f, 0.86f, 0.68f, 0.32f, 1f, 2f)
+            when (i) {
+                0 -> drawHotbarIcon("hotbar-saber", sx, slotsY, slot)
+                1 -> drawHotbarIcon("hotbar-pistol", sx, slotsY, slot)
+            }
+            val label = labels[i]
+            Ui.text(label, sx + slot / 2f - Ui.textWidth(label, 12f) / 2f, slotsY + slot + 3f, 12f, 0.90f, 0.78f, 0.52f)
+        }
+
+        if (player.weapon == Weapon.PISTOL) {
+            val status = when {
+                reloadLeft > 0f -> "Заряжание ${kotlin.math.ceil(reloadLeft).toInt()} с"
+                loaded -> "Заряжен 1/1"
+                else -> "Пуст 0/1   R — зарядить"
+            }
+            uiCentered(w, "$status   ·   Пули $spareRounds", y - 20f, 13f, 0.88f, 0.80f, 0.68f)
+        }
+    }
+
+    private fun drawBrassPlate(x: Float, y: Float, width: Float, height: Float) {
+        val rim = 7f
+        Ui.rect(x, y, width, height, 0.46f, 0.34f, 0.17f, 0.97f)
+        Ui.frame(x, y, width, height, 0.74f, 0.58f, 0.30f, 0.98f, 2f)
+        Ui.frame(x + 2f, y + 2f, width - 4f, height - 4f, 0.30f, 0.22f, 0.11f, 0.95f, 1f)
+        Ui.rect(x + rim, y + rim, width - rim * 2f, height - rim * 2f, 0.055f, 0.045f, 0.035f, 0.94f)
+        Ui.frame(x + rim, y + rim, width - rim * 2f, height - rim * 2f, 0.58f, 0.44f, 0.23f, 0.94f, 1f)
+        val rivet = 5f
+        val rivetY = kotlin.math.floor(y + (height - rivet) / 2f)
+        Ui.rect(x + 2f, rivetY, rivet, rivet, 0.72f, 0.56f, 0.28f, 0.98f)
+        Ui.rect(x + width - 2f - rivet, rivetY, rivet, rivet, 0.72f, 0.56f, 0.28f, 0.98f)
+        Ui.frame(x + 2f, rivetY, rivet, rivet, 0.28f, 0.20f, 0.10f, 0.9f, 1f)
+        Ui.frame(x + width - 2f - rivet, rivetY, rivet, rivet, 0.28f, 0.20f, 0.10f, 0.9f, 1f)
+    }
+
+    private fun drawHotbarIcon(key: String, x: Float, y: Float, size: Float) {
+        val inset = 3f
+        val image = staticImages.image(key)
+        if (image != null) Ui.icon(key, image, "", x + inset, y + inset, size - inset * 2f)
+        else NotebookArt.drawContained(key, x + inset, y + inset, size - inset * 2f, size - inset * 2f)
+    }
+
+    private fun hotbarSlot(key: Int): Int = when (key) {
+        GLFW_KEY_0, GLFW_KEY_KP_0 -> 9
+        in GLFW_KEY_1..GLFW_KEY_9 -> key - GLFW_KEY_1
+        else -> key - GLFW_KEY_KP_1
+    }
+
+    private fun drawVitalRow(x: Float, y: Float, key: String, fallback: String, label: String,
+                             value: String, fraction: Float, color: Triple<Float, Float, Float>) {
+        val image = staticImages.image(key)
+        if (image != null) Ui.icon(key, image, fallback, x + 7f, y + 1f, 30f)
+        else NotebookArt.drawContained(key, x + 7f, y + 1f, 30f, 30f)
+        val barX = x + 50f
+        val barWidth = 242f
+        Ui.text(label, barX, y, 12f, 0.88f, 0.79f, 0.63f)
+        Ui.text(value, barX + barWidth - Ui.textWidth(value, 12f), y, 12f, 0.91f, 0.83f, 0.68f)
+        val barY = y + 19f
+        Ui.rect(barX, barY, barWidth, 10f, 0.035f, 0.03f, 0.025f, 1f)
+        Ui.rect(barX + 1f, barY + 1f, (barWidth - 2f) * fraction, 8f, color.first, color.second, color.third, 0.94f)
+        Ui.frame(barX, barY, barWidth, 10f, 0.48f, 0.35f, 0.19f, 0.9f, 1f)
+        for (tick in 1..9) Ui.rect(barX + barWidth * tick / 10f, barY + 2f, 1f, 3f, 0.83f, 0.72f, 0.50f, 0.55f)
     }
 
     /** Красная виньетка при смерти. */

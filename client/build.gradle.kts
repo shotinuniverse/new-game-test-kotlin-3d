@@ -33,6 +33,10 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     maxParallelForks = 1
+    inputs.files(
+        project(":server").file("src/main/resources/static-images/skills-atlas.png"),
+        project(":server").file("src/main/resources/static-images/skills-revised-atlas.png"),
+    )
 }
 
 application {
