@@ -76,8 +76,11 @@ class PlayerPhysicsTest {
         place(3f, 6f) // перед «платформой» (x и z: 2.6..3.4)
         val slowFrame = 0.1f // максимальный dt в GameWindow
         repeat(12) { player.update(slowFrame, PlayerInput(forward = true, sprint = true), cubes) }
-        // Шаг 10.8 * 0.1 = 1.08: 6.0 -> 4.92 -> 3.84, дальше грань z = 3.4
-        assertEquals(3.84f, player.position.z, 0.01f)
+        val contact = 3.4f + WorldCollision.BODY_DEPTH / 2f
+        assertTrue(player.position.z in contact..(contact + slowFrame * WorldCollision.MAX_HORIZONTAL_SPEED))
+        val remaining = player.stamina
+        repeat(30) { step(PlayerInput(forward = true, sprint = true)) }
+        assertEquals(remaining, player.stamina, 0.01f)
     }
 
     @Test
@@ -133,6 +136,56 @@ class PlayerPhysicsTest {
         settle()
         assertTrue(player.isOnGround())
         assertEquals(ground, player.position.y, 1e-4f)
+    }
+
+    @Test fun sprintFatigueAndRecovery() {
+        for (fps in listOf(30,60,120)) {
+            player = Player()
+            place(0f,46f)
+            settle()
+            val run = PlayerInput(forward = true, sprint = true)
+            fun tick(input: PlayerInput) = player.update(1f/fps,input,cubes)
+            tick(run)
+            assertTrue(player.velocity.z in -1f..0f)
+            repeat(9*fps) { tick(run) }
+            assertTrue(player.exhausted)
+            assertEquals(0f,player.stamina)
+            assertEquals(-WorldCollision.WALK_SPEED,player.velocity.z,0.01f)
+            repeat(3*fps) { tick(PlayerInput()) }
+            assertTrue(!player.exhausted && player.stamina in 40f..60f)
+            repeat(4*fps) { tick(PlayerInput()) }
+            assertEquals(100f,player.stamina)
+        }
+    }
+
+    @Test fun diagonalSprintHasSameSpeedAndOpposingKeysCancel() {
+        place(0f,37f)
+        settle()
+        repeat(40) { step(PlayerInput(forward=true,right=true,sprint=true)) }
+        assertEquals(WorldCollision.MAX_HORIZONTAL_SPEED,kotlin.math.hypot(player.velocity.x,player.velocity.z),0.001f)
+        repeat(30) { step(PlayerInput(forward=true,backward=true,sprint=true)) }
+        assertEquals(0f,player.velocity.z,0.001f)
+    }
+
+    @Test fun churchDoorsOpenAndClose() {
+        val doors = ChurchDoors()
+        place(0f,48.4f)
+        settle()
+        val enter = PlayerInput(backward=true)
+        repeat(40) { player.update(dt,enter,cubes,doors.passable) }
+        assertTrue(player.position.z < 49f)
+        repeat(120) {
+            doors.update(dt,doors.near(player.position))
+            player.update(dt,enter,cubes,doors.passable)
+        }
+        assertTrue(player.position.z in 50f..51.7f)
+        repeat(240) {
+            doors.update(dt,doors.near(player.position))
+            player.update(dt,PlayerInput(forward=true),cubes,doors.passable)
+        }
+        assertTrue(player.position.z < 46f)
+        repeat(150) { doors.update(dt,false) }
+        assertEquals(0f,doors.angle)
     }
 
     private fun step(input: PlayerInput = PlayerInput()) = player.update(dt, input, cubes)

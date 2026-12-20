@@ -37,13 +37,19 @@ class LandscapeRenderTest {
             val view = Matrix4f().lookAt(eye,look,Vector3f(0f,1f,0f))
             glLoadMatrixf(view.get(FloatArray(16)))
             terrain.draw(eye,time,Matrix4f(projection).mul(view),compileBudget = 64)
-            if (name == "laboratory") LaboratoryRenderer.draw(game.shared.Laboratory.CONNECTED)
+            if (name in listOf("laboratory","town","square","shop","church","portal","priest")) {
+                TownRenderer.draw(if (name == "portal" || name == "priest") 90f else 0f)
+                Residents().apply { update(11.0); draw(time) }
+                LaboratoryRenderer.draw(game.shared.Laboratory.BRIEFED)
+                Merchant().draw(eye)
+            }
+            if (name == "river-camp") CampRenderer.draw(time)
             if (name == "academy") {
                 InteractableObject(Vector3f(3f,0f,-3f)).draw(eye)
             }
             if (player == null) terrain.drawWater(time,eye)
             else drawActors(terrain,time,eye,player,emptyList(),emptyList(),emptyList())
-            if (name == "menu") {
+            if (name == "menu" || name == "atlas") {
                 Ui.init()
                 glMatrixMode(GL_PROJECTION)
                 glPushMatrix()
@@ -54,7 +60,11 @@ class LandscapeRenderTest {
                 glDisable(GL_DEPTH_TEST)
                 glEnable(GL_BLEND)
                 glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA)
-                OverlayMenu(true,{},{},{},GraphicsOptions(),{},{}).draw(w.toFloat(),h.toFloat(),150f,275f)
+                if (name == "atlas") {
+                    val map = WorldMap()
+                    map.drawFull(w.toFloat(),h.toFloat(),listOf(WorldMap.Point(0f,0f,WorldMap.Marker.SELF)))
+                    map.dispose()
+                } else OverlayMenu(true,{},{},{},GraphicsOptions(),{},{}).draw(w.toFloat(),h.toFloat(),150f,275f)
                 glDisable(GL_BLEND)
                 glEnable(GL_DEPTH_TEST)
                 glMatrixMode(GL_PROJECTION)
@@ -74,6 +84,10 @@ class LandscapeRenderTest {
             val look = Vector3f(-6f,0.9f,-16f)
             val start = shot("shore",eye,look,5f)
             shot("menu",eye,look,5f)
+            shot("atlas",eye,look,5f)
+            shot("town",Vector3f(0f,2.2f,25f),Vector3f(0f,3f,44f),5f)
+            shot("river-camp",Vector3f(-30f,3f,-10f),Vector3f(-33f,0f,-17f),5f)
+            shot("pier",Vector3f(-3f,2f,-6f),Vector3f(-3f,0f,-16f),5f)
             val later = shot("shore-later",eye,look,25f)
             fun changed(rows: IntRange) = rows.sumOf { y ->
                 (280..750).count { x -> start.getRGB(x,y) != later.getRGB(x,y) }
@@ -88,7 +102,12 @@ class LandscapeRenderTest {
             shot("guard",Vector3f(-1.3f,1.4f,-5.3f),Vector3f(-2f,0.92f,-7f),5f,hero)
             val visitor = Player().apply { position.set(1.5f,0f,-2f) }
             shot("academy",Vector3f(0.45f,1.44f,0.35f),Vector3f(2.2f,0.98f,-2.6f),5f,visitor)
-            shot("laboratory",Vector3f(14.5f,1.65f,4.3f),Vector3f(14.5f,1f,9.5f),5f)
+            shot("laboratory",Vector3f(9f,1.65f,40.5f),Vector3f(9f,1f,46f),5f)
+            shot("shop",Vector3f(-9f,1.65f,40.5f),Vector3f(-9f,1f,46f),5f)
+            shot("portal",Vector3f(0f,1.55f,46f),Vector3f(0f,1.5f,52f),5f)
+            shot("priest",Vector3f(0f,1.62f,49.25f),Vector3f(0f,1.1f,52f),5f)
+            shot("church",Vector3f(0f,2f,35f),Vector3f(0f,6f,50f),5f)
+            shot("square",Vector3f(0f,2.3f,27f),Vector3f(0f,2.1f,45f),5f)
             val benchmarkTerrain = TerrainChunks()
             try {
                 val durations = DoubleArray(90) { index ->

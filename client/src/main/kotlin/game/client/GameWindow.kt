@@ -10,6 +10,7 @@ import game.shared.AdventureState
 import game.shared.CombatEvent
 import game.shared.CombatKind
 import game.shared.FirstQuest
+import game.shared.BellQuest
 import game.shared.Laboratory
 import game.shared.QuestTarget
 import game.shared.QuestType
@@ -104,9 +105,37 @@ class GameWindow(
     private var focusHits = 0
     private val adventure: AdventureSnapshot?
         get() = if (link == null) offlineAdventure.snapshot(player.level) else lastServerSnapshot?.adventure
+    private val churchDoors = ChurchDoors()
+    private var localBell = 0
+    private val bellStage get() = lastServerSnapshot?.players
+        ?.firstOrNull { it.id == lastServerSnapshot?.selfId }?.bellQuest ?: localBell
+
+    private fun bellTarget() = BellQuest.Target.entries.firstOrNull {
+        (it == BellQuest.Target.PRIEST || bellStage == BellQuest.SEARCH) &&
+            it.near(player.position.x,player.position.y,player.position.z)
+    }
+
+    private fun interactBell(target: BellQuest.Target) {
+        val next = BellQuest.next(bellStage,target)
+        if (next == bellStage) {
+            showNotice(if (next == BellQuest.DONE) "Матвей — Не всякий звон зовёт к молитве."
+                else BellQuest.message(next))
+        } else if (link != null) link.interact(target.id,player.respawnCount)
+        else {
+            localBell = next
+            if (next == BellQuest.DONE) player.gainXp(BellQuest.XP)
+            showNotice(BellQuest.message(next))
+        }
+    }
+
     private var localLaboratory = 0
     private val labStage get() = lastServerSnapshot?.players
         ?.firstOrNull { it.id == lastServerSnapshot?.selfId }?.laboratory ?: localLaboratory
+
+    private val residents = Residents()
+    private fun nearbyCitizen() = if (nearbyStation() == null &&
+        !GameItems.isNearMerchant(player.position.x,player.position.z))
+        residents.nearest(player.position) else null
 
     private fun nearbyStation() = Laboratory.Station.entries.firstOrNull {
         it.near(player.position.x,player.position.y,player.position.z)
@@ -122,7 +151,8 @@ class GameWindow(
                 localLaboratory = next
             }
         }
-        showNotice(Laboratory.journal(labStage))
+        showNotice(if (station == Laboratory.Station.SAMPLE && labStage == Laboratory.BRIEFED)
+            "Шкаф заперт. Одолей сторожа с оранжевым кольцом." else Laboratory.journal(labStage))
     }
 
     private var mapOpen = false
@@ -249,11 +279,13 @@ class GameWindow(
                             // Открытая панель закрывается той же клавишей, что и открывалась
                             uiMode != UiMode.NONE -> closeUi()
                             player.isDead -> Unit
+                            bellTarget() != null -> bellTarget()?.let(::interactBell)
                             nearbyStation() != null -> nearbyStation()?.let(::interactLaboratory)
                             GameItems.isNearMerchant(player.position.x, player.position.z) -> {
                                 talkToMerchant()
                                 openUi(UiMode.SHOP)
                             }
+                            nearbyCitizen() != null -> nearbyCitizen()?.let { showNotice(it.reply()) }
                             link != null -> nearbyChest()?.let { link.interact(it.id, player.respawnCount) }
                             else -> {
                                 val nearby = player.getNearbyInteractable(interactables)
@@ -395,10 +427,12 @@ class GameWindow(
                     if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press()
                 }
                 attackPressed = false
+                churchDoors.update(dt,churchDoors.near(player.position) ||
+                    remotePlayers.values.any { churchDoors.near(it.position) })
 
                 if (!mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
-                    player.update(dt, input, solids)
+                    player.update(dt, input, solids, churchDoors.passable)
                 }
                 if (canFight || wasBlocking) {
                     link?.setPose(
@@ -472,6 +506,7 @@ class GameWindow(
         } finally {
             if (window != 0L) {
                 terrain.dispose()
+                worldMap.dispose()
                 ObjModels.dispose()
                 Ui.dispose()
                 glfwDestroyWindow(window)
@@ -559,6 +594,10 @@ class GameWindow(
     }
 
     private fun onOfflineKill(entity: CombatEntity) {
+        if (entity.guardian && localLaboratory in Laboratory.UNSTARTED..Laboratory.BRIEFED) {
+            localLaboratory = Laboratory.CABINET_UNLOCKED
+            showNotice(Laboratory.journal(localLaboratory))
+        }
         goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
         offlineAdventure.progress(QuestType.KILL, QuestTarget.CREEP)
     }
@@ -652,7 +691,10 @@ class GameWindow(
         }
         serverChests.keys.retainAll(frame.chests.map { it.id }.toSet())
         val beforeLab = labStage
+        val beforeBell = bellStage
+        val joined = lastServerSnapshot != null
         lastServerSnapshot = frame
+        if (joined && beforeBell != bellStage) showNotice(BellQuest.message(bellStage))
         if (beforeLab != labStage) showNotice(Laboratory.journal(labStage))
     }
 
@@ -677,6 +719,10 @@ class GameWindow(
         glEnable(GL_FOG)
         CampRenderer.draw(time)
         LaboratoryRenderer.draw(labStage)
+        TownRenderer.draw(churchDoors.angle)
+        if (bellStage == BellQuest.SEARCH) TownRenderer.clapper(time)
+        residents.update(System.currentTimeMillis()/1000.0)
+        if (player.position.z > -5f) residents.draw(time)
         glDisable(GL_FOG)
         for (obj in interactables) obj.draw(player.position)
         for (chest in serverChests.values) chest.draw(player.position)
@@ -737,10 +783,33 @@ class GameWindow(
         val showHotbar = progression != null && uiMode != UiMode.SHOP
         val vitalsBottom = if (showHotbar && w < 1080f) h - 52f else h
         drawHealthBar(vitalsBottom)
+        val staminaY = vitalsBottom - 84f
+        Ui.rect(18f,staminaY,254f,16f,0.12f,0.08f,0.04f,0.94f)
+        Ui.rect(20f,staminaY+2f,2.5f*player.stamina,12f,0.85f,if (player.exhausted) 0.22f else 0.58f,0.12f,1f)
+        val staminaLabel = if (player.exhausted) "Одышка" else "Выносливость"
+        Ui.text("$staminaLabel ${player.stamina.toInt()}/100",28f,staminaY+1f,13f,1f,1f,1f)
+        if (!player.isDead && uiMode == UiMode.NONE) {
+            val target = bellTarget()
+            if (target != null) {
+                val action = when {
+                    target == BellQuest.Target.CLAPPER -> "Поднять язык колокола"
+                    bellStage == BellQuest.FOUND -> "Вернуть язык колокола"
+                    bellStage == 0 -> "Взять задание у отца Матвея"
+                    else -> "Поговорить с отцом Матвеем"
+                }
+                uiCentered(w,"E — $action",h-142f,18f,1f,0.86f,0.53f)
+            } else nearbyCitizen()?.let { uiCentered(w,"E — говорить · "+it.name,h-142f,18f,1f,0.86f,0.53f) }
+            residents.people.firstOrNull { it.speaking != null && it.pos.distanceSquared(player.position)<49f }
+                ?.let { uiCentered(w,it.name+" — "+it.speaking,h-168f,16f,0.91f,0.83f,0.68f) }
+        }
         nearbyStation()?.let { station ->
             val prompt = when (station) {
                 Laboratory.Station.KEEPER -> "E — поговорить с лаборантом"
-                Laboratory.Station.SAMPLE -> "E — взять связанные образцы"
+                Laboratory.Station.SAMPLE -> when (labStage) {
+                    Laboratory.CABINET_UNLOCKED -> "E — открыть шкаф и взять образцы"
+                    Laboratory.SAMPLED, Laboratory.CONNECTED, Laboratory.SOLD -> "Шкаф открыт · образцы забраны"
+                    else -> "E — осмотреть шкаф с образцами"
+                }
                 Laboratory.Station.RETORT -> "E — нагреть образец"
                 Laboratory.Station.BUYER -> "E — продать образцы"
             }
@@ -865,7 +934,7 @@ class GameWindow(
                     uiRects += UiRect(x1, y1, x2, y2) { learnSkill(skill) }
                 }
             }
-            UiMode.QUESTS -> progression?.let { AdventureHud.quest(it, w, h) }
+            UiMode.QUESTS -> progression?.let { AdventureHud.quest(it, w, h, bellStage) }
             UiMode.NONE -> {}
         }
     }

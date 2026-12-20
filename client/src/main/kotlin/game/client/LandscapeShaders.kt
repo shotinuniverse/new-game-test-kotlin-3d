@@ -65,11 +65,11 @@ internal class LandscapeShaders {
         val n = 512
         val shadows = FloatArray(n*n)
         for (tree in WorldCollision.trees) {
-            val cx = n/2 + ((tree.x + 0.85f)*6.4f).roundToInt()
-            val cz = n/2 + ((tree.z + 1.7f)*6.4f).roundToInt()
+            val cx = n/2 + ((tree.x + 0.85f)*3.2f).roundToInt()
+            val cz = n/2 + ((tree.z + 1.7f)*3.2f).roundToInt()
             for (j in -24..24) for (i in -18..18) {
-                val dx = (i - j*0.33f)/(tree.height*1.95f)
-                val dz = j/(tree.height*3.5f)
+                val dx = (i - j*0.33f)/(tree.height*0.975f)
+                val dz = j/(tree.height*1.75f)
                 val shade = (1.4f-dx*dx-dz*dz).coerceIn(0f,1f)
                 val index = (cz+j)*n+cx+i
                 shadows[index] = max(shadows[index], shade)

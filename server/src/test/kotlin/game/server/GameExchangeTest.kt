@@ -61,13 +61,16 @@ class GameExchangeTest {
         refuse("CAST $id 0 0")
         val learned = snapshot(exchange("LEARN $id 0")).adventure!!
         assertEquals(Skill.FIREBALL.bit, learned.learned)
+        val camp = game.shared.CreepCamp
+        approach(id,camp.X+6f,0f,camp.Z)
         val cast = snapshot(exchange("CAST $id 0 0"))
         assertEquals(82f, cast.adventure!!.mana, 0.01f)
         assertEquals(56, cast.entities.single { it.id == 1000L }.hp)
         assertEquals(CombatKind.FIRE, cast.combat.last().kind)
         refuse("CAST $id 0 0")
         refuse("INTERACT $id ${GameItems.MERCHANT_ID}")
-        approach(id, GameItems.MERCHANT_X, 0f, GameItems.MERCHANT_Z - 2f)
+        approach(id, 0f, 0f, 0f)
+        enterShop(id)
         val talked = snapshot(exchange("INTERACT $id ${GameItems.MERCHANT_ID}"))
         assertEquals(1, talked.adventure!!.questStep)
         exchange("LEAVE $id")
@@ -138,7 +141,7 @@ class GameExchangeTest {
         val other = snapshot(exchange("JOIN")).selfId
 
         // Сервер переносит только шаг, на который хватает времени с последней команды
-        clock.addAndGet(250_000_000L)
+        approach(joined, 1.5f, 0.75f, -2.25f, 1.25f)
         val posed = snapshot(exchange(GameProtocol.poseRequest(joined, 1.5f, 0.75f, -2.25f, 1.25f)))
         val me = posed.players.first { it.id == joined }
         assertEquals(1.5f, me.x, 0.001f)
@@ -227,8 +230,8 @@ class GameExchangeTest {
         val second = joinWithProgress()
         val creep = snapshot(exchange(GameProtocol.snapshotRequest(first))).entities.single { it.id == 1000L }
         refuse(GameProtocol.attackRequest(first, creep.id))
-        approach(first, creep.x, creep.y, creep.z)
-        approach(second, creep.x, creep.y, creep.z)
+        // Подходим вместе, чтобы первый игрок не ждал второго под ударами.
+        approach(first, creep.x, creep.y, creep.z, companionId = second)
 
         fun attack(id: Long) = snapshot(exchange(GameProtocol.attackRequest(id, creep.id))).entities.single { it.id == 1000L }
         assertEquals(55, attack(first).hp)
@@ -363,8 +366,8 @@ class GameExchangeTest {
     @Test
     fun `buy takes gold and the item stays in the inventory across rejoin`() {
         val me = joinWithProgress(gold = 200)
-        // Торговец стоит в (0, 10), подходим к нему
-        approach(me, 0f, 0f, 8.9f)
+
+        enterShop(me)
 
         // Первая покупка: списано 100, в инвентаре броня
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 1)))
@@ -390,17 +393,17 @@ class GameExchangeTest {
     @Test
     fun `sell refunds half the price but only near the merchant`() {
         val me = joinWithProgress(gold = 200)
-        approach(me, 0f, 0f, 8.9f)
+        enterShop(me)
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 2)))
         assertEquals(50, bought.players.first { it.id == me }.gold)
         val invId = bought.inventory.single().invId
 
         // Далеко от торговца продать нельзя
-        approach(me, 20f, 0f, 20f)
+        approach(me, GameItems.MERCHANT_X, 0f, 36f)
         refuse(GameProtocol.sellRequest(me, invId))
 
         // У прилавка — половина цены
-        approach(me, 0f, 0f, 8.9f)
+        enterShop(me)
         val sold = snapshot(exchange(GameProtocol.sellRequest(me, invId)))
         assertEquals(50 + 75, sold.players.first { it.id == me }.gold)
         assertTrue(sold.inventory.isEmpty())
@@ -409,7 +412,7 @@ class GameExchangeTest {
     @Test
     fun `using a potion consumes it and saves healing on the server`() {
         val me = joinWithProgress(hp = 40, gold = 100)
-        approach(me, 0f, 0f, 8.9f)
+        enterShop(me)
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 3)))
         assertEquals(50, bought.players.first { it.id == me }.gold)
         val invId = bought.inventory.single().invId
@@ -425,7 +428,7 @@ class GameExchangeTest {
     @Test
     fun `drop removes the item without any refund`() {
         val me = joinWithProgress(gold = 200)
-        approach(me, 0f, 0f, 8.9f)
+        enterShop(me)
         val bought = snapshot(exchange(GameProtocol.buyRequest(me, 4)))
         assertEquals(0, bought.players.first { it.id == me }.gold)
         assertEquals(120, bought.players.first { it.id == me }.maxHp)
@@ -439,7 +442,7 @@ class GameExchangeTest {
     @Test
     fun `the same purchase key charges once and survives a crash`() {
         val me = joinWithProgress(gold = 200)
-        approach(me, 0f, 0f, 8.9f)
+        enterShop(me)
         val key = "retrykey01"
 
         val first = snapshot(exchange(GameProtocol.buyRequest(me, 1, key)))
@@ -486,6 +489,31 @@ class GameExchangeTest {
         clock.addAndGet(600_000_000_000L)
         exchange(GameProtocol.moveRequest(me, 0, 0, 0))
         assertEquals(2, logPrunes.size)
+    }
+
+    @Test
+    fun `bell quest checks distance and persists a single reward`() {
+        val account = createAccount()
+        val id = account.id
+        val priest = GameProtocol.interactRequest(id,game.shared.BellQuest.Target.PRIEST.id)
+        val item = GameProtocol.interactRequest(id,game.shared.BellQuest.Target.CLAPPER.id)
+        fun visit(z: Float, x: Float = 0f) {
+            dbPlayers[id] = dbPlayers.getValue(id).copy(x=x,z=z,y=Terrain.walkingHeight(x,z))
+            joinAs(id)
+        }
+        visit(51f)
+        refuse(item)
+        assertEquals(1,exchange(priest).self().bellQuest)
+        exchange(GameProtocol.leaveRequest(id))
+        visit(-17f,-3f)
+        refuse(priest)
+        assertEquals(2,exchange(item).self().bellQuest)
+        exchange(GameProtocol.leaveRequest(id))
+        visit(51f)
+        assertEquals(3,exchange(priest).self().bellQuest)
+        assertEquals(50,exchange(priest).self().xp)
+        exchange(GameProtocol.leaveRequest(id))
+        assertEquals(3,joinAs(id).self().bellQuest)
     }
 
     @Test
@@ -590,11 +618,11 @@ class GameExchangeTest {
         val budget = WorldCollision.MAX_HORIZONTAL_SPEED * 0.05f + WorldCollision.POSE_SLACK + 0.05f
         assertTrue(step <= budget) { "Teleport step $step, budget $budget" }
 
-        approach(me, 40f, -40f, 40f)
+        approach(me, 90f, -40f, 90f)
         val edge = exchange(GameProtocol.snapshotRequest(me)).self()
-        assertEquals(30f, edge.x, 0.05f)
+        assertEquals(WorldCollision.MAP_LIMIT, edge.x, 0.05f)
         assertEquals(Terrain.height(edge.x, edge.z), edge.y, 0.05f)
-        assertEquals(30f, edge.z, 0.05f)
+        assertEquals(WorldCollision.MAP_LIMIT, edge.z, 0.05f)
     }
 
     @Test
@@ -821,6 +849,12 @@ class GameExchangeTest {
 
     /** Подходит к крипу так, чтобы следующий тик уже бил, а этот шаг игрока ещё не убил.
      *  Удар считается в начале команды, поза применяется после, поэтому войти в радиус можно живым. */
+    private fun enterShop(id: Long) {
+        approach(id, 0f, 0f, 36f)
+        approach(id, GameItems.MERCHANT_X, 0f, 36f)
+        approach(id, GameItems.MERCHANT_X, 0f, GameItems.MERCHANT_Z - 1.1f)
+    }
+
     private fun walkIntoAttackRange(id: Long) {
         val attackRange = 1.45f
         repeat(40) {
@@ -829,14 +863,17 @@ class GameExchangeTest {
             val creep = snap.entities.single { it.id == 1000L }
             val dx = creep.x - here.x
             val dz = creep.z - here.z
-            if (dx * dx + dz * dz <= attackRange * attackRange) {
+            val dy = creep.y - here.y
+            if (dx * dx + dz * dz + dy * dy <= attackRange * attackRange) {
                 assertTrue(!here.isDead)
                 return
             }
             clock.addAndGet(250_000_000L)
             val distance = kotlin.math.sqrt(dx * dx + dz * dz).coerceAtLeast(0.001f)
             val scale = minOf(1f, 2.2f / distance)
-            exchange(GameProtocol.poseRequest(id, here.x + dx * scale, here.y, here.z + dz * scale, 0f))
+            val x = here.x + dx * scale
+            val z = here.z + dz * scale
+            exchange(GameProtocol.poseRequest(id, x, Terrain.walkingHeight(x,z), z, 0f))
         }
         assertTrue(false) { "player did not enter creep attack range" }
     }
@@ -844,7 +881,7 @@ class GameExchangeTest {
     /** Доводит игрока до точки короткими шагами: один POSE дальше бега сервер не переносит.
      *  Прямой отрезок упирается в стену — тогда шаг идёт вдоль другой оси. Мёртвого не тащит:
      *  иначе таймер возрождения сгорит, пока цикл всё ещё целится в точку. */
-    private fun approach(id: Long, x: Float, y: Float, z: Float, yaw: Float = 0f) {
+    private fun approach(id: Long, x: Float, y: Float, z: Float, yaw: Float = 0f, companionId: Long? = null) {
         val tx = x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
         val tz = z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
         val ty = maxOf(y.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT), Terrain.height(tx, tz))
@@ -854,10 +891,11 @@ class GameExchangeTest {
             val dx = tx - here.x
             val dy = ty - here.y
             val dz = tz - here.z
-            if (dx * dx + dy * dy + dz * dz < 0.0016f) return
+            if (dx * dx + dy * dy + dz * dz < 0.000001f) return
             clock.addAndGet(250_000_000L)
             val (gx, gy, gz) = nextGoal(here.x, here.y, here.z, tx, ty, tz)
             exchange(GameProtocol.poseRequest(id, gx, gy, gz, yaw))
+            if (companionId != null) exchange(GameProtocol.poseRequest(companionId, gx, gy, gz, yaw))
         }
         val here = exchange(GameProtocol.snapshotRequest(id)).self()
         if (here.isDead) return

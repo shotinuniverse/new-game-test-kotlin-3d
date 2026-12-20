@@ -32,6 +32,7 @@ import game.shared.WorldCollision
 import game.shared.Wardrobe
 import game.shared.CreepNavigation
 import game.shared.Laboratory
+import game.shared.BellQuest
 import game.shared.CreepCamp
 import game.shared.WorldRules
 import org.springframework.stereotype.Component
@@ -177,12 +178,19 @@ class GameWorld(
         val maxHp = maxHpFor(dbPlayer.level, items)
         val hp = dbPlayer.hp.coerceIn(0, maxHp)
         val now = clock()
+        // Characters saved before the town was built may now be inside a house.
+        val savedX = stored(dbPlayer.x)
+        val savedZ = stored(dbPlayer.z)
+        val insideTown = kotlin.math.abs(savedX) < 18f && savedZ in 21f..54f
+        val relocate = insideTown && WorldCollision.blocked(savedX,stored(dbPlayer.y),savedZ)
+        val spawnX = if (relocate) 0f else savedX
+        val spawnZ = if (relocate) 36f else savedZ
         val player = SimPlayer(
             id = dbPlayer.id,
             // Вход там, где игрок вышел; первый вход начинается в начале координат.
-            x = stored(dbPlayer.x),
-            y = maxOf(stored(dbPlayer.y), Terrain.height(stored(dbPlayer.x), stored(dbPlayer.z))),
-            z = stored(dbPlayer.z),
+            x = spawnX,
+            y = if (relocate) 0f else maxOf(stored(dbPlayer.y), Terrain.walkingHeight(spawnX,spawnZ)),
+            z = spawnZ,
             yaw = dbPlayer.yaw.takeIf { it.isFinite() } ?: 0f,
             updatedAt = now,
             lastSeenAt = now,
@@ -195,6 +203,7 @@ class GameWorld(
             respawnTimer = if (hp == 0) Leveling.RESPAWN_SECONDS else 0f,
             diedAt = now,
             laboratory = dbPlayer.laboratory,
+            bellQuest = dbPlayer.bellQuest,
             adventure = AdventureState(dbPlayer.learnedSkills, dbPlayer.questStep, dbPlayer.questCount),
             wardrobe = Wardrobe(dbPlayer.wardrobe),
         )
@@ -216,9 +225,9 @@ class GameWorld(
         val step = WorldCollision.WALK_SPEED * dt / length
         val nx = player.x + (sin(yaw) * forward + cos(yaw) * strafe) * step
         val nz = player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * step
-        val grounded = player.y <= Terrain.height(player.x, player.z) + 0.02f
+        val grounded = player.y <= Terrain.walkingHeight(player.x, player.z) + 0.02f
         fun walk(x: Float, z: Float): Triple<Float, Float, Float> {
-            val ground = Terrain.height(x.coerceIn(-LIMIT, LIMIT), z.coerceIn(-LIMIT, LIMIT))
+            val ground = Terrain.walkingHeight(x.coerceIn(-LIMIT, LIMIT), z.coerceIn(-LIMIT, LIMIT))
             val y = if (grounded) ground else maxOf(player.y, ground)
             return WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, dt)
         }
@@ -269,7 +278,7 @@ class GameWorld(
     private fun nearestCreep(player: SimPlayer, range: Float, id: Long? = null): SimCreep? =
         creeps.asSequence()
             .filter { !it.isDead && (id == null || it.slot.id == id) }
-            .map { it to distanceTo(player, it.x, Terrain.height(it.x, it.z), it.z) }
+            .map { it to distanceTo(player, it.x, Terrain.walkingHeight(it.x, it.z), it.z) }
             .filter { it.second <= range * range }
             .minByOrNull { it.second }?.first
 
@@ -291,9 +300,13 @@ class GameWorld(
     private fun hitCreep(creep: SimCreep, player: SimPlayer, power: Int, kind: CombatKind, now: Long) {
         val dealt = minOf(creep.hp, power)
         creep.hp -= dealt
-        record(player, kind, dealt, creep.x, Terrain.height(creep.x, creep.z) + 0.85f, creep.z)
+        record(player, kind, dealt, creep.x, Terrain.walkingHeight(creep.x, creep.z) + 0.85f, creep.z)
         if (creep.isDead) {
             creep.diedAt = now
+            if (creep.slot.id == Laboratory.GUARDIAN &&
+                player.laboratory in Laboratory.UNSTARTED..Laboratory.BRIEFED) {
+                player.laboratory = Laboratory.CABINET_UNLOCKED
+            }
             player.adventure.progress(QuestType.KILL, QuestTarget.CREEP)
             reward(player, CREEP_GOLD_REWARD, CREEP_XP_REWARD)
         }
@@ -367,6 +380,22 @@ class GameWorld(
             } else saveProgress(player)
             return Outcome.Ok(snapshot(playerId))
         }
+        BellQuest.Target.entries.firstOrNull { it.id == targetId }?.let { target ->
+            if (!target.near(player.x,player.y,player.z)) return Outcome.Refused("Слишком далеко")
+            val next = BellQuest.next(player.bellQuest,target)
+            if (next != player.bellQuest) {
+                val updated = player.copy(bellQuest = next)
+                if (next == BellQuest.DONE) {
+                    reward(updated,0,BellQuest.XP)
+                    player.xp = updated.xp
+                    player.level = updated.level
+                    player.maxHp = updated.maxHp
+                    player.hp = updated.hp
+                } else saveProgress(updated)
+                player.bellQuest = next
+            }
+            return Outcome.Ok(snapshot(playerId))
+        }
         Laboratory.Station.entries.firstOrNull { it.id == targetId }?.let { station ->
             if (!station.near(player.x,player.y,player.z)) return Outcome.Refused("Слишком далеко")
             val next = Laboratory.next(player.laboratory, station, creeps.any { it.slot.id == Laboratory.GUARDIAN && it.isDead })
@@ -375,7 +404,7 @@ class GameWorld(
                 if (next == Laboratory.SOLD) {
                     reward(updated, 45, 0)
                     player.gold = updated.gold
-        } else if (next == Laboratory.CONNECTED) {
+                } else if (next == Laboratory.CONNECTED) {
                     reward(updated,0,35)
                     player.xp = updated.xp
                     player.level = updated.level
@@ -524,7 +553,7 @@ class GameWorld(
             wardrobe = player.wardrobe.code,
             questStep = player.adventure.questStep,
             questCount = player.adventure.questCount,
-            laboratory = player.laboratory,
+            bellQuest = player.bellQuest, laboratory = player.laboratory,
             level = player.level,
             hp = player.hp,
             x = player.x,
@@ -583,7 +612,7 @@ class GameWorld(
                 creep.lastAttackAt = now
                 val victim = players[creep.victim]
                 if (victim != null && !victim.isDead && sessionIsActive(victim,now) &&
-                    distanceTo(victim,creep.x,Terrain.height(creep.x,creep.z),creep.z) <= 1.7f*1.7f &&
+                    distanceTo(victim,creep.x,Terrain.walkingHeight(creep.x,creep.z),creep.z) <= 1.7f*1.7f &&
                     creep.navigation.canReach(creep.x,creep.z,victim.x,victim.z))
                     damagePlayer(victim,creep,now,heavy = true)
             }
@@ -591,7 +620,7 @@ class GameWorld(
         }
         val target = players.values.asSequence()
             .filter { !it.isDead && sessionIsActive(it, now) }
-            .map { it to distanceTo(it, creep.x, Terrain.height(creep.x, creep.z), creep.z) }
+            .map { it to distanceTo(it, creep.x, Terrain.walkingHeight(creep.x, creep.z), creep.z) }
             .filter { (target, distance) -> distance <= target.wardrobe.detectionRange * target.wardrobe.detectionRange }
             .minByOrNull { (_, distance) -> distance }
         val (player, distance) = target ?: run {
@@ -728,13 +757,13 @@ class GameWorld(
                 respawnCount = player.respawnCount,
                 wardrobe = player.wardrobe,
                 blocking = player.blocking(clock()),
-                laboratory = player.laboratory,
+                bellQuest = player.bellQuest, laboratory = player.laboratory,
             )
         },
         entities = creeps.map { creep ->
             EntitySnapshot(
                 id = creep.slot.id,
-                x = creep.x, y = Terrain.height(creep.x, creep.z), z = creep.z, yaw = creep.yaw,
+                x = creep.x, y = Terrain.walkingHeight(creep.x, creep.z), z = creep.z, yaw = creep.yaw,
                 type = WorldRules.CREEP_TYPE,
                 hp = creep.hp, maxHp = CreepCamp.HP,
                 isDead = creep.isDead,
@@ -785,6 +814,7 @@ class GameWorld(
         var focusHits: Int = 0,
         var guardAt: Long? = null,
         var laboratory: Int = 0,
+        var bellQuest: Int = 0,
     ) {
         fun blocking(now: Long) = !isDead && guardAt?.let { now - it in 0L..650_000_000L } == true
     }

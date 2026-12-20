@@ -46,9 +46,23 @@ internal class TerrainChunks {
             val z = (key.z+0.5f)*size-camera.z
             return x*x+z*z
         }
-        pending.sortBy(::distanceTo)
+        val expired = loaded.keys.filter { distanceTo(it) > 58f*58f }
+        for (key in expired) {
+            glDeleteLists(loaded.remove(key)!!,2)
+            pending.add(key)
+        }
         repeat(min(compileBudget,pending.size)) {
-            val key = pending.removeAt(0)
+            var nearest = -1
+            var nearestDistance = 52f * 52f
+            for (i in pending.indices) {
+                val distance = distanceTo(pending[i])
+                if (distance <= nearestDistance && (nearest == -1 || distance < nearestDistance)) {
+                    nearest = i
+                    nearestDistance = distance
+                }
+            }
+            if (nearest == -1) return@repeat
+            val key = pending.removeAt(nearest)
             loaded[key] = compile(key)
         }
         for ((key,list) in loaded) {
@@ -64,7 +78,11 @@ internal class TerrainChunks {
         // Draw ground while nearby vegetation lists are being prepared.
         if (pending.isNotEmpty()) {
             glBegin(GL_TRIANGLES)
-            for (key in pending) drawGround(key)
+            for (key in pending) {
+                val x = key.x*size.toFloat()
+                val z = key.z*size.toFloat()
+                if (viewProjection.testAab(x,-2f,z,x+size,10f,z+size)) drawGround(key)
+            }
             glEnd()
         }
         glCallList(horizon)
@@ -140,17 +158,45 @@ internal class TerrainChunks {
             .mix(earth, clearing)
             .mix(sand, -h*5.5f).mix(bed, (Terrain.WATER_LEVEL-h)*1.5f)
         color.paint(light)
+        glTexCoord4f(0f,0f,Terrain.roadDistance(x.toFloat(),z.toFloat()),0f)
         glVertex3f(x.toFloat(), h, z.toFloat())
     }
 
     private val lake = WaterSurface()
     fun drawWater(time: Float, camera: Vector3f) {
+        drawPier()
         shaders.use("water",time,camera)
         glTexCoord2f(0f,0f)
         lake.draw(time, camera)
         shaders.end()
     }
 
+}
+
+private fun drawPier() {
+    glPushAttrib(GL_CURRENT_BIT)
+    Weathering.begin()
+    with(LaboratoryRenderer) {
+        for (i in 0 until 40) {
+            val z = -8.125f-i*0.25f
+            val width = if (i >= 32) 4.8f else 1.9f
+            box(-3f,-0.04f,z,width,0.16f,0.242f,if (i%3 == 0) 0x966744 else 0x805638)
+        }
+        for (side in listOf(-1f,1f)) {
+            for (i in 0..5) {
+                val x = -3f+side*(if (i>=4) 2.24f else 0.86f)
+                val z = -8.2f-i*1.92f
+                box(x,-1.2f,z,0.17f,1.85f,0.17f,0x593C2A)
+                box(x,0.52f,z,0.19f,0.06f,0.19f,0xBB9761)
+                if (i==0 || i==5) {
+                    box(x,0.65f,z,0.14f,0.24f,0.14f,0xFFCB66)
+                    box(x,0.89f,z,0.23f,0.06f,0.23f,0x443629)
+                }
+            }
+        }
+    }
+    Weathering.end()
+    glPopAttrib()
 }
 
 // Continue the outermost terrain vertices into foothills beyond the playable area.

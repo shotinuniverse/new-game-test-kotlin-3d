@@ -12,7 +12,7 @@ import kotlin.math.sin
 class Player {
 
     companion object {
-        private val sceneryBoxes = (WorldCollision.trees + WorldCollision.tents + WorldCollision.laboratoryWalls).map {
+        private val sceneryBoxes = (WorldCollision.trees + WorldCollision.tents + WorldCollision.buildingWalls + WorldCollision.townSolids).map {
             CollisionBox(it.minX, it.maxX, it.minY, it.maxY, it.minZ, it.maxZ)
         }
         const val PLAYER_WIDTH = 0.4f
@@ -69,7 +69,20 @@ class Player {
     private var landing = 0f
     var crouchAmount = 0f
         private set
-    private var _lastInput = PlayerInput()
+    var stamina = 100f
+        private set
+    var exhausted = false
+        private set
+    private var recoveryDelay = 0f
+    private var groundSpeed = 0f
+
+    private fun resetMovement() {
+        velocity.zero()
+        stamina = 100f
+        exhausted = false
+        recoveryDelay = 0f
+        groundSpeed = 0f
+    }
     private val model = SkeletalModel()
     var wardrobe by model::wardrobe
 
@@ -171,7 +184,7 @@ class Player {
         if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
         if (saved.respawnCount != respawnCount || (saved.isDead && !isDead)) {
             adoptPose(saved)
-            velocity.zero()
+            resetMovement()
             onGround = false
             jumpQueued = false
             combo.reset()
@@ -245,7 +258,7 @@ class Player {
                 isDead = false
                 hp = maxHp
                 position.set(0f, 10f, 0f)
-                velocity.set(0f, 0f, 0f)
+                resetMovement()
                 respawnTimer = 0f
             }
         } else {
@@ -294,33 +307,42 @@ class Player {
         return result
     }
 
-    fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>) {
+    fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>, churchOpen: Boolean = true) {
         val wasAirborne = !onGround && velocity.y < -2f
-        _lastInput = input
-        val allSolids = interactables.map { it.collisionBox } + sceneryBoxes
+        val allSolids = interactables.map { it.collisionBox } + sceneryBoxes +
+            if (churchOpen) emptyList() else listOf(ChurchDoors.closedBox)
         val modelBB = ModelRenderer.getBoundingBox()
 
-        val forward = if (input.forward) 1f else 0f - if (input.backward) 1f else 0f
-        val sideways = if (input.right) 1f else 0f - if (input.left) 1f else 0f
-
+        val forward = input.forward.compareTo(input.backward).toFloat()
+        val sideways = input.right.compareTo(input.left).toFloat()
+        val sprint = input.sprint && forward > 0f && !isCrouching && !blocking && !exhausted
+        val speed = when {
+            isCrouching -> MOVE_SPEED * 0.4f
+            sprint -> MOVE_SPEED * SPRINT_MULTIPLIER
+            forward < 0f || blocking -> MOVE_SPEED * 0.75f
+            else -> MOVE_SPEED
+        }
+        val scale = speed / kotlin.math.hypot(forward,sideways).coerceAtLeast(1f)
         val sinYaw = kotlin.math.sin(yaw)
         val cosYaw = kotlin.math.cos(yaw)
-
-        // Бег: умножаем скорость если зажата Shift
-        val speed = if (input.sprint) MOVE_SPEED * SPRINT_MULTIPLIER else MOVE_SPEED
-
-        // Присед: зажата C
-        val crouchSpeedMultiplier = if (this.isCrouching) 0.4f else 1f
-
-        // Движение по земле чисто горизонтальное. Раньше forward умножался
-        // на cos(pitch): pitch копился от вертикальной мыши и на предельных
-        // углах cos -> 0, и персонаж «застывал» на месте без видимой причины.
-        val moveX = (sinYaw * forward - cosYaw * sideways) * speed * crouchSpeedMultiplier * dt
-        val moveZ = (-cosYaw * forward - sinYaw * sideways) * speed * crouchSpeedMultiplier * dt
+        val dx = (sinYaw * forward - cosYaw * sideways) * scale - velocity.x
+        val dz = (-cosYaw * forward - sinYaw * sideways) * scale - velocity.z
+        val acceleration = when {
+            !onGround -> 3f
+            speed < groundSpeed || forward == 0f && sideways == 0f -> 21f
+            else -> 12f
+        }
+        val change = (acceleration * dt / kotlin.math.hypot(dx,dz).coerceAtLeast(0.0001f)).coerceAtMost(1f)
+        velocity.x += dx * change
+        velocity.z += dz * change
+        val startX = position.x
+        val startZ = position.z
+        val moveX = velocity.x * dt
+        val moveZ = velocity.z * dt
 
         // --- X-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
         val testX = (position.x + moveX).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-        val stepYForX = maxOf(position.y, Terrain.height(testX, position.z) - modelBB.minY)
+        val stepYForX = maxOf(position.y, Terrain.walkingHeight(testX, position.z) - modelBB.minY)
         var canMoveX = true
         for (solid in allSolids) {
             if (bbCollides3D(testX, stepYForX, position.z, modelBB, solid)) {
@@ -332,7 +354,7 @@ class Player {
 
         // --- Z-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
         val testZ = (position.z + moveZ).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-        val stepYForZ = maxOf(position.y, Terrain.height(position.x, testZ) - modelBB.minY)
+        val stepYForZ = maxOf(position.y, Terrain.walkingHeight(position.x, testZ) - modelBB.minY)
         var canMoveZ = true
         for (solid in allSolids) {
             if (bbCollides3D(position.x, stepYForZ, testZ, modelBB, solid)) {
@@ -341,6 +363,21 @@ class Player {
             }
         }
         if (canMoveZ) position.z = testZ
+        if (!canMoveX || position.x == startX) velocity.x = 0f
+        if (!canMoveZ || position.z == startZ) velocity.z = 0f
+        groundSpeed = kotlin.math.hypot(position.x-startX,position.z-startZ) / dt.coerceAtLeast(0.00001f)
+        if (sprint && groundSpeed > MOVE_SPEED + 0.05f) {
+            stamina = (stamina - 12.5f*dt).coerceAtLeast(0f)
+            exhausted = stamina == 0f
+            recoveryDelay = 1.25f
+        } else {
+            recoveryDelay = (recoveryDelay-dt).coerceAtLeast(0f)
+            if (recoveryDelay == 0f && onGround) {
+                val recovery = if (groundSpeed < 0.1f) 20f else 12f
+                stamina = (stamina + recovery*dt).coerceAtMost(100f)
+                if (stamina >= 30f) exhausted = false
+            }
+        }
 
         // --- Y-коллизия (гравитация + прыжок + запрыгивание) ---
         val modelBBMinY = modelBB.minY
@@ -369,7 +406,7 @@ class Player {
         if (velocity.y <= 0f) {
             // Приземление только на верх, который ноги пересекли сверху.
             // Блок над головой тоже пересекается по XZ — на него вставать нельзя.
-            val ground = Terrain.height(position.x, position.z)
+            val ground = Terrain.walkingHeight(position.x, position.z)
             var landY: Float? = ground.takeIf { newMinY <= it }
             for (solid in allSolids) {
                 if (!bbXZOverlaps(position.x, position.z, solid, modelBB)) continue
@@ -445,12 +482,10 @@ class Player {
             onGround = false
         }
 
-        val moving = (input.forward xor input.backward) || (input.left xor input.right)
         animTime += dt * when {
-            !moving -> 1f
+            groundSpeed < 0.05f -> 1f
             isCrouching -> 5f
-            input.sprint -> 13f
-            else -> 8f
+            else -> 4.5f + groundSpeed * 1.6f
         }
         val target = if (isCrouching && onGround) 1f else 0f
         crouchAmount += (target - crouchAmount).coerceIn(-6f*dt, 6f*dt)
@@ -671,8 +706,7 @@ class Player {
     }
 
     private fun animateSkeleton(attackProgress: Float) {
-        val moving = if (remote) remoteMotion > 0f else
-            (_lastInput.forward xor _lastInput.backward) || (_lastInput.left xor _lastInput.right)
+        val moving = if (remote) remoteMotion > 0f else groundSpeed > 0.05f
         val rising = if (remote) remoteVertical > 0f else !onGround && velocity.y >= 0f
         val falling = if (remote) remoteVertical < 0f else !onGround && velocity.y < 0f
         val state = when {
@@ -680,7 +714,7 @@ class Player {
             falling -> SkeletalAnimator.State.FALL
             isCrouching && moving -> SkeletalAnimator.State.CROUCH_WALK
             isCrouching -> SkeletalAnimator.State.CROUCH
-            moving && _lastInput.sprint -> SkeletalAnimator.State.SPRINT
+            moving && groundSpeed > MOVE_SPEED + 0.3f -> SkeletalAnimator.State.SPRINT
             moving -> SkeletalAnimator.State.WALK
             else -> SkeletalAnimator.State.IDLE
         }

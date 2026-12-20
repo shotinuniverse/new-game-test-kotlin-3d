@@ -32,7 +32,7 @@ class Merchant : InteractableObject(
         glPushMatrix()
         glTranslatef(x, position.y, z + halfD + 0.45f)
         glRotatef(180f, 0f, 1f, 0f)
-        ObjModels.draw(ObjModels.Asset.MERCHANT)
+        Residents.drawPerson(5)
         glPopMatrix()
 
         // Навес: полосы идут вдоль прилавка, край над покупателем ниже

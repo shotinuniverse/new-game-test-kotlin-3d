@@ -54,13 +54,13 @@ object GameItems {
 
     // Лавка торговца: прилавок стоит в этой точке, торговать можно не отходя
     const val MERCHANT_ID = 1002L
-    const val MERCHANT_X = 0f
-    const val MERCHANT_Z = 10f
+    const val MERCHANT_X = -9f
+    const val MERCHANT_Z = 45.6f
     const val TRADE_RANGE = 4f
 
     fun isNearMerchant(x: Float, z: Float): Boolean {
         val dx = x - MERCHANT_X
         val dz = z - MERCHANT_Z
-        return dx * dx + dz * dz <= TRADE_RANGE * TRADE_RANGE
+        return WorldCollision.Building.SHOP.inside(x,z) && dx * dx + dz * dz <= TRADE_RANGE * TRADE_RANGE
     }
 }

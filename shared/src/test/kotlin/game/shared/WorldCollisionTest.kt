@@ -7,6 +7,26 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WorldCollisionTest {
+    @Test fun spatialIndexIncludesEveryPotentialOverlap() {
+        for (solid in WorldCollision.obstacles) {
+            for (x in listOf(solid.minX - 0.2f, solid.x, solid.maxX + 0.2f)) {
+                for (z in listOf(solid.minZ - 0.2f, solid.z, solid.maxZ + 0.2f)) {
+                    assertTrue(solid in WorldCollision.nearbyObstacles(x, z))
+                }
+            }
+        }
+    }
+
+    @Test fun riverFeedsLakeAndPierStaysDry() {
+        for (x in -Terrain.EXTENT..-14) {
+            assertTrue(Terrain.height(x.toFloat(),Terrain.riverZ(x.toFloat())) < Terrain.WATER_LEVEL)
+        }
+        for (z in -18..-8) {
+            assertTrue(Terrain.walkingHeight(-3f,z.toFloat()) > Terrain.WATER_LEVEL)
+            assertFalse(WorldCollision.blocked(-3f,0.12f,z.toFloat()))
+        }
+    }
+
     @Test
     fun `lake has a walkable bed and trees block dry land away from spawn`() {
         val depth = Terrain.WATER_LEVEL - Terrain.height(-6f, -16f)

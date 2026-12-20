@@ -25,12 +25,8 @@ void main() {
         color = mix(color,vec3(0.34,0.205,0.137),soil*0.73*smoothstep(-0.24,0.0,world.y));
         color *= 0.96+0.33*(patches-0.5)+detail*((grit-0.5)*0.97+(grain-0.5)*0.32);
         // Staggered granite paving. Worn corners collect soot and rain in the joints.
-        float street = min(abs(p.x),abs(p.y));
-        float paving = (1.0-smoothstep(0.93,1.28,street+0.29*(patches-0.5))) *
-            smoothstep(-0.08,0.0,world.y)*(1.0-smoothstep(8.0,12.0,max(abs(p.x),abs(p.y))));
-        float labFloor = (1.0-smoothstep(2.70,2.86,abs(p.x-14.5))) *
-            smoothstep(5.48,5.66,p.y)*(1.0-smoothstep(11.32,11.48,p.y));
-        paving = max(paving,labFloor);
+        float paving = (1.0-smoothstep(0.93,1.28,leaf.x+0.29*(patches-0.5))) *
+            smoothstep(-0.08,0.0,world.y);
         if (paving>0.0) {
             vec2 uv = (abs(p.x)<1.22 ? p : p.yx)*vec2(2.35,4.7) + 0.043*(grit-0.5);
             uv.x += 0.5*mod(floor(uv.y),2.0);
@@ -66,7 +62,7 @@ void main() {
         color = mix(vec3(0.105,0.193,0.155),vec3(0.52,0.355,0.208),dry)*tint.g*1.48;
     }
     if (material < 0.5 || (material > 2.5 && material < 3.5)) {
-        float shade = texture2D(lookup,p/80.0+0.5).g;
+        float shade = texture2D(lookup,p/160.0+0.5).g;
         float flecks = field(p*7.0+0.16*sin(time*1.8+p.y));
         color *= mix(vec3(1.0),vec3(0.36,0.51,0.62),shade*(0.65+0.4*flecks));
     }
@@ -75,5 +71,8 @@ void main() {
     float lowFog = (1.0-smoothstep(0.0,3.6,world.y))*smoothstep(5.0,21.0,dist);
     haze += (1.0-haze)*lowFog*(0.18+0.38*field(p*0.13-time*0.009));
     vec3 mist = vec3(0.32,0.425,0.435)+vec3(0.261,0.147,0.047)*pow(max(0.0,dot(normalize(delta),sun)),5.0);
+    float soot = 1.0-smoothstep(13.0,29.0,length((camera.xz-vec2(0.0,37.0))*vec2(0.85,1.0)));
+    color = mix(color,vec3(dot(color,vec3(0.3,0.6,0.1))),0.42*soot);
+    color *= mix(vec3(1.0),vec3(0.57,0.57,0.63),soot);
     gl_FragColor = vec4(mix(color,mist,haze*0.97),1.0);
 }

@@ -9,16 +9,16 @@ import kotlin.math.*
 /** Mesh sections use each bone's own origin, both in the dressing room and in combat. */
 internal object Clothing {
     private const val LINEN = 0xE0D2AB
-    private const val SKIN = 0xC78C5D
+    private const val SKIN = 0xB58B72
     private const val LEATHER = 0x472F23
     private const val DARK = 0x302831
-    private const val GOLD = 0xD3AD65
+    private const val GOLD = 0xA28557
     private const val STEEL = 0x56656A
     private const val MAIL = 0x383844
     private val Wardrobe.plate get() = outfit == Outfit.ARMOR
     private val Wardrobe.shadow get() = outfit == Outfit.STEALTH
-    private val Wardrobe.outer get() = if (plate) STEEL else if (shadow) 0x233635 else 0x214143
-    private val Wardrobe.cloth get() = if (plate) 0x223A52 else if (shadow) 0x202328 else 0x243443
+    private val Wardrobe.outer get() = if (plate) STEEL else if (shadow) 0x182422 else 0x282530
+    private val Wardrobe.cloth get() = if (plate) 0x223A52 else if (shadow) 0x202328 else 0x20242D
     private val Wardrobe.trim get() = if (shadow) 0x80A392 else GOLD
     private val Wardrobe.hide get() = if (shadow) 0x24212B else LEATHER
     private val Wardrobe.sleeve get() = if (wearing(PADDING)) cloth else LINEN

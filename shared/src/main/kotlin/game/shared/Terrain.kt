@@ -7,7 +7,7 @@ import kotlin.math.sqrt
 
 /** A fixed, seeded height field shared by rendering and simulation. */
 object Terrain {
-    const val EXTENT = 32
+    const val EXTENT = 64
     const val CHUNK_SIZE = 8
     private const val SIDE = 2 * EXTENT + 1
     const val WATER_LEVEL = -0.26f
@@ -23,11 +23,39 @@ object Terrain {
         val envelope = fade(((distance - 12f) / 9f).coerceIn(0f, 1f))
         val hills = (5f * perlin(x / 15f + 2.7f, z / 15f - 1.3f) +
             1.25f * perlin(x / 6f - 8.2f, z / 6f + 4.1f)) * envelope
-        val shore = kotlin.math.hypot((x + 6f) / 8.5f, (z + 16f) / 6.5f) +
-            0.19f * perlin(x / 5f, z / 5f)
-        val lake = mix(BED, 0.48f, fade(((shore - 0.42f) / 0.85f).coerceIn(0f, 1f)))
+        val shore = kotlin.math.hypot((x + 8f) / 17f, (z + 22f) / 12f) +
+            0.102f * perlin(x / 6f, z / 6f)
+        val lake = (shore - 1f) * 12f
+        val river = if (x <= -14) abs(z - riverZ(x.toFloat())) - 1.85f -
+            0.35f * kotlin.math.sin(x*0.43f) else Float.MAX_VALUE
+        val bank = minOf(lake,river)
         val clearing = fade(((CreepCamp.radius(x.toFloat(),z.toFloat()) - 5.5f) / 3f).coerceIn(0f,1f))
-        minOf(hills, lake + max(0f, shore - 1.2f) * 5f) * clearing
+        val town = fade((max(abs(x)-18f,abs(z-37f)-17f)/5f).coerceIn(0f,1f))
+        val dry = (hills + 0.48f*abs(hills) + 0.9f*envelope).coerceAtLeast(0f) * clearing * town
+        if (bank < 0f) mix(WATER_LEVEL,BED,fade((-bank/1.8f).coerceAtMost(1f)))
+        else mix(WATER_LEVEL,dry,fade((bank/2.6f).coerceAtMost(1f)))
+    }
+
+    fun riverZ(x: Float) = -22f + 4f*kotlin.math.sin((x+19f)*0.153f) +
+        1.3f*kotlin.math.sin((x+19f)*0.37f)
+
+    fun onPier(x: Float,z: Float) = z in -18f..-8f && abs(x+3f) <= if (z < -16f) 2.4f else 0.95f
+
+    fun walkingHeight(x: Float,z: Float) = if (onPier(x,z)) 0.12f else height(x,z)
+
+    fun roadDistance(x: Float,z: Float): Float {
+        val south = z.coerceIn(0f,49f)
+        val widening = ((z-15f)/6f).coerceIn(0f,1f)*2.7f
+        val east = x.coerceIn(-11f,11f)
+        val north = z.coerceIn(-9f,0f)
+        return minOf(
+            kotlin.math.hypot(x,z-south)-widening,
+            kotlin.math.hypot(x-east,z),
+            max(abs(abs(x)-9f)-3f,abs(z-43f)-4f),
+            kotlin.math.hypot(x+3f*((-north-5f)/3f).coerceIn(0f,1f),z-north),
+            kotlin.math.hypot(x-x.coerceIn(-16f,16f),z-36f)-2.7f,
+            kotlin.math.hypot(x*(0.65f),z-36f)-3.5f
+        )
     }
 
     private fun elevation(x: Int, z: Int): Float =

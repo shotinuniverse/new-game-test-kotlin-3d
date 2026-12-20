@@ -19,8 +19,9 @@ internal fun drawTuft(x: Int, z: Int) {
     repeat(4 + (patch*8).toInt()) {
         val px = x + rng.nextFloat()
         val pz = z + rng.nextFloat()
+        if (Terrain.roadDistance(px,pz)<1.18f || (abs(px)<18f && pz in 21f..54f)) return@repeat
+        if (abs(px+3f) < 1.42f && pz in -16.5f..-7.6f) return@repeat
         val h = Terrain.height(px,pz)
-        if (px in 11.65f..17.35f && pz in 5.5f..11.5f) return@repeat
         val reeds = h in Terrain.WATER_LEVEL-0.12f..-0.08f
         if ((!reeds && h < -0.03f) || CreepCamp.radius(px,pz) < 4.2f || h > 1.55f) return@repeat
         val path = min(abs(px),abs(pz))

@@ -19,6 +19,7 @@ data class PlayerSnapshot(
     val wardrobe: Wardrobe = Wardrobe(),
     val blocking: Boolean = false,
     val laboratory: Int = 0,
+    val bellQuest: Int = 0,
 )
 
 data class EntitySnapshot(
@@ -247,10 +248,11 @@ object GameProtocol {
             }
             append(' ')
             append(player.level)
-            if (player.respawnCount != 0 || player.wardrobe.code != 0 || player.blocking || player.laboratory != 0) append(" ${player.respawnCount}")
-            if (player.wardrobe.code != 0 || player.blocking || player.laboratory != 0) append(" ${player.wardrobe.code}")
-            if (player.blocking || player.laboratory != 0) append(if (player.blocking) " BLOCK" else " -")
-            if (player.laboratory != 0) append(" ${player.laboratory}")
+            if (player.respawnCount != 0 || player.wardrobe.code != 0 || player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(" ${player.respawnCount}")
+            if (player.wardrobe.code != 0 || player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(" ${player.wardrobe.code}")
+            if (player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(if (player.blocking) " BLOCK" else " -")
+            if (player.laboratory != 0 || player.bellQuest != 0) append(" ${player.laboratory}")
+            if (player.bellQuest != 0) append(" ${player.bellQuest}")
         }
         for (entity in snapshot.entities) {
             append('\n')
@@ -391,6 +393,7 @@ object GameProtocol {
                         level = parts.getOrNull(if (isDead) 11 else 10)?.toIntOrNull() ?: 1,
                         respawnCount = parts.getOrNull(if (isDead) 12 else 11)?.toIntOrNull() ?: 0,
                         blocking = parts.getOrNull(if (isDead) 14 else 13) == "BLOCK",
+                        bellQuest = parts.getOrNull(if (isDead) 16 else 15)?.toIntOrNull() ?: 0,
                         laboratory = parts.getOrNull(if (isDead) 15 else 14)?.toIntOrNull() ?: 0,
                         wardrobe = Wardrobe(parts.getOrNull(if (isDead) 13 else 12)?.toIntOrNull() ?: 0),
                     )

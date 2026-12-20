@@ -26,7 +26,7 @@ internal class FollowCamera {
         for (i in 1..steps) {
             point.set(target).fma(distance*i/steps, back)
             if (point.y < Terrain.height(point.x, point.z) + 0.16f ||
-                WorldCollision.obstacles.any {
+                WorldCollision.nearbyObstacles(point.x, point.z).any {
                     point.x >= it.minX-0.1f && point.x <= it.maxX+0.1f &&
                     point.z >= it.minZ-0.1f && point.z <= it.maxZ+0.1f &&
                     point.y >= it.minY-0.1f && point.y <= it.maxY+0.1f

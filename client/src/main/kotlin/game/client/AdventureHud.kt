@@ -81,11 +81,13 @@ internal object AdventureHud {
         }
     }
 
-    fun quest(state: AdventureSnapshot, w: Float, h: Float) {
+    fun quest(state: AdventureSnapshot, w: Float, h: Float, bellStage: Int = 0) {
         val width = minOf(460f, w - 28f)
         val x = (w - width) / 2f
-        val y = h / 2f - 112f
-        panel(x, y, width, 224f, "Задания")
+        val y = h / 2f - 144f
+        panel(x, y, width, 288f, "Задания")
+        Ui.text(game.shared.BellQuest.TITLE,x+18f,y+210f,20f,1f,0.83f,0.42f)
+        Ui.text(game.shared.BellQuest.objective(bellStage),x+18f,y+244f,15f,0.91f,0.88f,0.82f)
         Ui.text(FirstQuest.title, x + 18f, y + 47f, 20f, 1f, 0.83f, 0.42f)
         FirstQuest.objectives.forEachIndexed { index, objective ->
             val count = when {

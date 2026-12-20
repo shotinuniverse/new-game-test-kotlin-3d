@@ -20,6 +20,7 @@ internal object CampRenderer {
         for (tent in WorldCollision.tents) {
             glPushMatrix()
             glTranslatef(tent.x, tent.y, tent.z)
+            glRotatef(180f,0f,1f,0f)
             glScalef(tent.width / 2, tent.height, tent.depth / 2)
             glBegin(GL_TRIANGLES)
             for (side in listOf(-1f, 1f)) {
