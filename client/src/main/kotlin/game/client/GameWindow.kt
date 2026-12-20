@@ -11,6 +11,7 @@ import game.shared.CombatEvent
 import game.shared.CombatKind
 import game.shared.FirstQuest
 import game.shared.BellQuest
+import game.shared.QuestInteraction
 import game.shared.Laboratory
 import game.shared.QuestTarget
 import game.shared.QuestType
@@ -107,53 +108,58 @@ class GameWindow(
         get() = if (link == null) offlineAdventure.snapshot(player.level) else lastServerSnapshot?.adventure
     private val churchDoors = ChurchDoors()
     private var localBell = 0
-    private val bellStage get() = lastServerSnapshot?.players
-        ?.firstOrNull { it.id == lastServerSnapshot?.selfId }?.bellQuest ?: localBell
+    private var localLaboratory = Laboratory.UNSTARTED
+    private val selfSnapshot get() = lastServerSnapshot?.let { frame ->
+        frame.players.firstOrNull { it.id == frame.selfId }
+    }
+    private val bellStage get() = selfSnapshot?.bellQuest ?: localBell
+    private val labStage get() = selfSnapshot?.laboratory ?: localLaboratory
+
+    private fun QuestInteraction.inReach() = near(player.position.x, player.position.y, player.position.z)
 
     private fun bellTarget() = BellQuest.Target.entries.firstOrNull {
-        (it == BellQuest.Target.PRIEST || bellStage == BellQuest.SEARCH) &&
-            it.near(player.position.x,player.position.y,player.position.z)
+        (it == BellQuest.Target.PRIEST || bellStage == BellQuest.SEARCH) && it.inReach()
     }
 
-    private fun interactBell(target: BellQuest.Target) {
-        val next = BellQuest.next(bellStage,target)
-        if (next == bellStage) {
-            showNotice(if (next == BellQuest.DONE) "Матвей — Не всякий звон зовёт к молитве."
-                else BellQuest.message(next))
-        } else if (link != null) link.interact(target.id,player.respawnCount)
-        else {
-            localBell = next
-            if (next == BellQuest.DONE) player.gainXp(BellQuest.XP)
-            showNotice(BellQuest.message(next))
+    private fun nearbyStation() = Laboratory.Station.entries.firstOrNull { it.inReach() }
+
+    private fun interactWithNearbyQuest(): Boolean {
+        val target = bellTarget() ?: nearbyStation() ?: return false
+        interactQuest(target)
+        return true
+    }
+
+    private fun interactQuest(target: QuestInteraction) {
+        val stage = when (target) {
+            is BellQuest.Target -> bellStage
+            is Laboratory.Station -> labStage
         }
+        val guardianDefeated = target == Laboratory.Station.SAMPLE && entities.any { it.guardian && it.isDead }
+        val change = target.advance(stage, guardianDefeated)
+        if (link != null) {
+            if (target is Laboratory.Station || change != null) link.interact(target.id, player.respawnCount)
+            if (target is BellQuest.Target && change != null) return
+        } else if (change != null) {
+            when (target) {
+                is BellQuest.Target -> localBell = change.stage
+                is Laboratory.Station -> localLaboratory = change.stage
+            }
+            player.gold += change.gold
+            if (change.xp > 0) player.gainXp(change.xp)
+        }
+        val message = when (target) {
+            is BellQuest.Target -> if (stage == BellQuest.DONE) "Матвей — Не всякий звон зовёт к молитве."
+                else BellQuest.message(bellStage)
+            is Laboratory.Station -> if (target == Laboratory.Station.SAMPLE && labStage == Laboratory.BRIEFED)
+                "Шкаф заперт. Одолей сторожа с оранжевым кольцом." else Laboratory.journal(labStage)
+        }
+        showNotice(message)
     }
-
-    private var localLaboratory = 0
-    private val labStage get() = lastServerSnapshot?.players
-        ?.firstOrNull { it.id == lastServerSnapshot?.selfId }?.laboratory ?: localLaboratory
 
     private val residents = Residents()
     private fun nearbyCitizen() = if (nearbyStation() == null &&
         !GameItems.isNearMerchant(player.position.x,player.position.z))
         residents.nearest(player.position) else null
-
-    private fun nearbyStation() = Laboratory.Station.entries.firstOrNull {
-        it.near(player.position.x,player.position.y,player.position.z)
-    }
-
-    private fun interactLaboratory(station: Laboratory.Station) {
-        if (link != null) link.interact(station.id,player.respawnCount)
-        else {
-            val next = Laboratory.next(localLaboratory,station,entities.any { it.guardian && it.isDead })
-            if (next != localLaboratory) {
-                if (next == Laboratory.SOLD) player.gold += 45
-                if (next == Laboratory.CONNECTED) player.gainXp(35)
-                localLaboratory = next
-            }
-        }
-        showNotice(if (station == Laboratory.Station.SAMPLE && labStage == Laboratory.BRIEFED)
-            "Шкаф заперт. Одолей сторожа с оранжевым кольцом." else Laboratory.journal(labStage))
-    }
 
     private var mapOpen = false
     private var mapDragging = false
@@ -279,8 +285,7 @@ class GameWindow(
                             // Открытая панель закрывается той же клавишей, что и открывалась
                             uiMode != UiMode.NONE -> closeUi()
                             player.isDead -> Unit
-                            bellTarget() != null -> bellTarget()?.let(::interactBell)
-                            nearbyStation() != null -> nearbyStation()?.let(::interactLaboratory)
+                            interactWithNearbyQuest() -> Unit
                             GameItems.isNearMerchant(player.position.x, player.position.z) -> {
                                 talkToMerchant()
                                 openUi(UiMode.SHOP)
@@ -610,9 +615,9 @@ class GameWindow(
             player.position.x, player.position.y + 0.95f, player.position.z))
     }
 
-    private fun showNotice(text: String) {
+    private fun showNotice(text: String, duration: Float = 3f) {
         displayMessage = text
-        messageTimer = 3f
+        messageTimer = duration
     }
 
     private fun attackOffline() {
@@ -1060,55 +1065,31 @@ class GameWindow(
         val server = link ?: return
         val entry = server.snapshot.shop.getOrNull(index) ?: return
         if (player.gold < entry.price) {
-            displayMessage = "Не хватает золота"
-            messageTimer = 2f
+            showNotice("Не хватает золота", 2f)
             return
         }
         val queued = server.offerBuy(entry.itemId, "Куплено: ${entry.name}", "Покупка не удалась")
-        if (!queued) {
-            displayMessage = "Покупка не удалась"
-            messageTimer = 2f
-        }
+        if (!queued) showNotice("Покупка не удалась", 2f)
     }
 
-    private fun useItem(invId: Long) {
+    private fun inventoryAction(
+        invId: Long, request: (Long, Long) -> String, success: String, failure: String,
+    ) {
         val server = link ?: return
-        val queued = server.offer(
-            GameProtocol.useRequest(server.selfId, invId),
-            "Зелье использовано",
-            "Не удалось использовать предмет",
-        )
-        if (!queued) {
-            displayMessage = "Не удалось использовать предмет"
-            messageTimer = 2f
-        }
+        if (!server.offer(request(server.selfId, invId), success, failure)) showNotice(failure, 2f)
         menu = null
     }
+
+    private fun useItem(invId: Long) =
+        inventoryAction(invId, GameProtocol::useRequest, "Зелье использовано", "Не удалось использовать предмет")
 
     private fun sellItem(invId: Long) {
-        val server = link ?: return
         val entry = shopEntryOf(invId) ?: return
-        val queued = server.offer(
-            GameProtocol.sellRequest(server.selfId, invId),
-            "Продано: +${entry.sellPrice} золота",
-            "Не удалось продать предмет",
-        )
-        if (!queued) {
-            displayMessage = "Не удалось продать предмет"
-            messageTimer = 2f
-        }
-        menu = null
+        inventoryAction(invId, GameProtocol::sellRequest, "Продано: +${entry.sellPrice} золота", "Не удалось продать предмет")
     }
 
-    private fun dropItem(invId: Long) {
-        val server = link ?: return
-        server.offer(
-            GameProtocol.dropRequest(server.selfId, invId),
-            "Предмет выброшен",
-            "Не удалось выбросить предмет",
-        )
-        menu = null
-    }
+    private fun dropItem(invId: Long) =
+        inventoryAction(invId, GameProtocol::dropRequest, "Предмет выброшен", "Не удалось выбросить предмет")
 
     /** Левый клик: пункт меню или панель; клик мимо меню закрывает его. */
     private fun handleUiClick() {

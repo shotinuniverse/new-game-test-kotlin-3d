@@ -9,15 +9,23 @@ object Laboratory {
     const val SOLD = 4
     const val CABINET_UNLOCKED = 5
 
-    enum class Station(val id: Long, val x: Float, val z: Float) {
+    enum class Station(override val id: Long, override val x: Float, override val z: Float) : QuestInteraction {
         KEEPER(2100,11.2f,42.2f),
         SAMPLE(2101,11.2f,46.5f),
         RETORT(2102,6.8f,46.5f),
         BUYER(2103,6.8f,42.2f);
 
-        fun near(x: Float, y: Float, z: Float) =
-            WorldCollision.Building.LAB.inside(x,z) &&
-            WorldRules.distanceSquared(this.x-x,Terrain.height(this.x,this.z)-y,this.z-z) <= 2.1f*2.1f
+        override fun advance(stage: Int, guardianDefeated: Boolean): QuestChange? =
+            when (val next = next(stage, this, guardianDefeated)) {
+                stage -> null
+                SOLD -> QuestChange(next, gold = 45)
+                CONNECTED -> QuestChange(next, xp = 35)
+                else -> QuestChange(next)
+            }
+
+        override fun near(px: Float, py: Float, pz: Float) =
+            WorldCollision.Building.LAB.inside(px, pz) &&
+                WorldRules.distanceSquared(x - px, Terrain.height(x, z) - py, z - pz) <= 2.1f * 2.1f
     }
 
     fun next(stage: Int, station: Station, guardianDefeated: Boolean) = when {

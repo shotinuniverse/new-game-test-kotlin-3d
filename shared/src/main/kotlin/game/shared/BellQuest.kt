@@ -7,10 +7,16 @@ object BellQuest {
     const val DONE = 3
     const val XP = 50
 
-    enum class Target(val id: Long, val x: Float, val z: Float) {
+    enum class Target(override val id: Long, override val x: Float, override val z: Float) : QuestInteraction {
         PRIEST(2200,0f,52f), CLAPPER(2201,-3f,-17f);
 
-        fun near(px: Float, py: Float, pz: Float) =
+        override fun advance(stage: Int, guardianDefeated: Boolean): QuestChange? {
+            val next = next(stage, this)
+            if (next == stage) return null
+            return QuestChange(next, xp = if (next == DONE) XP else 0)
+        }
+
+        override fun near(px: Float, py: Float, pz: Float) =
             WorldRules.distanceSquared(px-x,py-Terrain.walkingHeight(x,z),pz-z) <= 2f*2f &&
                 (if (this == PRIEST) pz in 49.2f..52.8f else Terrain.onPier(px,pz))
     }

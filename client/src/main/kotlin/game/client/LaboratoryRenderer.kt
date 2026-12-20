@@ -1,5 +1,6 @@
 package game.client
 
+import game.client.SceneGeometry.box
 import game.shared.Laboratory
 import game.shared.Terrain
 
@@ -53,27 +54,4 @@ internal object LaboratoryRenderer {
         }
     }
 
-    fun box(x: Float,y: Float,z: Float,w: Float,h: Float,d: Float,rgb: Int) {
-        glPushMatrix()
-        glTranslatef(x,y+h/2f,z)
-        glScalef(w,h,d)
-        fun face(shade: Float) {
-            glColor3f((rgb shr 16)*shade/255f,((rgb shr 8) and 255)*shade/255f,(rgb and 255)*shade/255f)
-            glBegin(GL_QUADS)
-            glVertex3f(-0.5f,-0.5f,0.5f)
-            glVertex3f(0.5f,-0.5f,0.5f)
-            glVertex3f(0.5f,0.5f,0.5f)
-            glVertex3f(-0.5f,0.5f,0.5f)
-            glEnd()
-        }
-        repeat(4) {
-            face(if (it%2 == 0) 0.82f else 0.61f)
-            glRotatef(90f,0f,1f,0f)
-        }
-        glRotatef(-90f,1f,0f,0f)
-        face(1f)
-        glRotatef(180f,1f,0f,0f)
-        face(0.54f)
-        glPopMatrix()
-    }
 }

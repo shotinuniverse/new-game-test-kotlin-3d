@@ -1,6 +1,6 @@
 package game.client
 
-import game.client.LaboratoryRenderer.box
+import game.client.SceneGeometry.box
 import game.shared.WorldCollision
 import org.lwjgl.opengl.GL11.*
 

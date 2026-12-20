@@ -91,25 +91,11 @@ internal object AcademyCargo {
         if (texture == 0) texture = create()
         glEnable(GL_TEXTURE_2D)
         glBindTexture(GL_TEXTURE_2D,texture)
-        fun face(shade: Float) {
-            if (opened) glColor3f(shade*0.52f,shade*0.87f,shade*0.78f)
-            else glColor3f(shade,shade,shade)
-            glBegin(GL_QUADS)
-            glTexCoord2f(0f,0f); glVertex3f(-0.5f,-0.5f,0.5f)
-            glTexCoord2f(1f,0f); glVertex3f(0.5f,-0.5f,0.5f)
-            glTexCoord2f(1f,1f); glVertex3f(0.5f,0.5f,0.5f)
-            glTexCoord2f(0f,1f); glVertex3f(-0.5f,0.5f,0.5f)
-            glEnd()
-        }
         glPushMatrix()
-        repeat(4) {
-            face(if (it%2 == 0) 0.83f else 0.63f)
-            glRotatef(90f,0f,1f,0f)
+        SceneGeometry.cubeFaces(0.83f, 0.63f, 0.43f, textured = true) { shade ->
+            if (opened) glColor3f(shade * 0.52f, shade * 0.87f, shade * 0.78f)
+            else glColor3f(shade, shade, shade)
         }
-        glRotatef(-90f,1f,0f,0f)
-        face(1f)
-        glRotatef(180f,1f,0f,0f)
-        face(0.43f)
         glPopMatrix()
         glPopAttrib()
     }

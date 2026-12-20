@@ -33,6 +33,7 @@ import game.shared.Wardrobe
 import game.shared.CreepNavigation
 import game.shared.Laboratory
 import game.shared.BellQuest
+import game.shared.QuestInteraction
 import game.shared.CreepCamp
 import game.shared.WorldRules
 import org.springframework.stereotype.Component
@@ -380,38 +381,23 @@ class GameWorld(
             } else saveProgress(player)
             return Outcome.Ok(snapshot(playerId))
         }
-        BellQuest.Target.entries.firstOrNull { it.id == targetId }?.let { target ->
-            if (!target.near(player.x,player.y,player.z)) return Outcome.Refused("Слишком далеко")
-            val next = BellQuest.next(player.bellQuest,target)
-            if (next != player.bellQuest) {
-                val updated = player.copy(bellQuest = next)
-                if (next == BellQuest.DONE) {
-                    reward(updated,0,BellQuest.XP)
-                    player.xp = updated.xp
-                    player.level = updated.level
-                    player.maxHp = updated.maxHp
-                    player.hp = updated.hp
-                } else saveProgress(updated)
-                player.bellQuest = next
+        QuestInteraction.find(targetId)?.let { target ->
+            if (!target.near(player.x, player.y, player.z)) return Outcome.Refused("Слишком далеко")
+            val stage = when (target) {
+                is BellQuest.Target -> player.bellQuest
+                is Laboratory.Station -> player.laboratory
             }
-            return Outcome.Ok(snapshot(playerId))
-        }
-        Laboratory.Station.entries.firstOrNull { it.id == targetId }?.let { station ->
-            if (!station.near(player.x,player.y,player.z)) return Outcome.Refused("Слишком далеко")
-            val next = Laboratory.next(player.laboratory, station, creeps.any { it.slot.id == Laboratory.GUARDIAN && it.isDead })
-            if (next != player.laboratory) {
-                val updated = player.copy(laboratory = next)
-                if (next == Laboratory.SOLD) {
-                    reward(updated, 45, 0)
-                    player.gold = updated.gold
-                } else if (next == Laboratory.CONNECTED) {
-                    reward(updated,0,35)
-                    player.xp = updated.xp
-                    player.level = updated.level
-                    player.maxHp = updated.maxHp
-                    player.hp = updated.hp
-                } else saveProgress(updated)
-                player.laboratory = next
+            val guardianDefeated = target == Laboratory.Station.SAMPLE &&
+                creeps.any { it.slot.id == Laboratory.GUARDIAN && it.isDead }
+            target.advance(stage, guardianDefeated)?.let { change ->
+                val updated = when (target) {
+                    is BellQuest.Target -> player.copy(bellQuest = change.stage)
+                    is Laboratory.Station -> player.copy(laboratory = change.stage)
+                }
+                if (change.gold == 0 && change.xp == 0) saveProgress(updated)
+                else reward(player, change.gold, change.xp, updated)
+                player.bellQuest = updated.bellQuest
+                player.laboratory = updated.laboratory
             }
             return Outcome.Ok(snapshot(playerId))
         }
@@ -433,8 +419,8 @@ class GameWorld(
 
     private fun itemBonuses(playerId: Long) = GameItems.bonusOf(inventories[playerId].orEmpty().map { it.type })
 
-    private fun reward(player: SimPlayer, gold: Int, xp: Int) {
-        val updated = player.copy(
+    private fun reward(player: SimPlayer, gold: Int, xp: Int, progress: SimPlayer = player) {
+        val updated = progress.copy(
             gold = (player.gold.toLong() + gold).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             xp = (player.xp + xp).coerceAtMost(Leveling.xpForLevel(Leveling.MAX_LEVEL)),
         )

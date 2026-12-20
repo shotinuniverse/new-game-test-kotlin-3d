@@ -176,7 +176,7 @@ internal class TerrainChunks {
 private fun drawPier() {
     glPushAttrib(GL_CURRENT_BIT)
     Weathering.begin()
-    with(LaboratoryRenderer) {
+    with(SceneGeometry) {
         for (i in 0 until 40) {
             val z = -8.125f-i*0.25f
             val width = if (i >= 32) 4.8f else 1.9f
