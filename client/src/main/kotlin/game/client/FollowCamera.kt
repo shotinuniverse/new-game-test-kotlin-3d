@@ -19,6 +19,13 @@ internal class FollowCamera {
         distance = (distance - steps * 0.4f).coerceIn(1.65f, 8f)
     }
 
+    fun pistolPitch(feet: game.shared.ShotPoint, target: Vector3f, yaw: Float): Float {
+        val horizontal = 8f * cos(pitch)
+        val point = game.shared.ShotPoint(target.x + sin(yaw) * horizontal,
+            target.y - 8f * sin(pitch), target.z - cos(yaw) * horizontal)
+        return game.shared.Flintlock.pitch(game.shared.Flintlock.muzzle(feet), point)
+    }
+
     fun eye(target: Vector3f, yaw: Float): Vector3f {
         val back = Vector3f(-sin(yaw)*cos(pitch), sin(pitch), cos(yaw)*cos(pitch))
         val point = Vector3f()

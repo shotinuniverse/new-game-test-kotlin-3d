@@ -5,6 +5,7 @@ import org.lwjgl.opengl.GL11.*
 internal class OverlayMenu(
     private val mainMenu: Boolean,
     private val onContinue: () -> Unit,
+    private val onNetwork: () -> Unit,
     private val onReturnToMenu: () -> Unit,
     private val onExit: () -> Unit,
     private val graphics: GraphicsOptions,
@@ -29,6 +30,7 @@ internal class OverlayMenu(
         } else {
             buildList {
                 add(Button(if (mainMenu) "Играть" else "Продолжить", onContinue))
+                if (mainMenu) add(Button("Играть по сети", onNetwork))
                 add(Button("Настройки") { settingsOpen = true })
                 if (!mainMenu) add(Button("Выйти в меню", onReturnToMenu))
                 add(Button("Выход", onExit))

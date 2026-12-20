@@ -20,6 +20,9 @@ data class PlayerSnapshot(
     val blocking: Boolean = false,
     val laboratory: Int = 0,
     val bellQuest: Int = 0,
+    val weapon: Weapon = Weapon.SWORD,
+    val pistolLoaded: Boolean = true,
+    val reloadSeconds: Float = 0f,
 )
 
 data class EntitySnapshot(
@@ -33,6 +36,7 @@ data class EntitySnapshot(
     val maxHp: Int,
     val isDead: Boolean = false,
     val windup: Boolean = false,
+    val weapon: Weapon = Weapon.SWORD,
 )
 
 data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float, val isOpen: Boolean)
@@ -71,6 +75,9 @@ data class WorldSnapshot(
     val chests: List<ChestSnapshot> = emptyList(),
     val adventure: AdventureSnapshot? = null,
     val combat: List<CombatEvent> = emptyList(),
+    val progress: CharacterProgress? = null,
+    val projectiles: List<ProjectileView> = emptyList(),
+    val supportsWeapons: Boolean = true,
 )
 
 sealed class ClientCommand {
@@ -109,10 +116,12 @@ sealed class ClientCommand {
     /** Выбросить предмет без возврата золота. */
     data class Drop(override val playerId: Long, val invId: Long) : OfPlayer()
     data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
+    data class Equip(override val playerId: Long, val weapon: Weapon) : OfPlayer()
+    data class Reload(override val playerId: Long) : OfPlayer()
+    data class Fire(override val playerId: Long, val pitch: Float) : OfPlayer()
     data class Interact(override val playerId: Long, val targetId: Long) : OfPlayer()
-    data class Learn(override val playerId: Long, val skill: Skill) : OfPlayer()
+    data class RaiseAttribute(override val playerId: Long, val attribute: Attribute, val target: Int) : OfPlayer()
     data class Dress(override val playerId: Long, val wardrobe: Wardrobe) : OfPlayer()
-    data class Cast(override val playerId: Long, val skill: Skill, val respawnCount: Int) : OfPlayer()
     data class Leave(override val playerId: Long) : OfPlayer()
 }
 
@@ -146,6 +155,9 @@ object GameProtocol {
         "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}" +
             (if (blocking) " ${respawnCount ?: 0} BLOCK" else respawnCount?.let { " $it" } ?: "")
 
+    fun raiseAttributeRequest(playerId: Long, attribute: Attribute, target: Int): String =
+        "ATTRIBUTE $playerId ${attribute.name} $target"
+
     fun leaveRequest(playerId: Long): String = "LEAVE $playerId"
 
     fun snapshotRequest(playerId: Long): String = "SNAPSHOT $playerId"
@@ -158,6 +170,10 @@ object GameProtocol {
     fun sellRequest(playerId: Long, invId: Long): String = "SELL $playerId $invId"
 
     fun dropRequest(playerId: Long, invId: Long): String = "DROP $playerId $invId"
+
+    fun equipRequest(id: Long, weapon: Weapon) = "EQUIP $id ${weapon.name}"
+    fun reloadRequest(id: Long) = "RELOAD $id"
+    fun fireRequest(id: Long, pitch: Float) = "FIRE $id ${format(pitch)}"
 
     fun attackRequest(playerId: Long, targetId: Long? = null): String =
         if (targetId != null) "ATTACK $playerId $targetId" else "ATTACK $playerId"
@@ -189,17 +205,31 @@ object GameProtocol {
                 val code = parts[2].toIntOrNull()?.takeIf { Wardrobe.valid(it) } ?: return null
                 ClientCommand.Dress(parts[1].toLongOrNull() ?: return null, Wardrobe(code))
             }
-            "LEARN" -> {
-                if (parts.size != 3) return null
-                val skill = parts[2].toIntOrNull()?.let(Skill.entries::getOrNull) ?: return null
-                ClientCommand.Learn(parts[1].toLongOrNull() ?: return null, skill)
-            }
-            "CAST" -> {
+            "ATTRIBUTE" -> {
                 if (parts.size != 4) return null
-                val skill = parts[2].toIntOrNull()?.let(Skill.entries::getOrNull) ?: return null
-                ClientCommand.Cast(parts[1].toLongOrNull() ?: return null, skill, parts[3].toIntOrNull() ?: return null)
+                val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val attribute = Attribute.entries.firstOrNull { it.name == parts[2] } ?: return null
+                val target = parts[3].toIntOrNull()?.takeIf { it in 2..CharacterProgress.MAX_ATTRIBUTE } ?: return null
+                ClientCommand.RaiseAttribute(id, attribute, target)
             }
             "ATTACK" -> parseAttack(parts)
+            "EQUIP" -> {
+                if (parts.size != 3) return null
+                val id = parts[1].toLongOrNull() ?: return null
+                val weapon = Weapon.entries.firstOrNull { it.name == parts[2] } ?: return null
+                ClientCommand.Equip(id, weapon)
+            }
+            "RELOAD" -> {
+                if (parts.size != 2) return null
+                ClientCommand.Reload(parts[1].toLongOrNull() ?: return null)
+            }
+            "FIRE" -> {
+                if (parts.size != 3) return null
+                val id = parts[1].toLongOrNull() ?: return null
+                val pitch = parts[2].toFloatOrNull()?.takeIf { it.isFinite() && it in -Flintlock.MAX_PITCH..Flintlock.MAX_PITCH }
+                    ?: return null
+                ClientCommand.Fire(id, pitch)
+            }
             "INTERACT" -> twoIds(parts) { id, arg -> ClientCommand.Interact(id, arg) }
             "LEAVE" -> {
                 if (parts.size != 2) return null
@@ -275,7 +305,8 @@ object GameProtocol {
             append(entity.maxHp)
             append(' ')
             append(if (entity.isDead) "1" else "0")
-            if (entity.windup) append(" 1")
+            if (entity.windup || entity.weapon != Weapon.SWORD) append(if (entity.windup) " 1" else " 0")
+            if (entity.weapon != Weapon.SWORD) append(" ${entity.weapon.name}")
         }
         for (chest in snapshot.chests) {
             val open = if (chest.isOpen) 1 else 0
@@ -301,10 +332,20 @@ object GameProtocol {
             append(' ')
             append(entry.itemId)
         }
-        snapshot.adventure?.let { state ->
-            append("\nA ${format(state.mana)} ${state.learned} ${state.points} ${state.shield} ${state.questStep} ${state.questCount}")
-            for (cooldown in state.cooldowns) append(" ${format(cooldown)}")
+        for (actor in snapshot.players) {
+            append("\nW ${actor.id} ${actor.weapon.name} ${if (actor.pistolLoaded) 1 else 0} ${format(actor.reloadSeconds)}")
         }
+        for ((previous, point) in snapshot.projectiles) {
+            append("\nT")
+            for (position in listOf(previous, point)) {
+                append(" ${format(position.x)} ${format(position.y)} ${format(position.z)}")
+            }
+        }
+        snapshot.adventure?.let { state ->
+            // The original quest record has reserved slots for the retired abilities.
+            append("\nA 0 0 0 0 ${state.questStep} ${state.questCount} 0 0 0 0 0 0 0 0")
+        }
+        snapshot.progress?.let { append("\nP ${it.encode()}") }
         for (event in snapshot.combat) with(event) {
             append("\nB $id $kind $amount")
             for (coordinate in listOf(x, y, z, fromX, fromY, fromZ)) append(" ${format(coordinate)}")
@@ -321,20 +362,33 @@ object GameProtocol {
         val shop = mutableListOf<ShopEntry>()
         val inventory = mutableListOf<InventoryEntry>()
         var adventure: AdventureSnapshot? = null
+        val gear = mutableMapOf<Long, Triple<Weapon, Boolean, Float>>()
+        val projectiles = mutableListOf<ProjectileView>()
+        var progress: CharacterProgress? = null
         val combat = mutableListOf<CombatEvent>()
         for (line in lines.drop(1)) {
             val parts = line.split(' ')
             if (parts.firstOrNull() == "A") {
-                require(parts.size == 7 + Skill.entries.size) { "Bad adventure line" }
-                adventure = AdventureSnapshot(
-                    parts[1].toFloat(), parts[2].toInt(), parts[3].toInt(), parts[4].toInt(),
-                    parts[5].toInt(), parts[6].toInt(), parts.drop(7).map(String::toFloat),
-                )
+                require(parts.size == 15) { "Bad adventure line" }
+                adventure = AdventureSnapshot(parts[5].toInt(), parts[6].toInt())
+            } else if (parts.firstOrNull() == "P") {
+                require(parts.size == 2) { "Bad character progress line" }
+                progress = CharacterProgress.decode(parts[1])
             } else if (parts.firstOrNull() == "B") {
                 require(parts.size == 10) { "Bad combat line" }
-                combat += CombatEvent(parts[1].toLong(), CombatKind.valueOf(parts[2]), parts[3].toInt(),
+                val kind = CombatKind.entries.firstOrNull { it.name == parts[2] } ?: continue
+                combat += CombatEvent(parts[1].toLong(), kind, parts[3].toInt(),
                     parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat(),
                     parts[7].toFloat(), parts[8].toFloat(), parts[9].toFloat())
+            } else if (parts.firstOrNull() == "W") {
+                require(parts.size == 5) { "Bad weapon state" }
+                gear[parts[1].toLong()] = Triple(Weapon.valueOf(parts[2]), parts[3] == "1", parts[4].toFloat())
+            } else if (parts.firstOrNull() == "T") {
+                require(parts.size == 7) { "Bad projectile line" }
+                projectiles += ProjectileView(
+                    ShotPoint(parts[1].toFloat(), parts[2].toFloat(), parts[3].toFloat()),
+                    ShotPoint(parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat()),
+                )
             } else if (parts.firstOrNull() == "E") {
                 // Entity line: E id x y z yaw type hp maxHp dead
                 require(parts.size >= 9) { "Bad entity line: $line" }
@@ -350,6 +404,7 @@ object GameProtocol {
                         maxHp = parts[8].toInt(),
                         isDead = parts.getOrNull(9) == "1",
                         windup = parts.getOrNull(10) == "1",
+                        weapon = parts.getOrNull(11)?.let(Weapon::valueOf) ?: Weapon.SWORD,
                     )
                 )
             } else if (parts.firstOrNull() == "C") {
@@ -400,7 +455,12 @@ object GameProtocol {
                 )
             }
         }
-        return WorldSnapshot(selfId, players, entities, shop, inventory, chests, adventure, combat)
+        val armed = players.map { actor ->
+            val (weapon, loaded, reload) = gear[actor.id] ?: return@map actor
+            actor.copy(weapon = weapon, pistolLoaded = loaded, reloadSeconds = reload)
+        }
+        return WorldSnapshot(selfId, armed, entities, shop, inventory, chests, adventure, combat, progress, projectiles,
+            supportsWeapons = selfId in gear || players.none { it.id == selfId })
     }
 
     private fun parseMove(parts: List<String>): ClientCommand.Move? {

@@ -94,12 +94,20 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         pose.set(Pose(x, y, z, yaw, respawnCount, blocking))
     }
 
-    fun attack(respawnCount: Int) {
-        actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
+    fun equipWeapon(weapon: game.shared.Weapon) {
+        actions.offer(Action(GameProtocol.equipRequest(selfId, weapon), ownRespawnCount()))
     }
 
-    fun cast(skill: game.shared.Skill, respawnCount: Int) {
-        actions.offer(Action("CAST $selfId ${skill.ordinal} $respawnCount", respawnCount))
+    fun reloadPistol() {
+        actions.offer(Action(GameProtocol.reloadRequest(selfId), ownRespawnCount(), failureNote = "Перезарядка недоступна"))
+    }
+
+    fun firePistol(pitch: Float) {
+        actions.offer(Action(GameProtocol.fireRequest(selfId, pitch), ownRespawnCount()))
+    }
+
+    fun attack(respawnCount: Int) {
+        actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
     }
 
     fun interact(targetId: Long, respawnCount: Int) {
@@ -231,8 +239,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             } catch (error: GameResponseException) {
                 if (error.status != 400) throw error
                 inflight = null
-                val failure = action.failureNote ?: error.message.takeIf { action.request.startsWith("CAST ") }
-                if (failure != null) notice.set(failure)
+                action.failureNote?.let(notice::set)
             }
         }
     }

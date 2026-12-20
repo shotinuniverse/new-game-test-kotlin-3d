@@ -75,6 +75,7 @@ internal class WorldMap {
         SELF(1f, 1f, 1f, 7f),
         PLAYER(0.25f, 0.85f, 1f, 5f),
         ENEMY(1f, 0.28f, 0.25f, 5f),
+        BANDIT(1f, 0.16f, 0.08f, 9f),
         NPC(1f, 0.78f, 0.28f, 6f),
         CAMP(0.84f, 0.49f, 1f, 9f),
     }
@@ -203,6 +204,7 @@ internal class WorldMap {
                 0.9f, 0.9f, 0.95f, 0.65f, 1f)
         }
         for ((x, z, marker) in markers) {
+            if (marker == Marker.BANDIT && width > 200f) label("Бандит", x, z - 25f / scale)
             val px = originX + x * scale
             val py = originY + z * scale
             val size = marker.size

@@ -3,6 +3,10 @@ package game.client
 import game.shared.EntitySnapshot
 import game.shared.CreepNavigation
 import game.shared.CreepCamp
+import game.shared.BanditArms
+import game.shared.Flintlock
+import game.shared.ShotPoint
+import game.shared.Weapon
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.glfwGetTime
 import org.lwjgl.opengl.GL11.*
@@ -16,6 +20,14 @@ import kotlin.math.atan2
 class CombatEntity {
     var guardian = false
         private set
+    var bandit = false
+        private set
+    private var arms = BanditArms()
+    private var weapon = Weapon.SWORD
+    private var drawLeft = 0f
+    private var swing = 0f
+    private var banditStride = 0f
+    private val banditModel by lazy { SkeletalModel().apply { wardrobe = game.shared.Wardrobe().select(game.shared.Outfit.STEALTH) } }
     private var windup = false
     private var windupLeft = 0f
     private val home = Vector3f()
@@ -23,9 +35,10 @@ class CombatEntity {
     fun spawn(slot: CreepCamp.Spawn) {
         navigation.reset()
         guardian = slot.id == game.shared.Laboratory.GUARDIAN
+        bandit = slot == Flintlock.bandit
         home.set(slot.x, 0f, slot.z)
         position.set(home)
-        maxHp = CreepCamp.HP
+        maxHp = if (bandit) Flintlock.BANDIT_HP else CreepCamp.HP
         hp = maxHp
     }
     var position = Vector3f(0f, 0f, 0f)
@@ -84,8 +97,12 @@ class CombatEntity {
 
     fun applyServerState(saved: EntitySnapshot) {
         guardian = saved.id == game.shared.Laboratory.GUARDIAN
+        bandit = saved.type == Flintlock.BANDIT_TYPE
+        changeWeapon(saved.weapon)
+        if (bandit && saved.windup && !windup) swing = 0.48f
         windup = saved.windup
         if (isDead != saved.isDead) deathTime = 0f
+        if (bandit && !saved.isDead && position.distanceSquared(saved.x, saved.y, saved.z) > 0.003f) banditStride = 0.22f
         position.set(saved.x, saved.y, saved.z)
         yaw = saved.yaw
         hp = saved.hp
@@ -94,6 +111,9 @@ class CombatEntity {
     }
 
     fun updateVisuals(dt: Float) {
+        drawLeft = (drawLeft - dt).coerceAtLeast(0f)
+        swing = (swing - dt).coerceAtLeast(0f)
+        banditStride = (banditStride - dt).coerceAtLeast(0f)
         // Числа урона обновляются и у мёртвого крипа: иначе последний удар
         // замирает над трупом, пока крип не перестаёт рисоваться
         val updated = mutableListOf<DamageNumber>()
@@ -121,6 +141,10 @@ class CombatEntity {
                 yaw = 0f
                 attackCooldown = 0f
                 hp = maxHp
+                if (bandit) {
+                    arms = BanditArms()
+                    changeWeapon(Weapon.SWORD)
+                }
                 deathTime = 0f
                 aiState = AIState.IDLE
                 aiTimer = 0f
@@ -130,6 +154,8 @@ class CombatEntity {
         }
 
         // Обновляем кулдаун атаки
+        if (bandit) return
+
         if (attackCooldown > 0f) {
             attackCooldown -= dt
             if (attackCooldown < 0f) attackCooldown = 0f
@@ -231,6 +257,35 @@ class CombatEntity {
         }
     }
 
+    private fun changeWeapon(next: Weapon) {
+        if (weapon != next) {
+            weapon = next
+            drawLeft = Flintlock.DRAW_SECONDS
+        }
+    }
+
+    fun feet() = ShotPoint(position.x, position.y, position.z)
+
+    fun actArmed(dt: Float, player: Player, detectionRange: Float): BanditArms.Action {
+        val origin = Flintlock.muzzle(feet())
+        val target = player.feet().let { it.copy(y = it.y + 1.05f) }
+        val distance = position.distance(player.position)
+        val active = !player.isDead && distance <= detectionRange
+        val action = arms.update(dt, if (active) distance else Float.POSITIVE_INFINITY,
+            active && Flintlock.clearLine(origin, target))
+        changeWeapon(arms.weapon)
+        if (active) yaw = atan2(player.position.x - position.x, position.z - player.position.z)
+        if (action == BanditArms.Action.APPROACH) {
+            val destination = if (active) player.position else home
+            val beforeX = position.x
+            val beforeZ = position.z
+            moveToward(destination.x, destination.z, MOVE_SPEED * dt)
+            if (beforeX != position.x || beforeZ != position.z) banditStride = 0.22f
+        }
+        if (action == BanditArms.Action.SWING) swing = 0.48f
+        return action
+    }
+
     private fun generateWanderTarget() {
         val angle = rng.nextFloat() * 2f * kotlin.math.PI.toFloat()
         val dist = rng.nextFloat() * WANDER_RANGE
@@ -285,7 +340,7 @@ class CombatEntity {
 
         glPushMatrix()
         glTranslatef(position.x, position.y, position.z)
-        glRotatef(-yaw * 180f / PI.toFloat(), 0f, 1f, 0f)
+        glRotatef(-yaw * 180f / PI.toFloat() + if (bandit) 180f else 0f, 0f, 1f, 0f)
 
         if (isDead) {
             // Мёртвый крип — тёмный, полупрозрачный
@@ -297,7 +352,7 @@ class CombatEntity {
             glDisable(GL_BLEND)
         } else {
             // Живой крип — зелёный
-            drawCreepBody()
+            if (bandit) drawBandit() else drawCreepBody()
         }
 
         glPopMatrix()
@@ -314,6 +369,16 @@ class CombatEntity {
             glPopMatrix()
         }
         drawDamageNumbers(cameraPos)
+    }
+
+    private fun drawBandit() {
+        val model = banditModel
+        val phase = glfwGetTime().toFloat() * 8f
+        val gait = if (banditStride > 0f) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE
+        SkeletalAnimator.animate(model, gait, phase, 0f)
+        if (weapon == Weapon.SWORD) SkeletalAnimator.attack(model, if (swing > 0f) 1f - swing / 0.48f else 0f)
+        SkeletalAnimator.readyWeapon(model, weapon, 1f - drawLeft / Flintlock.DRAW_SECONDS, false, 0f)
+        SkeletalAnimator.draw(model, if (weapon == Weapon.PISTOL) PistolModel::draw else SwordModel::draw)
     }
 
     private fun drawCreepBody() {
@@ -338,7 +403,7 @@ class CombatEntity {
     private fun drawHealthBar() {
         val barWidth = 0.8f
         val barHeight = 0.08f
-        val barY = CREEP_HEIGHT + 0.48f
+        val barY = if (bandit) 1.53f else CREEP_HEIGHT + 0.48f
         val barZ = 0f
         val healthPercent = hp.toFloat() / maxHp
 

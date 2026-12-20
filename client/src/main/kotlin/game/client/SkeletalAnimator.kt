@@ -1,5 +1,6 @@
 package game.client
 
+import game.shared.Weapon
 import kotlin.math.sin
 
 object SkeletalAnimator {
@@ -131,6 +132,26 @@ object SkeletalAnimator {
         model.head.animRot.x -= lean*0.7f
         model.leftArm.animRot.x = model.leftArm.animRot.x*rest - (1f-rest)*0.6f + turn*0.55f
         model.leftArm.animRot.z += (1f-rest)*0.47f
+    }
+
+    fun readyWeapon(model: SkeletalModel, weapon: Weapon, drawProgress: Float, reload: Boolean, recoil: Float) {
+        val t = drawProgress * drawProgress * (3f - 2f * drawProgress)
+        if (weapon == Weapon.SWORD) {
+            model.rightArm.animRot.x = 0.38f * (1f - t) + model.rightArm.animRot.x * t
+            model.rightArm.animRot.z -= 0.8f * (1f - t)
+            model.elbow.animRot.x -= 1.1f * (1f - t)
+            model.blade.animRot.x += 1.7f * (1f - t)
+            return
+        }
+        val shoulder = 0.28f * (1f - t) - (if (reload) 0.64f else 1.36f + recoil * 0.37f) * t
+        val elbow = if (reload) -1.63f else -0.18f - (1f - t) * 0.95f
+        model.rightArm.animRot.set(shoulder, 0f, -0.47f * (1f - t))
+        model.elbow.animRot.x = elbow
+        model.wrist.animRot.x = -shoulder - elbow - model.spine.animRot.x - recoil * 0.26f
+        if (reload) {
+            model.leftArm.animRot.set(-0.85f, -0.42f, 0.15f)
+            model.leftElbow.animRot.x = -1.2f
+        }
     }
 
     fun draw(model: SkeletalModel, drawRightHand: (() -> Unit)? = null) = model.draw(drawRightHand)

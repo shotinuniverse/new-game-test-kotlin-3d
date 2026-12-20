@@ -23,6 +23,8 @@ data class Player(
     @Column(nullable = false) val gold: Int = 0,
     @Column(nullable = false) val xp: Int = 0,
     @Column(name = "learned_skills", nullable = false) val learnedSkills: Int = 0,
+    @Column(name = "pistol_loaded", nullable = false) val pistolLoaded: Boolean = true,
+    @Column(name = "character_progress", nullable = false, length = 256) val characterProgress: String = "-",
     @Column(name = "quest_step", nullable = false) val questStep: Int = 0,
     @Column(name = "bell_quest", nullable = false) val bellQuest: Int = 0,
     @Column(name = "laboratory", nullable = false) val laboratory: Int = 0,

@@ -38,10 +38,10 @@ internal class BattleFeedback {
         glDepthMask(false)
         for ((event, elapsed) in active) {
             drawEffect(event, elapsed)
-            if (event.amount <= 0 || event.kind == CombatKind.SHIELD) continue
+            if (event.amount <= 0) continue
             val color = color(event.kind)
             val value = when (event.kind) {
-                CombatKind.HEAL, CombatKind.MANA -> "+${event.amount}"
+                CombatKind.HEAL -> "+${event.amount}"
                 else -> event.amount.toString()
             }
             val yaw = atan2(camera.x - event.x, camera.z - event.z)
@@ -49,7 +49,7 @@ internal class BattleFeedback {
             glTranslatef(event.x, event.y + 0.25f + elapsed * 0.6f, event.z)
             glRotatef(Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
             glColor4f(color.r, color.g, color.b, (1.2f - elapsed).coerceIn(0f, 1f))
-            val px = if (event.kind in listOf(CombatKind.CRITICAL, CombatKind.METEOR)) 0.045f else 0.034f
+            val px = if (event.kind == CombatKind.CRITICAL) 0.045f else 0.034f
             PixelFont.draw(value, -PixelFont.width(value, px) / 2f, 0f, px)
             glPopMatrix()
         }
@@ -66,43 +66,31 @@ internal class BattleFeedback {
         Ui.text("Боевой журнал", x + 10f, y + 6f, 16f, 0.93f, 0.94f, 1f)
         entries.forEachIndexed { index, event ->
             val color = color(event.kind)
-            Ui.text("${label(event.kind)} ${event.amount}", x + 10f, y + 27f + index * 20f,
+            val text = if (event.amount > 0) "${label(event.kind)} ${event.amount}" else label(event.kind)
+            Ui.text(text, x + 10f, y + 27f + index * 20f,
                 15f, color.r, color.g, color.b)
         }
     }
 
     private fun drawEffect(event: CombatEvent, time: Float) {
-        when (event.kind) {
-            CombatKind.FIRE, CombatKind.ICE, CombatKind.METEOR -> {
-                val t = (time / 0.28f).coerceIn(0f, 1f)
-                val startX = if (event.kind == CombatKind.METEOR) event.x else event.fromX
-                val startY = if (event.kind == CombatKind.METEOR) event.y + 6f else event.fromY
-                val startZ = if (event.kind == CombatKind.METEOR) event.z else event.fromZ
-                val color = when (event.kind) {
-                    CombatKind.ICE -> TerrainColor(0.35f, 0.86f, 1f)
-                    else -> TerrainColor(1f, 0.45f, 0.13f)
-                }
-                if (t < 1f) {
-                    val x = startX + (event.x - startX) * t
-                    val y = startY + (event.y - startY) * t
-                    val z = startZ + (event.z - startZ) * t
-                    ring(x, y, z, 0.25f, color, 0.9f)
-                    ring(x, y + 0.16f, z, 0.17f, color, 0.8f)
-                    glColor4f(color.r, color.g, color.b, 0.7f)
-                    glBegin(GL_LINES)
-                    glVertex3f(x, y, z)
-                    glVertex3f(x - (event.x - startX) * 0.12f, y - (event.y - startY) * 0.12f,
-                        z - (event.z - startZ) * 0.12f)
-                    glEnd()
-                } else if (time < 0.7f) {
-                    ring(event.x, event.y, event.z, 0.25f + time, color, (0.7f - time) * 2f)
-                }
+        if (event.kind == CombatKind.SHOT && time < 0.55f) {
+            val haze = time / 0.55f
+            glPointSize(if (time < 0.075f) 8f else 4f)
+            glBegin(GL_POINTS)
+            for (i in 0..7) {
+                val angle = i * (PI / 4)
+                val opacity = (1f - haze) * 0.78f
+                if (time < 0.075f) glColor4f(1f, 0.69f, 0.28f, opacity)
+                else glColor4f(0.66f, 0.63f, 0.58f, opacity)
+                glVertex3f(event.x + cos(angle).toFloat() * haze * 0.32f,
+                    event.y + haze * (0.18f + i * 0.014f), event.z + sin(angle).toFloat() * haze * 0.32f)
             }
-            CombatKind.SHIELD, CombatKind.HEAL, CombatKind.MANA -> if (time < 0.85f) {
-                val color = if (event.kind == CombatKind.HEAL) color(event.kind) else TerrainColor(0.35f, 0.68f, 1f)
-                ring(event.x, event.y - 1.2f + time, event.z, 0.55f + time * 0.35f, color, 0.85f - time)
-            }
-            else -> Unit
+            glEnd()
+            glPointSize(1f)
+        }
+        if (event.kind == CombatKind.HEAL && time < 0.85f) {
+            ring(event.x, event.y - 1.2f + time, event.z, 0.55f + time * 0.35f,
+                color(event.kind), 0.85f - time)
         }
     }
 
@@ -117,23 +105,19 @@ internal class BattleFeedback {
     }
 
     private fun color(kind: CombatKind) = when (kind) {
-        CombatKind.HURT, CombatKind.CRITICAL, CombatKind.METEOR -> TerrainColor(1f, 0.36f, 0.31f)
+        CombatKind.HURT, CombatKind.CRITICAL -> TerrainColor(1f, 0.36f, 0.31f)
         CombatKind.HEAL -> TerrainColor(0.34f, 0.95f, 0.50f)
         CombatKind.ABSORBED -> TerrainColor(0.70f, 0.74f, 0.80f)
-        CombatKind.MANA, CombatKind.SHIELD -> TerrainColor(0.42f, 0.76f, 1f)
         else -> TerrainColor(0.98f, 0.98f, 1f)
     }
 
     private fun label(kind: CombatKind) = when (kind) {
         CombatKind.HIT -> "Урон"
         CombatKind.HURT -> "Получено"
-        CombatKind.CRITICAL, CombatKind.METEOR -> "Критический удар"
+        CombatKind.CRITICAL -> "Критический удар"
         CombatKind.HEAL -> "Лечение"
         CombatKind.ABSORBED -> "Поглощено"
-        CombatKind.FIRE -> "Огненный шар"
-        CombatKind.ICE -> "Ледяной удар"
-        CombatKind.SHIELD -> "Щит"
-        CombatKind.MANA -> "Мана"
+        CombatKind.SHOT -> "Выстрел"
     }
 }
 
@@ -146,10 +130,10 @@ private object BattleSound {
         if (!available) return
         val hz = when (kind) {
             CombatKind.HIT, CombatKind.HURT -> 145.0
-            CombatKind.CRITICAL, CombatKind.METEOR -> 190.0
-            CombatKind.HEAL, CombatKind.MANA -> 535.0
-            CombatKind.SHIELD, CombatKind.ABSORBED -> 380.0
-            CombatKind.FIRE, CombatKind.ICE -> 285.0
+            CombatKind.CRITICAL -> 190.0
+            CombatKind.HEAL -> 535.0
+            CombatKind.ABSORBED -> 380.0
+            CombatKind.SHOT -> 90.0
         }
         executor.execute {
             if (!available) return@execute
