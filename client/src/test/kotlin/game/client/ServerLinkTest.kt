@@ -15,12 +15,21 @@ import kotlin.test.assertTrue
 class ServerLinkTest {
     private val requests = CopyOnWriteArrayList<String>()
     private var failSnapshots = 0
+    private var failBuys = 0
 
     // Заглушка отвечает снимком с одним живым игроком, а на LEAVE — как настоящий сервер, «OK»
     private val stub = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { http ->
         http.createContext(GameProtocol.PATH) { exchange ->
             val body = exchange.requestBody.reader().readText()
             requests += body
+            if (body.startsWith("BUY") && failBuys > 0) {
+                failBuys--
+                val denied = "temporary".toByteArray()
+                exchange.sendResponseHeaders(500, denied.size.toLong())
+                exchange.responseBody.use { it.write(denied) }
+                exchange.close()
+                return@createContext
+            }
             if (body.startsWith("SNAPSHOT") && failSnapshots > 0) {
                 failSnapshots--
                 exchange.sendResponseHeaders(400, -1)
@@ -103,6 +112,25 @@ class ServerLinkTest {
                 writes(),
             )
         } finally {
+            stub.stop(0)
+        }
+    }
+
+    @Test
+    fun `a lost purchase response is retried with the same request`() {
+        failBuys = 1
+        try {
+            link().use { link ->
+                link.join()
+                assertTrue(link.offerBuy(1, "Куплено", "Покупка не удалась"))
+                link.startSync()
+                await { requests.count { it.startsWith("BUY ") } >= 2 }
+                val buys = requests.filter { it.startsWith("BUY ") }
+                assertEquals(buys[0], buys[1])
+                assertTrue(buys[0].matches(Regex("BUY 1 1 [0-9a-f]{32}")))
+            }
+        } finally {
+            failBuys = 0
             stub.stop(0)
         }
     }

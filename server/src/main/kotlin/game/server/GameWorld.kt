@@ -1,14 +1,17 @@
 package game.server
 
-import game.server.auth.PasswordHash
+            import game.server.auth.PasswordHash
 import game.server.auth.newSessionToken
 import game.server.entities.Inventory
 import game.server.entities.MovementLog
 import game.server.entities.Player
+import game.server.entities.PurchaseRequest
+import game.server.entities.PurchaseRequestKey
 import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
+import game.server.repositories.PurchaseRequestRepository
 import game.shared.ChestSnapshot
 import game.shared.EntitySnapshot
 import game.shared.GameItems
@@ -17,7 +20,21 @@ import game.shared.Leveling
 import game.shared.PlayerSnapshot
 import game.shared.ShopEntry
 import game.shared.WorldSnapshot
+import game.shared.AdventureState
+import game.shared.CombatEvent
+import game.shared.CombatKind
+import game.shared.FirstQuest
+import game.shared.QuestTarget
+import game.shared.QuestType
+import game.shared.Skill
+import game.shared.Terrain
 import game.shared.WorldCollision
+import game.shared.Wardrobe
+import game.shared.CreepNavigation
+import game.shared.Laboratory
+import game.shared.BellQuest
+import game.shared.QuestInteraction
+import game.shared.CreepCamp
 import game.shared.WorldRules
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
@@ -38,12 +55,15 @@ class GameWorld(
     private val movementLogRepo: MovementLogRepository,
     private val itemRepo: ItemRepository,
     private val inventoryRepo: InventoryRepository,
+    private val purchaseRepo: PurchaseRequestRepository,
 ) {
     private val lock = Any()
     private val players = LinkedHashMap<Long, SimPlayer>()
     private val sessionByPlayer = HashMap<Long, String>()
     private val random = SecureRandom()
-    private val creep = SimCreep()
+    private val creeps = CreepCamp.slots.map(::SimCreep)
+    private var nextCombatEvent = 0L
+    private var adventureTick: Long? = null
     private var chest = ChestSnapshot(
         1001L, WorldCollision.CHEST.x, WorldCollision.CHEST.y, WorldCollision.CHEST.z, isOpen = false,
     )
@@ -159,12 +179,19 @@ class GameWorld(
         val maxHp = maxHpFor(dbPlayer.level, items)
         val hp = dbPlayer.hp.coerceIn(0, maxHp)
         val now = clock()
+        // Characters saved before the town was built may now be inside a house.
+        val savedX = stored(dbPlayer.x)
+        val savedZ = stored(dbPlayer.z)
+        val insideTown = kotlin.math.abs(savedX) < 18f && savedZ in 21f..54f
+        val relocate = insideTown && WorldCollision.blocked(savedX,stored(dbPlayer.y),savedZ)
+        val spawnX = if (relocate) 0f else savedX
+        val spawnZ = if (relocate) 36f else savedZ
         val player = SimPlayer(
             id = dbPlayer.id,
             // Вход там, где игрок вышел; первый вход начинается в начале координат.
-            x = stored(dbPlayer.x),
-            y = stored(dbPlayer.y),
-            z = stored(dbPlayer.z),
+            x = spawnX,
+            y = if (relocate) 0f else maxOf(stored(dbPlayer.y), Terrain.walkingHeight(spawnX,spawnZ)),
+            z = spawnZ,
             yaw = dbPlayer.yaw.takeIf { it.isFinite() } ?: 0f,
             updatedAt = now,
             lastSeenAt = now,
@@ -176,6 +203,10 @@ class GameWorld(
             isDead = hp == 0,
             respawnTimer = if (hp == 0) Leveling.RESPAWN_SECONDS else 0f,
             diedAt = now,
+            laboratory = dbPlayer.laboratory,
+            bellQuest = dbPlayer.bellQuest,
+            adventure = AdventureState(dbPlayer.learnedSkills, dbPlayer.questStep, dbPlayer.questCount),
+            wardrobe = Wardrobe(dbPlayer.wardrobe),
         )
         players[player.id] = player
         inventories[player.id] = items
@@ -188,21 +219,28 @@ class GameWorld(
     fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         if (player.isDead) return snapshot(playerId)
-        val now = clock()
-        val dt = ((now - player.updatedAt) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT)
-        player.updatedAt = now
+        val dt = player.consumeMovementTime(clock())
         player.yaw += turn * TURN_SPEED * dt
         val yaw = player.yaw
-        val nx = (player.x + (sin(yaw) * forward + cos(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
-        val nz = (player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * SPEED * dt).coerceIn(-LIMIT, LIMIT)
-        when {
-            !WorldCollision.blocked(nx, player.y, nz) -> {
-                player.x = nx
-                player.z = nz
-            }
-            !WorldCollision.blocked(nx, player.y, player.z) -> player.x = nx
-            !WorldCollision.blocked(player.x, player.y, nz) -> player.z = nz
+        val length = kotlin.math.hypot(forward.toFloat(), strafe.toFloat()).coerceAtLeast(1f)
+        val step = WorldCollision.WALK_SPEED * dt / length
+        val nx = player.x + (sin(yaw) * forward + cos(yaw) * strafe) * step
+        val nz = player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * step
+        val grounded = player.y <= Terrain.walkingHeight(player.x, player.z) + 0.02f
+        fun walk(x: Float, z: Float): Triple<Float, Float, Float> {
+            val ground = Terrain.walkingHeight(x.coerceIn(-LIMIT, LIMIT), z.coerceIn(-LIMIT, LIMIT))
+            val y = if (grounded) ground else maxOf(player.y, ground)
+            return WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, dt)
         }
+        var next = walk(nx, nz)
+        // Slide along a wall only when the diagonal step cannot advance.
+        if (next.first == player.x && next.third == player.z && nx != player.x && nz != player.z) {
+            next = walk(nx, player.z)
+            if (next.first == player.x) next = walk(player.x, nz)
+        }
+        player.x = next.first
+        player.y = next.second
+        player.z = next.third
 
         movementLogRepo.save(MovementLog(
             playerId = playerId,
@@ -213,14 +251,14 @@ class GameWorld(
     }
 
     @Transactional
-    fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?): WorldSnapshot? {
+    fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?, blocking: Boolean = false): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
         val now = clock()
-        val elapsed = ((now - player.updatedAt) / 1_000_000_000.0).toFloat()
-        player.updatedAt = now
+        player.guardAt = if (blocking) now else null
+        val elapsed = player.consumeMovementTime(now)
         player.yaw = yaw
-        val (nx, ny, nz) = WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, elapsed)
+        val (nx, ny, nz) = WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget)
         player.x = nx
         player.y = ny
         player.z = nz
@@ -238,30 +276,131 @@ class GameWorld(
         return snapshot(playerId)
     }
 
+    private fun nearestCreep(player: SimPlayer, range: Float, id: Long? = null): SimCreep? =
+        creeps.asSequence()
+            .filter { !it.isDead && (id == null || it.slot.id == id) }
+            .map { it to distanceTo(player, it.x, Terrain.walkingHeight(it.x, it.z), it.z) }
+            .filter { it.second <= range * range }
+            .minByOrNull { it.second }?.first
+
     fun attack(playerId: Long, targetId: Long?): Boolean {
         val attacker = activePlayer(playerId) ?: return false
-        if (attacker.isDead) return false
+        if (attacker.isDead || attacker.blocking(clock())) return false
 
-        if (targetId != null && targetId != CREEP_ID) return false
-        if (creep.isDead || distanceTo(attacker, creep.x, 0f, creep.z) > ATTACK_RANGE * ATTACK_RANGE) {
-            return targetId == null
-        }
+        val creep = nearestCreep(attacker, ATTACK_RANGE, targetId) ?: return targetId == null
         val now = clock()
         if (attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
         val damage = Leveling.attackDamage(attacker.level) + itemBonuses(attacker.id).damage
-        val hp = (creep.hp - damage).coerceAtLeast(0)
-        if (hp == 0) {
-            reward(attacker, CREEP_GOLD_REWARD, CREEP_XP_REWARD)
-            creep.diedAt = now
-        }
+        val critical = attacker.adventure.knows(Skill.FOCUS) && ++attacker.focusHits % 4 == 0
+        hitCreep(creep, attacker, if (critical) damage + damage / 2 else damage,
+            if (critical) CombatKind.CRITICAL else CombatKind.HIT, now)
         attacker.lastAttackAt = now
-        creep.hp = hp
         return true
     }
 
+    private fun hitCreep(creep: SimCreep, player: SimPlayer, power: Int, kind: CombatKind, now: Long) {
+        val dealt = minOf(creep.hp, power)
+        creep.hp -= dealt
+        record(player, kind, dealt, creep.x, Terrain.walkingHeight(creep.x, creep.z) + 0.85f, creep.z)
+        if (creep.isDead) {
+            creep.diedAt = now
+            if (creep.slot.id == Laboratory.GUARDIAN &&
+                player.laboratory in Laboratory.UNSTARTED..Laboratory.BRIEFED) {
+                player.laboratory = Laboratory.CABINET_UNLOCKED
+            }
+            player.adventure.progress(QuestType.KILL, QuestTarget.CREEP)
+            reward(player, CREEP_GOLD_REWARD, CREEP_XP_REWARD)
+        }
+    }
+
+    private fun record(
+        player: SimPlayer, kind: CombatKind, amount: Int,
+        x: Float = player.x, y: Float = player.y + 1.5f, z: Float = player.z,
+    ) {
+        if (player.combat.size == 16) player.combat.removeFirst()
+        player.combat.addLast(CombatEvent(
+            ++nextCombatEvent, kind, amount, x, y, z, player.x, player.y + 0.95f, player.z,
+        ))
+    }
+
+    @Transactional
+    fun dress(playerId: Long, wardrobe: Wardrobe): Outcome {
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Игрок не найден")
+        if (player.isDead) return Outcome.Refused("Дождитесь возрождения")
+        if (player.wardrobe != wardrobe) {
+            saveProgress(player.copy(wardrobe = wardrobe))
+            player.wardrobe = wardrobe
+        }
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    fun learn(playerId: Long, skill: Skill): Outcome {
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Игрок не найден")
+        if (!player.adventure.learn(skill, player.level)) return Outcome.Refused("Навык пока недоступен")
+        saveProgress(player)
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    @Transactional
+    fun cast(playerId: Long, skill: Skill, respawnCount: Int): Outcome {
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Игрок не найден")
+        if (player.isDead || player.respawnCount != respawnCount || !player.adventure.canCast(skill)) {
+            return Outcome.Refused("Навык не готов")
+        }
+        if (skill == Skill.HEAL && player.hp == player.maxHp) return Outcome.Refused("Здоровье уже полное")
+        val creep = if (skill.range > 0f) nearestCreep(player, skill.range)
+            ?: return Outcome.Refused("Нет цели в радиусе навыка") else null
+        player.adventure.cast(skill)
+        when (skill) {
+            Skill.FIREBALL -> hitCreep(requireNotNull(creep), player, skill.power, CombatKind.FIRE, clock())
+            Skill.ICE -> hitCreep(requireNotNull(creep), player, skill.power, CombatKind.ICE, clock())
+            Skill.METEOR -> hitCreep(requireNotNull(creep), player, skill.power, CombatKind.METEOR, clock())
+            Skill.HEAL -> {
+                val amount = minOf(skill.power, player.maxHp - player.hp)
+                player.hp += amount
+                record(player, CombatKind.HEAL, amount)
+                saveProgress(player)
+            }
+            Skill.SHIELD -> record(player, CombatKind.SHIELD, skill.power)
+            Skill.SURGE -> record(player, CombatKind.MANA, skill.power)
+            Skill.FOCUS, Skill.GUARD -> error("Passive skill cannot be cast")
+        }
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    @Transactional
     fun interact(playerId: Long, targetId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
+        if (targetId == GameItems.MERCHANT_ID) {
+            if (!GameItems.isNearMerchant(player.x, player.z) || kotlin.math.abs(player.y) > WorldRules.INTERACTION_RANGE) {
+                return Outcome.Refused("Торговец слишком далеко")
+            }
+            if (player.adventure.progress(QuestType.TALK, QuestTarget.MERCHANT)) {
+                reward(player, FirstQuest.GOLD, FirstQuest.XP)
+            } else saveProgress(player)
+            return Outcome.Ok(snapshot(playerId))
+        }
+        QuestInteraction.find(targetId)?.let { target ->
+            if (!target.near(player.x, player.y, player.z)) return Outcome.Refused("Слишком далеко")
+            val stage = when (target) {
+                is BellQuest.Target -> player.bellQuest
+                is Laboratory.Station -> player.laboratory
+            }
+            val guardianDefeated = target == Laboratory.Station.SAMPLE &&
+                creeps.any { it.slot.id == Laboratory.GUARDIAN && it.isDead }
+            target.advance(stage, guardianDefeated)?.let { change ->
+                val updated = when (target) {
+                    is BellQuest.Target -> player.copy(bellQuest = change.stage)
+                    is Laboratory.Station -> player.copy(laboratory = change.stage)
+                }
+                if (change.gold == 0 && change.xp == 0) saveProgress(updated)
+                else reward(player, change.gold, change.xp, updated)
+                player.bellQuest = updated.bellQuest
+                player.laboratory = updated.laboratory
+            }
+            return Outcome.Ok(snapshot(playerId))
+        }
         if (targetId != chest.id) return Outcome.Refused("Unknown chest")
         val range = WorldRules.INTERACTION_RANGE
         if (distanceTo(player, chest.x, chest.y, chest.z) > range * range) {
@@ -270,6 +409,7 @@ class GameWorld(
         if (!chest.isOpen) {
             reward(player, CHEST_GOLD_REWARD, 0)
             chest = chest.copy(isOpen = true)
+            player.adventure.progress(QuestType.COLLECT, QuestTarget.CHEST)
         }
         return Outcome.Ok(snapshot(playerId))
     }
@@ -279,8 +419,8 @@ class GameWorld(
 
     private fun itemBonuses(playerId: Long) = GameItems.bonusOf(inventories[playerId].orEmpty().map { it.type })
 
-    private fun reward(player: SimPlayer, gold: Int, xp: Int) {
-        val updated = player.copy(
+    private fun reward(player: SimPlayer, gold: Int, xp: Int, progress: SimPlayer = player) {
+        val updated = progress.copy(
             gold = (player.gold.toLong() + gold).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             xp = (player.xp + xp).coerceAtMost(Leveling.xpForLevel(Leveling.MAX_LEVEL)),
         )
@@ -306,8 +446,11 @@ class GameWorld(
 
     /** Купить товар у торговца: золото списывается, предмет кладётся в инвентарь (и в базу). */
     @Transactional
-    fun buy(playerId: Long, itemId: Long): Outcome {
+    fun buy(playerId: Long, itemId: Long, requestKey: String? = null): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
+        if (requestKey != null && purchaseRepo.existsById(PurchaseRequestKey(playerId, requestKey))) {
+            return Outcome.Ok(snapshot(playerId))
+        }
         if (player.isDead) return Outcome.Refused("Player is dead")
         val item = shopItems().find { it.id == itemId } ?: return Outcome.Refused("Unknown item")
         if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
@@ -320,6 +463,9 @@ class GameWorld(
         updateMaxHp(player)
         player.hp += player.maxHp - previousMaxHp
         saveProgress(player)
+        if (requestKey != null) {
+            purchaseRepo.save(PurchaseRequest(PurchaseRequestKey(playerId, requestKey), item.id))
+        }
         return Outcome.Ok(snapshot(playerId))
     }
 
@@ -332,7 +478,9 @@ class GameWorld(
         if (!GameItems.isConsumable(item.type)) return Outcome.Refused("Item is not consumable")
 
         takeItem(playerId, invId)
-        player.hp += minOf(player.maxHp - player.hp, GameItems.statsOf(item.type).heal)
+        val amount = minOf(player.maxHp - player.hp, GameItems.statsOf(item.type).heal)
+        player.hp += amount
+        if (amount > 0) record(player, CombatKind.HEAL, amount)
         saveProgress(player)
         return Outcome.Ok(snapshot(playerId))
     }
@@ -387,6 +535,11 @@ class GameWorld(
         playerRepo.save(dbPlayer.copy(
             gold = player.gold,
             xp = player.xp,
+            learnedSkills = player.adventure.learned,
+            wardrobe = player.wardrobe.code,
+            questStep = player.adventure.questStep,
+            questCount = player.adventure.questCount,
+            bellQuest = player.bellQuest, laboratory = player.laboratory,
             level = player.level,
             hp = player.hp,
             x = player.x,
@@ -403,9 +556,12 @@ class GameWorld(
     // Вызывается под [locked]: и с тика, и перед командой, чтобы догнать часы тестов.
     internal fun updateWorld() {
         val now = clock()
+        val dt = adventureTick?.let { ((now - it) / 1_000_000_000.0).toFloat().coerceAtLeast(0f) } ?: 0f
+        adventureTick = now
+        for (player in players.values) player.adventure.tick(dt)
         dropExpired(now)
         respawnPlayers(now)
-        updateCreep(now)
+        updateCamp(now)
         pruneMovementLogs(now)
     }
 
@@ -415,14 +571,20 @@ class GameWorld(
         for (id in stale) leave(id)
     }
 
-    private fun updateCreep(now: Long) {
+    private fun updateCamp(now: Long) {
         val dt = lastTickAt?.let { ((now - it) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT) } ?: 0f
         lastTickAt = now
+        for (creep in creeps) updateCreep(creep, now, dt)
+    }
+
+    private fun updateCreep(creep: SimCreep, now: Long, dt: Float) {
         if (creep.isDead) {
             if (now - creep.diedAt >= CREEP_RESPAWN_NANOS) {
-                creep.hp = CREEP_HP
-                creep.x = CREEP_SPAWN_X
-                creep.z = CREEP_SPAWN_Z
+                creep.hp = CreepCamp.HP
+                creep.navigation.reset()
+                creep.strikeAt = null
+                creep.x = creep.slot.x
+                creep.z = creep.slot.z
                 creep.yaw = 0f
                 creep.lastAttackAt = null
             }
@@ -430,43 +592,67 @@ class GameWorld(
         }
         if (dt == 0f) return
 
-        val target = players.values.asSequence()
-            .filter { !it.isDead && sessionIsActive(it, now) }
-            .map { it to distanceTo(it, creep.x, 0f, creep.z) }
-            .filter { (_, distance) -> distance <= CREEP_CHASE_RANGE * CREEP_CHASE_RANGE }
-            .minByOrNull { (_, distance) -> distance }
-        val (player, distance) = target ?: run {
-            moveCreep(CREEP_SPAWN_X, CREEP_SPAWN_Z, CREEP_SPEED * dt)
+        creep.strikeAt?.let { deadline ->
+            if (now >= deadline) {
+                creep.strikeAt = null
+                creep.lastAttackAt = now
+                val victim = players[creep.victim]
+                if (victim != null && !victim.isDead && sessionIsActive(victim,now) &&
+                    distanceTo(victim,creep.x,Terrain.walkingHeight(creep.x,creep.z),creep.z) <= 1.7f*1.7f &&
+                    creep.navigation.canReach(creep.x,creep.z,victim.x,victim.z))
+                    damagePlayer(victim,creep,now,heavy = true)
+            }
             return
         }
-        if (distance <= CREEP_ATTACK_RANGE * CREEP_ATTACK_RANGE) {
+        val target = players.values.asSequence()
+            .filter { !it.isDead && sessionIsActive(it, now) }
+            .map { it to distanceTo(it, creep.x, Terrain.walkingHeight(creep.x, creep.z), creep.z) }
+            .filter { (target, distance) -> distance <= target.wardrobe.detectionRange * target.wardrobe.detectionRange }
+            .minByOrNull { (_, distance) -> distance }
+        val (player, distance) = target ?: run {
+            moveCreep(creep, creep.slot.x, creep.slot.z, CREEP_SPEED * dt)
+            return
+        }
+        if (distance <= CREEP_ATTACK_RANGE * CREEP_ATTACK_RANGE &&
+            creep.navigation.canReach(creep.x,creep.z,player.x,player.z)) {
             if (creep.lastAttackAt?.let { now - it < CREEP_ATTACK_COOLDOWN_NANOS } != true) {
-                damagePlayer(player, now)
-                creep.lastAttackAt = now
+                if (creep.slot.id == Laboratory.GUARDIAN) {
+                    creep.victim = player.id
+                    creep.strikeAt = now + 750_000_000L
+                    creep.yaw = atan2(player.x-creep.x,creep.z-player.z)
+                } else {
+                    damagePlayer(player, creep, now)
+                    creep.lastAttackAt = now
+                }
             }
         } else {
-            moveCreep(player.x, player.z, CREEP_SPEED * dt)
+            moveCreep(creep, player.x, player.z, CREEP_SPEED * dt)
         }
     }
 
-    private fun moveCreep(x: Float, z: Float, maxStep: Float) {
-        val dx = x - creep.x
-        val dz = z - creep.z
-        val distance = sqrt(dx * dx + dz * dz)
-        if (distance == 0f) return
-        val fraction = minOf(1f, maxStep / distance)
-        creep.x += dx * fraction
-        creep.z += dz * fraction
-        creep.yaw = atan2(dx, -dz)
+    private fun moveCreep(creep: SimCreep, x: Float, z: Float, maxStep: Float) {
+        val (nextX,nextZ) = creep.navigation.step(creep.x,creep.z,x,z,maxStep)
+        if (nextX != creep.x || nextZ != creep.z) creep.yaw = atan2(nextX-creep.x,creep.z-nextZ)
+        creep.x = nextX
+        creep.z = nextZ
     }
 
-    private fun damagePlayer(player: SimPlayer, now: Long) {
-        val damage = maxOf(1, CREEP_ATTACK_DAMAGE - itemBonuses(player.id).defense)
-        val hp = (player.hp - damage).coerceAtLeast(0)
+    private fun damagePlayer(player: SimPlayer, creep: SimCreep, now: Long, heavy: Boolean = false) {
+        val damage = maxOf(1, (if (heavy) 18 else CREEP_ATTACK_DAMAGE) - itemBonuses(player.id).defense - player.wardrobe.protection -
+            player.adventure.passive(Skill.GUARD))
+        val blocked = if (!heavy && player.blocking(now))
+            WorldRules.blockedDamage(damage, player.yaw, creep.x-player.x, creep.z-player.z) else 0
+        val absorbed = blocked + player.adventure.absorb(damage - blocked)
+        if (absorbed > 0) record(player, CombatKind.ABSORBED, absorbed, y = player.y + 1.75f)
+        val dealt = minOf(player.hp, damage - absorbed)
+        if (dealt == 0) return
+        record(player, CombatKind.HURT, dealt)
+        val hp = player.hp - dealt
         saveProgress(player.copy(hp = hp))
         player.hp = hp
         if (hp == 0) {
             player.isDead = true
+            player.guardAt = null
             player.diedAt = now
             player.respawnTimer = Leveling.RESPAWN_SECONDS
         }
@@ -494,8 +680,10 @@ class GameWorld(
                 player.y = 0f
                 player.z = 0f
                 player.updatedAt = now
+                player.poseBudget = WorldCollision.PoseBudget()
                 player.lastAttackAt = null
                 player.respawnCount++
+                player.adventure.resetOnRespawn()
             }
         }
     }
@@ -536,6 +724,13 @@ class GameWorld(
         this.clock = clock
     }
 
+    /** Память процесса пропала, база — нет. Так тест изображает аварийную остановку. */
+    internal fun discardMemoryForTest() {
+        players.clear()
+        inventories.clear()
+        sessionByPlayer.clear()
+    }
+
     internal fun snapshot(selfId: Long) = WorldSnapshot(
         selfId = selfId,
         players = players.values.map { player ->
@@ -546,24 +741,39 @@ class GameWorld(
                 gold = player.gold, xp = player.xp, level = player.level,
                 isDead = player.isDead, respawnTimer = player.respawnTimer,
                 respawnCount = player.respawnCount,
+                wardrobe = player.wardrobe,
+                blocking = player.blocking(clock()),
+                bellQuest = player.bellQuest, laboratory = player.laboratory,
             )
         },
-        entities = listOf(EntitySnapshot(
-            id = CREEP_ID,
-            x = creep.x, y = 0f, z = creep.z, yaw = creep.yaw,
-            type = WorldRules.CREEP_TYPE,
-            hp = creep.hp, maxHp = CREEP_HP,
-            isDead = creep.isDead,
-        )),
+        entities = creeps.map { creep ->
+            EntitySnapshot(
+                id = creep.slot.id,
+                x = creep.x, y = Terrain.walkingHeight(creep.x, creep.z), z = creep.z, yaw = creep.yaw,
+                type = WorldRules.CREEP_TYPE,
+                hp = creep.hp, maxHp = CreepCamp.HP,
+                isDead = creep.isDead,
+                windup = creep.strikeAt != null && !creep.isDead,
+            )
+        },
         chests = listOf(chest),
         // Каталог лавки — всем, инвентарь — только тому, кто спросил
         shop = shopItems().map { ShopEntry(it.id, it.type, it.name, it.price) },
         inventory = inventories[selfId]?.map { InventoryEntry(it.id, it.itemId) } ?: emptyList(),
+        adventure = players[selfId]?.let { it.adventure.snapshot(it.level) },
+        combat = players[selfId]?.combat?.toList().orEmpty(),
     )
 
     private class SimItem(val id: Long, val itemId: Long, val type: String)
 
     private class SimShopItem(val id: Long, val type: String, val name: String, val price: Int)
+
+    private fun SimPlayer.consumeMovementTime(now: Long): Float {
+        val elapsed = now - updatedAt
+        if (elapsed <= 0) return 0f
+        updatedAt = now
+        return (elapsed / 1_000_000_000.0).toFloat().coerceAtMost(WorldCollision.POSE_BUDGET_SECONDS)
+    }
 
     private data class SimPlayer(
         val id: Long,
@@ -572,6 +782,7 @@ class GameWorld(
         var z: Float,
         var yaw: Float,
         var updatedAt: Long,
+        var poseBudget: WorldCollision.PoseBudget = WorldCollision.PoseBudget(),
         var lastSeenAt: Long,
         var hp: Int,
         var maxHp: Int,
@@ -583,20 +794,31 @@ class GameWorld(
         var diedAt: Long,
         var lastAttackAt: Long? = null,
         var respawnCount: Int = 0,
-    )
+        val adventure: AdventureState = AdventureState(),
+        var wardrobe: Wardrobe = Wardrobe(),
+        val combat: ArrayDeque<CombatEvent> = ArrayDeque(),
+        var focusHits: Int = 0,
+        var guardAt: Long? = null,
+        var laboratory: Int = 0,
+        var bellQuest: Int = 0,
+    ) {
+        fun blocking(now: Long) = !isDead && guardAt?.let { now - it in 0L..650_000_000L } == true
+    }
 
-    private class SimCreep {
-        var x = CREEP_SPAWN_X
-        var z = CREEP_SPAWN_Z
+    private class SimCreep(val slot: CreepCamp.Spawn) {
+        val navigation = CreepNavigation()
+        var x = slot.x
+        var z = slot.z
         var yaw = 0f
-        var hp = CREEP_HP
+        var hp = CreepCamp.HP
         val isDead get() = hp == 0
         var lastAttackAt: Long? = null
         var diedAt = 0L
+        var strikeAt: Long? = null
+        var victim = 0L
     }
 
     private companion object {
-        const val SPEED = 3f
         const val TURN_SPEED = 1.5f
         const val MAX_DT = 0.1f
         const val SESSION_TIMEOUT_NANOS = 30_000_000_000L
@@ -607,16 +829,11 @@ class GameWorld(
         const val ATTACK_RANGE = 2.0f
         val ATTACK_COOLDOWN_NANOS = (WorldRules.ATTACK_COOLDOWN * 1_000_000_000L).toLong()
 
-        const val CREEP_ID = 1000L
-        const val CREEP_SPAWN_X = 8f
-        const val CREEP_SPAWN_Z = 5f
         const val CREEP_SPEED = 2.5f
-        const val CREEP_CHASE_RANGE = 8f
-        const val CREEP_HP = 80
         const val CREEP_ATTACK_DAMAGE = 10
         const val CREEP_ATTACK_RANGE = 1.5f
         const val CREEP_ATTACK_COOLDOWN_NANOS = 1_000_000_000L
-        const val CREEP_RESPAWN_NANOS = 20_000_000_000L
+        const val CREEP_RESPAWN_NANOS = CreepCamp.RESPAWN_SECONDS * 1_000_000_000L
         const val CREEP_GOLD_REWARD = 15
         const val CREEP_XP_REWARD = 25
         const val CHEST_GOLD_REWARD = 50

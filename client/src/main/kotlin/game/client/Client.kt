@@ -13,27 +13,34 @@ fun main(args: Array<String>) {
     )
     // Токен сессии выдаёт лаунчер после входа; клиент, запущенный без него, входит гостем
     val token = options.token ?: System.getenv("GAME_TOKEN")?.takeIf { it.isNotBlank() }
-    val connection = connect(endpoint, token)
-    val link = connection.link
-    if (link == null) {
-        // Без сервера игра остаётся играбельной: мир и физика локальные
-        check(!options.headless) { "Server is unavailable at $endpoint: ${connection.reason}" }
-        GameWindow(null).run()
-        return
-    }
-    try {
-        val joined = link.snapshot
-        if (options.headless) {
-            println(GameProtocol.encodeSnapshot(joined))
+    if (options.headless) {
+        val connection = connect(endpoint, token)
+        val link = checkNotNull(connection.link) { "Server is unavailable at $endpoint: ${connection.reason}" }
+        link.use {
+            println(GameProtocol.encodeSnapshot(link.snapshot))
             Thread.sleep(100)
             println(GameProtocol.encodeSnapshot(link.move(1, 0, 0)))
             println(GameProtocol.encodeSnapshot(link.reportPose(1.25f, 0.5f, -2.5f, 1.5f)))
-            return
         }
-        link.startSync()
-        GameWindow(link).run()
-    } finally {
-        link.close()
+        return
+    }
+
+    var mainMenu = false
+    val graphics = GraphicsOptions()
+    while (true) {
+        val link = if (mainMenu) null else connect(endpoint, token).link
+        val window = GameWindow(link, mainMenu, graphics)
+        val destination = try {
+            link?.startSync()
+            window.run()
+        } finally {
+            link?.close()
+        }
+        when (destination) {
+            GameWindow.Destination.EXIT -> return
+            GameWindow.Destination.MAIN_MENU -> mainMenu = true
+            GameWindow.Destination.PLAY -> mainMenu = false
+        }
     }
 }
 

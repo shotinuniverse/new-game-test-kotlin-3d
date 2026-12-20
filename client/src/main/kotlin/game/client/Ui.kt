@@ -23,9 +23,9 @@ object Ui {
         (32..126).forEach { append(it.toChar()) }
         append("АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
         append("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
-        append("—–…«»№±×")
+        append("—–…«»№±×•")
     }
-    private const val MAX_CODE = 0x500
+    private val MAX_CODE = charset.maxOf { it.code } + 1
 
     private var texture = 0
     private var cellW = 0
@@ -36,6 +36,11 @@ object Ui {
     private val advance = IntArray(MAX_CODE)
 
     /** Создаёт атлас. Вызывается на потоке OpenGL после создания контекста. */
+    fun dispose() {
+        if (texture != 0) glDeleteTextures(texture)
+        texture = 0
+    }
+
     fun init() {
         if (texture != 0) return
 

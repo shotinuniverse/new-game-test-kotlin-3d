@@ -49,22 +49,32 @@ class Updater(private val install: Install, private val api: GameApi) {
      */
     fun install(manifest: UpdateManifest, progress: (done: Long, total: Long) -> Unit) {
         val version = manifest.version
-        val staging = install.versionsDir.resolve("$version.part")
+        require(UpdateManifest.SAFE_NAME.matches(version) && !version.endsWith('.')) { "Недопустимая версия" }
         val target = install.versionsDir.resolve(version)
-        // Остаток прежней попытки: рабочей версией каталог быть не может — её не переустанавливают
-        deleteQuietly(staging)
-        deleteQuietly(target)
         Files.createDirectories(install.versionsDir)
-        val archive = install.versionsDir.resolve("$version.download")
+        val work = Files.createTempDirectory(install.versionsDir, ".update-")
+        val staging = work.resolve("new")
+        val archive = work.resolve("bundle.zip")
+        val previous = work.resolve("previous")
         try {
             download(manifest, archive, progress)
             extract(archive, version, staging)
             Files.writeString(staging.resolve(Install.BUILD), manifest.sha256.lowercase())
-            replace(staging, target)
-            install.activate(version)
+            // При повторной публикации номера не трогаем старую сборку до полной проверки.
+            if (Files.exists(target)) Files.move(target, previous)
+            try {
+                Files.move(staging, target)
+                install.activate(version)
+            } catch (error: IOException) {
+                if (Files.exists(previous)) {
+                    if (Files.exists(target)) Files.move(target, staging)
+                    Files.move(previous, target)
+                }
+                throw error
+            }
+            deleteQuietly(previous)
         } finally {
-            deleteQuietly(archive)
-            deleteQuietly(staging)
+            if (!Files.exists(previous)) deleteQuietly(work)
         }
     }
 

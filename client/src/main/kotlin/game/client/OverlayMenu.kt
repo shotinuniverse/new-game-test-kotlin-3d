@@ -1,161 +1,94 @@
 package game.client
 
-import org.lwjgl.glfw.GLFW.*
+import org.lwjgl.opengl.GL11.*
 
-/**
- * Оверлей-меню, открываемое по ESC.
- * Содержит кнопки: продолжить, настройки, выход.
- * В режиме настроек — переключение fullscreen.
- */
-class OverlayMenu(
-    private val onClose: () -> Unit,
-    private val onSettings: () -> Unit,
+internal class OverlayMenu(
+    private val mainMenu: Boolean,
+    private val onContinue: () -> Unit,
+    private val onReturnToMenu: () -> Unit,
     private val onExit: () -> Unit,
+    private val graphics: GraphicsOptions,
+    private val onChangeResolution: () -> Unit,
     private val onToggleFullscreen: () -> Unit,
 ) {
-    enum class Mode { MAIN, SETTINGS }
-    private var mode = Mode.MAIN
+    private var settingsOpen = false
 
-    private class Button(val label: String, val action: () -> Unit)
-    private class Setting(val label: String, val value: String, val action: () -> Unit)
+    private data class Button(val label: String, val action: () -> Unit)
 
-    private val mainButtons = listOf(
-        Button("Продолжить", { mode = Mode.MAIN; onClose() }),
-        Button("Настройки", { mode = Mode.SETTINGS }),
-        Button("Выход из игры", { onExit() }),
-    )
-
-    private var fullscreenValue = "ВКЛ"
-
-    private val settings: List<Setting>
-        get() = listOf(
-            Setting("Полноэкранный режим", "ВКЛ") {
-                fullscreenValue = "ВЫКЛ"
-                onToggleFullscreen()
-            },
-            Setting("Полноэкранный режим", "ВЫКЛ") {
-                fullscreenValue = "ВКЛ"
-                onToggleFullscreen()
-            },
-        )
-
-    /** Отрисовка оверлея. Возвращает true, если клик был обработан. */
-    fun draw(w: Float, h: Float, mouseX: Float, mouseY: Float): Boolean {
-        // Затемнение фона
-        Ui.rect(0f, 0f, w, h, 0f, 0f, 0f, 0.6f)
-
-        val menuWidth = 360f
-        val menuHeight = if (mode == Mode.MAIN) 280f else 200f
-        val menuX = w / 2f - menuWidth / 2f
-        val menuY = h / 2f - menuHeight / 2f
-
-        // Фон меню
-        Ui.rect(menuX, menuY, menuWidth, menuHeight, 0.05f, 0.07f, 0.1f, 0.95f)
-        Ui.frame(menuX, menuY, menuWidth, menuHeight, 0.5f, 0.6f, 0.8f, 0.9f)
-
-        // Заголовок
-        val title = if (mode == Mode.MAIN) "Меню" else "Настройки"
-        Ui.text(title, menuX + 20f, menuY + 16f, 28f, 1f, 1f, 1f)
-
-        if (mode == Mode.MAIN) {
-            // Кнопки
-            val buttonWidth = menuWidth - 60f
-            val buttonHeight = 44f
-            val startY = menuY + 60f
-            val spacing = 16f
-
-            mainButtons.forEachIndexed { index, button ->
-                val btnY = startY + index * (buttonHeight + spacing)
-                val isHovered = mouseX in menuX + 30f..menuX + 30f + buttonWidth &&
-                                mouseY in btnY..btnY + buttonHeight
-
-                // Фон кнопки
-                val (r, g, b) = if (isHovered) Triple(0.2f, 0.3f, 0.45f) else Triple(0.12f, 0.16f, 0.23f)
-                Ui.rect(menuX + 30f, btnY, buttonWidth, buttonHeight, r, g, b, 0.95f)
-
-                if (isHovered) {
-                    Ui.frame(menuX + 30f, btnY, buttonWidth, buttonHeight, 0.5f, 0.6f, 0.8f, 0.8f)
-                }
-
-                // Текст
-                Ui.text(button.label, menuX + 30f + buttonWidth / 2f - Ui.textWidth(button.label, 18f) / 2f,
-                    btnY + 12f, 18f, 1f, 1f, 1f)
-            }
+    private val buttons: List<Button>
+        get() = if (settingsOpen) {
+            val mode = if (graphics.fullscreen) "ВКЛ" else "ВЫКЛ"
+            val resolution = graphics.resolution?.toString() ?: "Авто"
+            val sensitivity = (graphics.sensitivity * 100).toInt()
+            listOf(
+                Button("Полноэкранный режим: $mode", onToggleFullscreen),
+                Button("Разрешение: $resolution", onChangeResolution),
+                Button("Чувствительность: $sensitivity%", graphics::nextSensitivity),
+                Button("Назад") { settingsOpen = false },
+            )
         } else {
-            // Настройки — переключение fullscreen
-            val currentSettings = settings
-            val settingWidth = menuWidth - 60f
-            val settingHeight = 50f
-            val startY = menuY + 60f
-
-            currentSettings.forEachIndexed { index, setting ->
-                val setY = startY + index * (settingHeight + 12f)
-                val isHovered = mouseX in menuX + 30f..menuX + 30f + settingWidth &&
-                                mouseY in setY..setY + settingHeight
-
-                Ui.rect(menuX + 30f, setY, settingWidth, settingHeight,
-                    if (isHovered) 0.15f else 0.1f,
-                    if (isHovered) 0.2f else 0.15f,
-                    if (isHovered) 0.3f else 0.22f, 0.95f)
-
-                Ui.text(setting.label, menuX + 40f, setY + 14f, 17f, 0.8f, 0.85f, 1f)
-                Ui.text(setting.value, menuX + 30f + settingWidth - 80f, setY + 14f, 17f,
-                    if (setting.value == "ВКЛ") 0.3f else 0.9f,
-                    if (setting.value == "ВКЛ") 0.9f else 0.8f,
-                    if (setting.value == "ВКЛ") 0.3f else 0.8f)
+            buildList {
+                add(Button(if (mainMenu) "Играть" else "Продолжить", onContinue))
+                add(Button("Настройки") { settingsOpen = true })
+                if (!mainMenu) add(Button("Выйти в меню", onReturnToMenu))
+                add(Button("Выход", onExit))
             }
-
-            // Подсказка
-            Ui.text("Нажмите на режим для переключения", menuX + 30f, menuY + menuHeight - 30f, 14f, 0.6f, 0.6f, 0.7f)
         }
 
-        // Возвращаем true если клик был по меню
-        return mouseX in menuX..menuX + menuWidth && mouseY in menuY..menuY + menuHeight
+    fun escape() {
+        when {
+            settingsOpen -> settingsOpen = false
+            mainMenu -> onExit()
+            else -> onContinue()
+        }
     }
 
-    /** Обработка клика. Возвращает true если действие выполнено. */
-    fun handleClick(mouseX: Float, mouseY: Float): Boolean {
-        val menuWidth = 360f
-        val menuHeight = if (mode == Mode.MAIN) 280f else 200f
-        val w = 960f // window width assumed
-        val menuX = w / 2f - menuWidth / 2f
-        val menuY = w / 2f - menuHeight / 2f // should be h/2 but using w for simplicity
+    private fun scale(w: Float, h: Float) = minOf(1.25f, w / 680f, h / 500f)
+    private fun top(h: Float, count: Int, scale: Float) = (h - (122f + count * 57f) * scale) / 2f
 
-        if (mouseX !in menuX..menuX + menuWidth || mouseY !in menuY..menuY + menuHeight) {
-            return false
-        }
-
-        if (mode == Mode.MAIN) {
-            val buttonWidth = menuWidth - 60f
-            val buttonHeight = 44f
-            val startY = menuY + 60f
-            val spacing = 16f
-
-            mainButtons.forEachIndexed { index, button ->
-                val btnY = startY + index * (buttonHeight + spacing)
-                if (mouseX in menuX + 30f..menuX + 30f + buttonWidth && mouseY in btnY..btnY + buttonHeight) {
-                    button.action()
-                    return true
-                }
-            }
-        } else {
-            val currentSettings = settings
-            val settingWidth = menuWidth - 60f
-            val settingHeight = 50f
-            val startY = menuY + 60f
-
-            currentSettings.forEachIndexed { index, setting ->
-                val setY = startY + index * (settingHeight + 12f)
-                if (mouseX in menuX + 30f..menuX + 30f + settingWidth && mouseY in setY..setY + settingHeight) {
-                    setting.action()
-                    return true
-                }
-            }
-        }
-
-        return false
+    private fun rowAt(w: Float, h: Float, x: Float, y: Float, count: Int): Int {
+        val k = scale(w,h)
+        if (x !in w*0.074f..(w*0.074f + 320f*k)) return -1
+        val offset = (y - top(h,count,k))/k - 112f
+        return if (offset >= 0f && offset % 57f < 46f) (offset/57f).toInt() else -1
     }
 
-    fun isShowing(): Boolean = true // always showing when active
-    fun isSettings(): Boolean = mode == Mode.SETTINGS
+    fun draw(w: Float, h: Float, mouseX: Float, mouseY: Float) {
+        val rows = buttons
+        val k = scale(w,h)
+        val x = w*0.074f
+        val y = top(h,rows.size,k)
+        val selected = rowAt(w,h,mouseX,mouseY,rows.size)
+        if (!mainMenu) Ui.rect(0f,0f,w,h,0.02f,0.015f,0.03f,0.47f)
+        glBegin(GL_QUAD_STRIP)
+        for (i in 0..16) {
+            val fraction = i/16f
+            glColor4f(0.028f,0.022f,0.039f,0.98f*(1f-fraction)*(1f-fraction))
+            glVertex2f(w*fraction,0f)
+            glVertex2f(w*fraction,h)
+        }
+        glEnd()
+        val title = when {
+            settingsOpen -> "Настройки"
+            mainMenu -> "Туманные земли"
+            else -> "Пауза"
+        }
+        Ui.text(if (mainMenu) "Г Л А В Н О Е   М Е Н Ю" else "Т У М А Н Н Ы Е   З Е М Л И",
+            x,y,12f*k,0.91f,0.71f,0.43f)
+        Ui.text(title,x,y+23f*k,36f*k,1f,0.93f,0.8f)
+        Ui.rect(x,y+85f*k,320f*k,k,0.86f,0.63f,0.34f,0.65f)
+        rows.forEachIndexed { i, button ->
+            val ry = y + (112f + 57f*i)*k
+            val hot = selected == i
+            Ui.rect(x,ry,320f*k,46f*k,if (hot) 0.36f else 0.065f,0.055f,0.078f,0.88f)
+            if (hot) Ui.frame(x,ry,320f*k,46f*k,0.93f,0.73f,0.45f,0.85f)
+            Ui.rect(x,ry,3f*k,46f*k,0.92f,0.7f,0.37f,if (hot || i == 0) 1f else 0.28f)
+            Ui.text(button.label,x+(if (hot) 25f else 18f)*k,ry+12f*k,18f*k,1f,0.94f,0.84f)
+        }
+    }
+
+    fun click(w: Float, h: Float, mouseX: Float, mouseY: Float) {
+        val rows = buttons
+        rows.getOrNull(rowAt(w,h,mouseX,mouseY,rows.size))?.action?.invoke()
+    }
 }

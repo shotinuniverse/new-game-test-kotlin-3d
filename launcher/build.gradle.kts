@@ -99,6 +99,7 @@ val publishUpdate by tasks.registering {
         println("The launcher takes it from ${updates.resolve("manifest.txt")}")
         if (installDir != null) {
             unpack(archive, installDir)
+            installDir.resolve("versions/$version/build.sha256").writeText(sha256)
             println("Installed to ${installDir.resolve("launcher.bat")}")
         }
     }

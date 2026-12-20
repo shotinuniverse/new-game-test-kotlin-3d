@@ -7,6 +7,56 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WorldCollisionTest {
+    @Test fun spatialIndexIncludesEveryPotentialOverlap() {
+        for (solid in WorldCollision.obstacles) {
+            for (x in listOf(solid.minX - 0.2f, solid.x, solid.maxX + 0.2f)) {
+                for (z in listOf(solid.minZ - 0.2f, solid.z, solid.maxZ + 0.2f)) {
+                    assertTrue(solid in WorldCollision.nearbyObstacles(x, z))
+                }
+            }
+        }
+    }
+
+    @Test fun riverFeedsLakeAndPierStaysDry() {
+        for (x in -Terrain.EXTENT..-14) {
+            assertTrue(Terrain.height(x.toFloat(),Terrain.riverZ(x.toFloat())) < Terrain.WATER_LEVEL)
+        }
+        for (z in -18..-8) {
+            assertTrue(Terrain.walkingHeight(-3f,z.toFloat()) > Terrain.WATER_LEVEL)
+            assertFalse(WorldCollision.blocked(-3f,0.12f,z.toFloat()))
+        }
+    }
+
+    @Test
+    fun `lake has a walkable bed and trees block dry land away from spawn`() {
+        val depth = Terrain.WATER_LEVEL - Terrain.height(-6f, -16f)
+        assertTrue(depth in 0.5f..0.81f)
+        assertEquals(Terrain.Biome.WATER, Terrain.biome(-6, -16))
+        assertTrue(WorldCollision.trees.isNotEmpty())
+        for (tree in WorldCollision.trees) {
+            val y = Terrain.height(tree.x, tree.z)
+            assertTrue(y > Terrain.WATER_LEVEL)
+            assertTrue(tree.x * tree.x + tree.z * tree.z >= 81f)
+            assertTrue(WorldCollision.blocked(tree.x, y, tree.z))
+        }
+    }
+
+    @Test
+    fun `vertical allowance is bounded across ascent and descent`() {
+        for (rate in listOf(10, 30, 120)) {
+            val budget = WorldCollision.PoseBudget()
+            var y = 0f
+            repeat(rate / 2) {
+                y = WorldCollision.resolvePose(0f, y, 0f, 0f, 30f, 0f, 1f / rate, budget).second
+            }
+            assertEquals(WorldCollision.MAX_VERTICAL_SPEED / 2 + WorldCollision.POSE_SLACK, y, 0.001f)
+            repeat(rate / 2) {
+                y = WorldCollision.resolvePose(0f, y, 0f, 0f, 0f, 0f, 1f / rate, budget).second
+            }
+            assertEquals(WorldCollision.POSE_SLACK, y, 0.001f)
+        }
+    }
+
     @Test
     fun `spawn is free and the cubes stop a pose`() {
         assertFalse(WorldCollision.blocked(0f, 0f, 0f))

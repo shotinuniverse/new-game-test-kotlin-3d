@@ -2,6 +2,7 @@ package game.client
 
 import game.shared.Leveling
 import game.shared.PlayerSnapshot
+import game.shared.Terrain
 import game.shared.WorldCollision
 import game.shared.WorldRules
 import org.joml.Vector3f
@@ -11,6 +12,9 @@ import kotlin.math.sin
 class Player {
 
     companion object {
+        private val sceneryBoxes = (WorldCollision.trees + WorldCollision.tents + WorldCollision.buildingWalls + WorldCollision.townSolids).map {
+            CollisionBox(it.minX, it.maxX, it.minY, it.maxY, it.minZ, it.maxZ)
+        }
         const val PLAYER_WIDTH = 0.4f
         const val PLAYER_HEIGHT = 1.0f
         const val GRAVITY = -20f
@@ -36,6 +40,7 @@ class Player {
     var yaw = 0f
     var pitch = 0f
     var onGround: Boolean = false
+    var blocking = false
     var isCrouching = false
 
     // HP и прогрессия (правила уровня в Leveling)
@@ -57,15 +62,40 @@ class Player {
     private var levelUpEffectTime = 0f
 
     // Атака
-    var attackCooldown = 0f
-    private var isAttacking = false
-    private var attackAnimTime = 0f
-    private val ATTACK_ANIM_DURATION = 0.4f
+    internal val combo = SwordCombo()
+    val attackCooldown get() = combo.cooldown
 
     private var animTime = 0f
-    private var _lastInput = PlayerInput()
-    private val model = MinecraftModel()
-    private val swordModel = SwordModel()
+    private var landing = 0f
+    var crouchAmount = 0f
+        private set
+    var stamina = 100f
+        private set
+    var exhausted = false
+        private set
+    private var recoveryDelay = 0f
+    private var groundSpeed = 0f
+
+    private fun resetMovement() {
+        velocity.zero()
+        stamina = 100f
+        exhausted = false
+        recoveryDelay = 0f
+        groundSpeed = 0f
+    }
+    private val model = SkeletalModel()
+    var wardrobe by model::wardrobe
+
+    internal fun preview() {
+        model.reset()
+        model.rightArm.animRot.z = -0.23f
+        model.leftArm.animRot.z = 0.23f
+        model.draw()
+    }
+    private var remoteMotion = 0f
+    private var remoteVertical = 0f
+    private var remote = false
+    private var remoteTarget: PlayerSnapshot? = null
     private var jumpQueued = false
 
     fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
@@ -84,11 +114,12 @@ class Player {
      * Выполняет атаку по ближайшим крипам.
      * Возвращает список нанесённого урона по каждому крипy.
      */
-    fun attack(entities: List<game.client.CombatEntity>): List<Pair<game.client.CombatEntity, Int>> {
-        if (!swingSword()) return emptyList()
+    internal fun attack(entities: List<CombatEntity>, critical: Boolean = false): List<Pair<CombatEntity, Int>> {
+        if (isDead || blocking) return emptyList()
 
         // Урон растёт с уровнем и от предметов (меч, кольцо)
-        val damage = Leveling.attackDamage(level) + damageBonus
+        val baseDamage = Leveling.attackDamage(level) + damageBonus
+        val damage = if (critical) baseDamage + baseDamage / 2 else baseDamage
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -97,9 +128,9 @@ class Player {
             val dz = entity.position.z - position.z
             val dist = kotlin.math.sqrt(dx * dx + dz * dz)
             if (dist <= ATTACK_RANGE) {
-                entity.hp -= damage
-                if (entity.hp < 0) entity.hp = 0
-                hits.add(entity to damage)
+                val dealt = minOf(entity.hp, damage)
+                entity.hp -= dealt
+                hits.add(entity to dealt)
                 if (entity.hp <= 0) {
                     entity.isDead = true
                     entity.deathTime = 0f
@@ -111,16 +142,9 @@ class Player {
         return hits
     }
 
-    fun swingSword(): Boolean {
-        if (isDead || attackCooldown > 0f) return false
-        isAttacking = true
-        attackAnimTime = 0f
-        attackCooldown = ATTACK_COOLDOWN
-        return true
-    }
 
     /** Начисляет опыт; каждый новый уровень повышает здоровье и полностью лечит. */
-    private fun gainXp(amount: Int) {
+    internal fun gainXp(amount: Int) {
         xp = minOf(xp + amount, Leveling.xpForLevel(Leveling.MAX_LEVEL))
         val newLevel = Leveling.levelForXp(xp)
         if (newLevel > level) {
@@ -131,20 +155,39 @@ class Player {
         }
     }
 
-    fun adopt(saved: PlayerSnapshot) {
+    fun initializeLocal(saved: PlayerSnapshot) {
         applyServerState(saved)
         adoptPose(saved)
     }
 
+    fun adopt(saved: PlayerSnapshot) {
+        val previous = remoteTarget
+        val snap = previous == null || saved.respawnCount != respawnCount || saved.isDead != isDead
+        remote = true
+        blocking = saved.blocking
+        val dx = saved.x - (previous?.x ?: saved.x)
+        val dz = saved.z - (previous?.z ?: saved.z)
+        val dy = saved.y - (previous?.y ?: saved.y)
+        if (dx * dx + dz * dz > 0.0001f) remoteMotion = 0.18f
+        if (kotlin.math.abs(dy) > 0.01f) remoteVertical = kotlin.math.sign(dy) * 0.13f
+        applyServerState(saved)
+        remoteTarget = saved
+        if (snap) {
+            adoptPose(saved)
+            remoteMotion = 0f
+            remoteVertical = 0f
+        }
+    }
+
     fun applyServerState(saved: PlayerSnapshot) {
+        wardrobe = saved.wardrobe
         if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
         if (saved.respawnCount != respawnCount || (saved.isDead && !isDead)) {
             adoptPose(saved)
-            velocity.zero()
+            resetMovement()
             onGround = false
             jumpQueued = false
-            attackCooldown = 0f
-            isAttacking = false
+            combo.reset()
         }
         level = saved.level
         maxHp = saved.maxHp
@@ -176,8 +219,9 @@ class Player {
     }
 
     /** Урон по игроку: защита гасит его, но удар всегда снимает хотя бы 1. Возвращает снятое. */
-    fun takeDamage(raw: Int): Int {
-        val dealt = maxOf(1, raw - defense)
+    fun takeDamage(raw: Int, extraDefense: Int = 0, absorb: (Int) -> Int = { 0 }): Int {
+        val reduced = maxOf(1, raw - defense - extraDefense - wardrobe.protection)
+        val dealt = minOf(hp, reduced - absorb(reduced))
         hp = maxOf(0, hp - dealt)
         return dealt
     }
@@ -214,7 +258,7 @@ class Player {
                 isDead = false
                 hp = maxHp
                 position.set(0f, 10f, 0f)
-                velocity.set(0f, 0f, 0f)
+                resetMovement()
                 respawnTimer = 0f
             }
         } else {
@@ -223,21 +267,23 @@ class Player {
     }
 
     fun updateAnimations(dt: Float) {
-        attackCooldown = (attackCooldown - dt).coerceAtLeast(0f)
-        levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
-        if (isAttacking) {
-            attackAnimTime += dt
-            if (attackAnimTime >= ATTACK_ANIM_DURATION) {
-                isAttacking = false
-                attackAnimTime = 0f
+        if (remote) {
+            remoteTarget?.let { target ->
+                val weight = 1f - kotlin.math.exp(-18f * dt)
+                position.lerp(Vector3f(target.x,target.y,target.z),weight)
+                val delta = target.yaw - yaw
+                yaw += kotlin.math.atan2(kotlin.math.sin(delta),kotlin.math.cos(delta))*weight
             }
+            remoteMotion = (remoteMotion - dt).coerceAtLeast(0f)
+            remoteVertical = (remoteVertical - dt * kotlin.math.sign(remoteVertical)).let {
+                if (it * remoteVertical > 0f) it else 0f
+            }
+            animTime += dt * if (remoteMotion > 0f) 1.6f else 1f
         }
+        levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
     }
 
-    fun getAttackAnimProgress(): Float {
-        if (!isAttacking) return 0f
-        return attackAnimTime / ATTACK_ANIM_DURATION
-    }
+    fun getAttackAnimProgress() = combo.progress
 
     /** Прогресс эффекта повышения уровня: 0 — эффекта нет, дальше 0..1. */
     fun getLevelUpEffectProgress(): Float =
@@ -261,35 +307,45 @@ class Player {
         return result
     }
 
-    fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>) {
-        _lastInput = input
-        val interactableBoxes = interactables.map { it.collisionBox }
+    fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>, churchOpen: Boolean = true) {
+        val wasAirborne = !onGround && velocity.y < -2f
+        val allSolids = interactables.map { it.collisionBox } + sceneryBoxes +
+            if (churchOpen) emptyList() else listOf(ChurchDoors.closedBox)
         val modelBB = ModelRenderer.getBoundingBox()
-        val allSolids: List<CollisionBox> = Chunk.solidChunks.toList() + interactableBoxes
 
-        val forward = if (input.forward) 1f else 0f - if (input.backward) 1f else 0f
-        val sideways = if (input.right) 1f else 0f - if (input.left) 1f else 0f
-
+        val forward = input.forward.compareTo(input.backward).toFloat()
+        val sideways = input.right.compareTo(input.left).toFloat()
+        val sprint = input.sprint && forward > 0f && !isCrouching && !blocking && !exhausted
+        val speed = when {
+            isCrouching -> MOVE_SPEED * 0.4f
+            sprint -> MOVE_SPEED * SPRINT_MULTIPLIER
+            forward < 0f || blocking -> MOVE_SPEED * 0.75f
+            else -> MOVE_SPEED
+        }
+        val scale = speed / kotlin.math.hypot(forward,sideways).coerceAtLeast(1f)
         val sinYaw = kotlin.math.sin(yaw)
         val cosYaw = kotlin.math.cos(yaw)
-
-        // Бег: умножаем скорость если зажата Shift
-        val speed = if (input.sprint) MOVE_SPEED * SPRINT_MULTIPLIER else MOVE_SPEED
-
-        // Присед: зажата C
-        val crouchSpeedMultiplier = if (this.isCrouching) 0.4f else 1f
-
-        // Движение по земле чисто горизонтальное. Раньше forward умножался
-        // на cos(pitch): pitch копился от вертикальной мыши и на предельных
-        // углах cos -> 0, и персонаж «застывал» на месте без видимой причины.
-        val moveX = (sinYaw * forward - cosYaw * sideways) * speed * crouchSpeedMultiplier * dt
-        val moveZ = (-cosYaw * forward - sinYaw * sideways) * speed * crouchSpeedMultiplier * dt
+        val dx = (sinYaw * forward - cosYaw * sideways) * scale - velocity.x
+        val dz = (-cosYaw * forward - sinYaw * sideways) * scale - velocity.z
+        val acceleration = when {
+            !onGround -> 3f
+            speed < groundSpeed || forward == 0f && sideways == 0f -> 21f
+            else -> 12f
+        }
+        val change = (acceleration * dt / kotlin.math.hypot(dx,dz).coerceAtLeast(0.0001f)).coerceAtMost(1f)
+        velocity.x += dx * change
+        velocity.z += dz * change
+        val startX = position.x
+        val startZ = position.z
+        val moveX = velocity.x * dt
+        val moveZ = velocity.z * dt
 
         // --- X-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
-        val testX = position.x + moveX
+        val testX = (position.x + moveX).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+        val stepYForX = maxOf(position.y, Terrain.walkingHeight(testX, position.z) - modelBB.minY)
         var canMoveX = true
         for (solid in allSolids) {
-            if (bbCollides3D(testX, position.y, position.z, modelBB, solid)) {
+            if (bbCollides3D(testX, stepYForX, position.z, modelBB, solid)) {
                 canMoveX = false
                 break
             }
@@ -297,15 +353,31 @@ class Player {
         if (canMoveX) position.x = testX
 
         // --- Z-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
-        val testZ = position.z + moveZ
+        val testZ = (position.z + moveZ).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+        val stepYForZ = maxOf(position.y, Terrain.walkingHeight(position.x, testZ) - modelBB.minY)
         var canMoveZ = true
         for (solid in allSolids) {
-            if (bbCollides3D(position.x, position.y, testZ, modelBB, solid)) {
+            if (bbCollides3D(position.x, stepYForZ, testZ, modelBB, solid)) {
                 canMoveZ = false
                 break
             }
         }
         if (canMoveZ) position.z = testZ
+        if (!canMoveX || position.x == startX) velocity.x = 0f
+        if (!canMoveZ || position.z == startZ) velocity.z = 0f
+        groundSpeed = kotlin.math.hypot(position.x-startX,position.z-startZ) / dt.coerceAtLeast(0.00001f)
+        if (sprint && groundSpeed > MOVE_SPEED + 0.05f) {
+            stamina = (stamina - 12.5f*dt).coerceAtLeast(0f)
+            exhausted = stamina == 0f
+            recoveryDelay = 1.25f
+        } else {
+            recoveryDelay = (recoveryDelay-dt).coerceAtLeast(0f)
+            if (recoveryDelay == 0f && onGround) {
+                val recovery = if (groundSpeed < 0.1f) 20f else 12f
+                stamina = (stamina + recovery*dt).coerceAtMost(100f)
+                if (stamina >= 30f) exhausted = false
+            }
+        }
 
         // --- Y-коллизия (гравитация + прыжок + запрыгивание) ---
         val modelBBMinY = modelBB.minY
@@ -334,7 +406,8 @@ class Player {
         if (velocity.y <= 0f) {
             // Приземление только на верх, который ноги пересекли сверху.
             // Блок над головой тоже пересекается по XZ — на него вставать нельзя.
-            var landY: Float? = null
+            val ground = Terrain.walkingHeight(position.x, position.z)
+            var landY: Float? = ground.takeIf { newMinY <= it }
             for (solid in allSolids) {
                 if (!bbXZOverlaps(position.x, position.z, solid, modelBB)) continue
                 val topY = solid.maxY
@@ -409,16 +482,14 @@ class Player {
             onGround = false
         }
 
-        // Обновляем анимационный таймер
-        val hasMovement = input.forward || input.backward || (input.left xor input.right)
-        if (hasMovement && !this.isCrouching) {
-            animTime += dt * if (input.sprint) 14f else 8f
-        } else if (this.isCrouching && hasMovement) {
-            animTime += dt * 5f
-        } else if (!this.isCrouching && !hasMovement) {
-            // Idle анимация всегда идёт
-            animTime += dt * 1f
+        animTime += dt * when {
+            groundSpeed < 0.05f -> 1f
+            isCrouching -> 5f
+            else -> 4.5f + groundSpeed * 1.6f
         }
+        val target = if (isCrouching && onGround) 1f else 0f
+        crouchAmount += (target - crouchAmount).coerceIn(-6f*dt, 6f*dt)
+        landing = if (wasAirborne && onGround) 1f else (landing - dt*6f).coerceAtLeast(0f)
     }
 
     /**
@@ -465,7 +536,7 @@ class Player {
         return null
     }
 
-    fun draw(cameraPos: Vector3f) {
+    fun drawBody() {
         val x = position.x
         val y = position.y
         val z = position.z
@@ -482,14 +553,14 @@ class Player {
         // Тень под ногами — визуально «ставит» персонажа на землю
         if (onGround && !isDead) drawShadow()
 
-        // Анимация Minecraft модели
-        updateMinecraftAnimation()
-        model.draw()
-
-        // Меч в правой руке
-        if (!isDead) {
-            val attackProgress = getAttackAnimProgress()
-            drawSword(attackProgress)
+        val attackProgress = getAttackAnimProgress()
+        animateSkeleton(attackProgress)
+        if (isDead) {
+            glTranslatef(0f, 0.12f, 0f)
+            glRotatef(90f, 0f, 0f, 1f)
+            SkeletalAnimator.draw(model)
+        } else {
+            SkeletalAnimator.draw(model, SwordModel::draw)
         }
 
         // Кольцо повышения уровня расходится под ногами
@@ -497,76 +568,8 @@ class Player {
 
         glPopMatrix()
 
-        // Полоски HP/опыта и уровень над головой — повёрнуты к камере, чтобы читаться
-        if (!isDead) drawOverHeadBars(cameraPos)
     }
 
-    /** Отрисовка меча в правой руке с анимацией атаки. */
-    private fun drawSword(attackProgress: Float) {
-        glPushMatrix()
-        // Правая рука — пивот в плече
-        glTranslatef(
-            MinecraftModel.TORSO_W / 2f + MinecraftModel.LIMB_W / 2f,
-            MinecraftModel.SHOULDER_Y,
-            0f
-        )
-
-        // Базовая анимация руки
-        val baseArmRotX = when {
-            _lastInput.forward || _lastInput.backward || (_lastInput.left xor _lastInput.right) -> {
-                -sin(animTime * 8f) * 0.5f
-            }
-            else -> sin(animTime * 1.5f) * 0.02f
-        }
-
-        // Анимация атаки: правая рука машет вперед-вверх
-        val attackSwing = if (attackProgress > 0f) {
-            val pi = kotlin.math.PI.toFloat()
-            // Подъем меча вверх и удар вперед
-            if (attackProgress < 0.3f) {
-                // Замах — вверх-назад
-                -kotlin.math.sin(attackProgress / 0.3f * pi) * 1.5f
-            } else {
-                // Удар — вперед
-                kotlin.math.sin((attackProgress - 0.3f) / 0.7f * pi) * 2.0f
-            }
-        } else 0f
-
-        glRotatef(baseArmRotX * 180f / kotlin.math.PI.toFloat(), 1f, 0f, 0f)
-        glRotatef(attackSwing * 180f / kotlin.math.PI.toFloat(), 0f, 0f, 1f)
-
-        swordModel.draw(attackProgress)
-
-        // Вспышка меча при ударе (в момент пика атаки)
-        if (attackProgress > 0.25f && attackProgress < 0.45f) {
-            drawSwordSlash()
-        }
-
-        glPopMatrix()
-    }
-
-    /** Вспышка меча при ударе — белая дуга перед персонажем. */
-    private fun drawSwordSlash() {
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        glDisable(GL_DEPTH_TEST)
-
-        glColor4f(1f, 1f, 1f, 0.6f)
-        glBegin(GL_TRIANGLES)
-        // Простая дуга-вспышка
-        for (i in 0 until 8) {
-            val angle = i.toFloat() * kotlin.math.PI.toFloat() / 8f
-            val r1 = 0.8f
-            val r2 = 1.2f
-            glVertex3f(kotlin.math.cos(angle) * r1, kotlin.math.sin(angle) * r1, 0.1f)
-            glVertex3f(kotlin.math.cos(angle + 0.2f) * r2, kotlin.math.sin(angle + 0.2f) * r2, 0.1f)
-            glVertex3f(kotlin.math.cos(angle + 0.4f) * r1, kotlin.math.sin(angle + 0.4f) * r1, 0.1f)
-        }
-        glEnd()
-
-        glDisable(GL_BLEND)
-        glEnable(GL_DEPTH_TEST)
-    }
 
     /** Мягкое тёмное пятно чуть выше поверхности под ногами персонажа. */
     private fun drawShadow() {
@@ -584,7 +587,8 @@ class Player {
     }
 
     /** Полоски HP и опыта, число уровня над головой; повёрнуты к камере, чтобы читаться с любого ракурса. */
-    private fun drawOverHeadBars(cameraPos: Vector3f) {
+    fun drawOverHeadBars(cameraPos: Vector3f) {
+        if (isDead) return
         val barWidth = 1.2f
         val hpHeight = 0.12f
         val xpHeight = 0.07f
@@ -701,53 +705,22 @@ class Player {
         glDisable(GL_BLEND)
     }
 
-    private fun updateMinecraftAnimation() {
-        val hasMovement = _lastInput.forward || _lastInput.backward || (_lastInput.left xor _lastInput.right)
-        val isSprinting = _lastInput.sprint && hasMovement
-        val isJumping = !onGround && velocity.y > 0f
-        val isFalling = !onGround && velocity.y < 0f
-
-        model.reset()
-
-        when {
-            isJumping -> {
-                model.leftArmRotX = -1.5f
-                model.rightArmRotX = -1.5f
-                model.leftLegRotX = -0.5f
-                model.rightLegRotX = -0.5f
-            }
-            isFalling -> {
-                model.leftArmRotX = -0.5f + sin(System.currentTimeMillis().toFloat() * 0.01f) * 0.3f
-                model.rightArmRotX = -0.5f - sin(System.currentTimeMillis().toFloat() * 0.01f) * 0.3f
-            }
-            this.isCrouching && hasMovement -> {
-                model.leftArmRotX = -0.4f - sin(animTime * 5f) * 0.2f
-                model.rightArmRotX = -0.4f + sin(animTime * 5f) * 0.2f
-                model.leftLegRotX = -0.4f + sin(animTime * 5f) * 0.15f
-                model.rightLegRotX = -0.4f - sin(animTime * 5f) * 0.15f
-            }
-            this.isCrouching -> {
-                model.leftArmRotX = -0.4f
-                model.rightArmRotX = -0.4f
-                model.leftLegRotX = -0.5f
-                model.rightLegRotX = -0.5f
-            }
-            isSprinting -> {
-                model.leftArmRotX = -sin(animTime * 14f) * 1.2f - 0.5f
-                model.rightArmRotX = sin(animTime * 14f) * 1.2f - 0.5f
-                model.leftLegRotX = sin(animTime * 14f) * 0.8f
-                model.rightLegRotX = -sin(animTime * 14f) * 0.8f
-            }
-            hasMovement -> {
-                model.leftArmRotX = -sin(animTime * 8f) * 0.5f
-                model.rightArmRotX = sin(animTime * 8f) * 0.5f
-                model.leftLegRotX = sin(animTime * 8f) * 0.5f
-                model.rightLegRotX = -sin(animTime * 8f) * 0.5f
-            }
-            else -> {
-                model.leftArmRotX = sin(animTime * 1.5f) * 0.02f
-                model.rightArmRotX = -sin(animTime * 1.5f) * 0.02f
-            }
+    private fun animateSkeleton(attackProgress: Float) {
+        val moving = if (remote) remoteMotion > 0f else groundSpeed > 0.05f
+        val rising = if (remote) remoteVertical > 0f else !onGround && velocity.y >= 0f
+        val falling = if (remote) remoteVertical < 0f else !onGround && velocity.y < 0f
+        val state = when {
+            rising -> SkeletalAnimator.State.JUMP
+            falling -> SkeletalAnimator.State.FALL
+            isCrouching && moving -> SkeletalAnimator.State.CROUCH_WALK
+            isCrouching -> SkeletalAnimator.State.CROUCH
+            moving && groundSpeed > MOVE_SPEED + 0.3f -> SkeletalAnimator.State.SPRINT
+            moving -> SkeletalAnimator.State.WALK
+            else -> SkeletalAnimator.State.IDLE
         }
+        val rise = if (remote) { if (rising) 1f else 0f } else (0.5f + velocity.y / 9f).coerceIn(0f,1f)
+        SkeletalAnimator.animate(model, state, if (remote) animTime * 4f else animTime, crouchAmount, landing, rise)
+        if (blocking && !isDead) SkeletalAnimator.block(model)
+        else SkeletalAnimator.attack(model, attackProgress, combo.stage, combo.linkedFromPrevious, combo.linking)
     }
 }

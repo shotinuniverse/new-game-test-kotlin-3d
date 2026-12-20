@@ -79,7 +79,7 @@ class GameController(private val world: GameWorld) {
                 }
                 is ClientCommand.Pose -> {
                     val snapshot = world.setPose(
-                        request.playerId, request.x, request.y, request.z, request.yaw, request.respawnCount,
+                        request.playerId, request.x, request.y, request.z, request.yaw, request.respawnCount, request.blocking,
                     )
                         ?: return@locked ResponseEntity.badRequest().body("Unknown player")
                     ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
@@ -95,8 +95,11 @@ class GameController(private val world: GameWorld) {
                     val snapshot = world.snapshot(request.playerId)
                     ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
                 }
+                is ClientCommand.Learn -> respond(world.learn(request.playerId, request.skill))
+                is ClientCommand.Dress -> respond(world.dress(request.playerId, request.wardrobe))
+                is ClientCommand.Cast -> respond(world.cast(request.playerId, request.skill, request.respawnCount))
                 is ClientCommand.Interact -> respond(world.interact(request.playerId, request.targetId))
-                is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId))
+                is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId, request.requestKey))
                 is ClientCommand.Use -> respond(world.use(request.playerId, request.invId))
                 is ClientCommand.Sell -> respond(world.sell(request.playerId, request.invId))
                 is ClientCommand.Drop -> respond(world.drop(request.playerId, request.invId))

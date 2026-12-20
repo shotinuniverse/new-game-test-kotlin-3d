@@ -3,11 +3,14 @@ package game.client
 import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.WorldSnapshot
+import game.shared.Wardrobe
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.security.SecureRandom
 import java.time.Duration
+import java.util.HexFormat
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -27,6 +30,21 @@ internal class GameResponseException(val status: Int, body: String) :
 class ServerLink(private val endpoint: URI, private val token: String) : AutoCloseable {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
+    // Only the latest complete outfit matters, even if several slots changed in one frame.
+    private val clothing = AtomicReference<Wardrobe?>(null)
+    val pendingWardrobe get() = clothing.get()
+    fun dress(value: Wardrobe) = clothing.set(value)
+
+    private fun flushWardrobe() {
+        val request = clothing.get() ?: return
+        try {
+            snapshot = GameProtocol.parseSnapshot(post("DRESS $selfId ${request.code}"))
+        } catch (error: GameResponseException) {
+            if (error.status != 400) throw error
+            notice.set("Сервер отклонил смену одежды")
+        }
+        clothing.compareAndSet(request,null)
+    }
     private val actions = ArrayBlockingQueue<Action>(8)
     private val running = AtomicBoolean(false)
     private val exchangeLock = Any()
@@ -65,19 +83,23 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     fun reportPose(
-        x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(),
+        x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(), blocking: Boolean = false,
     ): WorldSnapshot {
-        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount))
+        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount, blocking))
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
-    fun setPose(x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int) {
-        pose.set(Pose(x, y, z, yaw, respawnCount))
+    fun setPose(x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int, blocking: Boolean = false) {
+        pose.set(Pose(x, y, z, yaw, respawnCount, blocking))
     }
 
     fun attack(respawnCount: Int) {
         actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
+    }
+
+    fun cast(skill: game.shared.Skill, respawnCount: Int) {
+        actions.offer(Action("CAST $selfId ${skill.ordinal} $respawnCount", respawnCount))
     }
 
     fun interact(targetId: Long, respawnCount: Int) {
@@ -87,6 +109,18 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     /** Сделки с торговцем: успех обновляет снимок (в нём новый инвентарь), отказ — false. */
     fun buy(itemId: Long): Boolean = trade("Buy") { GameProtocol.buyRequest(selfId, itemId) }
 
+    /**
+     * Покупка из игрового потока. Ключ запроса один на всю очередь повторов:
+     * если ответ потерялся, сервер не спишет золото второй раз.
+     */
+    fun offerBuy(itemId: Long, successNote: String, failureNote: String): Boolean =
+        offer(
+            GameProtocol.buyRequest(selfId, itemId, newRequestKey()),
+            successNote,
+            failureNote,
+            retryable = true,
+        )
+
     fun use(invId: Long): Boolean = trade("Use") { GameProtocol.useRequest(selfId, invId) }
 
     fun sell(invId: Long): Boolean = trade("Sell") { GameProtocol.sellRequest(selfId, invId) }
@@ -94,8 +128,8 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun drop(invId: Long): Boolean = trade("Drop") { GameProtocol.dropRequest(selfId, invId) }
 
     /** Ставит сделку в очередь потока синхронизации. Игровой поток отсюда сеть не вызывает. */
-    fun offer(request: String, successNote: String, failureNote: String): Boolean =
-        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote))
+    fun offer(request: String, successNote: String, failureNote: String, retryable: Boolean = false): Boolean =
+        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable))
 
     fun pollNotice(): String? = notice.getAndSet(null)
 
@@ -135,6 +169,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
                         if (running.get()) {
                             if (!flushPose()) refreshSnapshot()
                             flushActions()
+                            flushWardrobe()
                         }
                     }
                     reportedSyncError = false
@@ -157,6 +192,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             synchronized(exchangeLock) {
                 try {
                     flushPose()
+                    flushWardrobe()
                 } catch (error: Exception) {
                     System.err.println("Final sync failed: ${error.message}")
                 } finally {
@@ -170,23 +206,33 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
 
     private fun flushPose(): Boolean {
         val currentPose = pose.get() ?: return false
-        if (currentPose == lastSentPose || currentPose.respawnCount != ownRespawnCount()) return false
-        reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount)
+        if (currentPose.respawnCount != ownRespawnCount()) return false
+        val now = System.nanoTime()
+        if (currentPose == lastSentPose && (!currentPose.blocking || now - sentAt < 200_000_000L)) return false
+        reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount, currentPose.blocking)
+        sentAt = now
         lastSentPose = currentPose
         return true
     }
 
     private fun flushActions() {
         while (true) {
-            val action = actions.poll() ?: return
+            val action = inflight ?: actions.poll() ?: return
             val own = snapshot.players.first { it.id == selfId }
-            if (own.isDead || action.respawnCount != own.respawnCount) continue
+            if (own.isDead || action.respawnCount != own.respawnCount) {
+                inflight = null
+                continue
+            }
+            if (action.retryable) inflight = action
             try {
                 snapshot = GameProtocol.parseSnapshot(post(action.request))
+                inflight = null
                 if (action.successNote != null) notice.set(action.successNote)
             } catch (error: GameResponseException) {
                 if (error.status != 400) throw error
-                if (action.failureNote != null) notice.set(action.failureNote)
+                inflight = null
+                val failure = action.failureNote ?: error.message.takeIf { action.request.startsWith("CAST ") }
+                if (failure != null) notice.set(failure)
             }
         }
     }
@@ -237,15 +283,26 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     // Доступ под exchangeLock.
+    private var sentAt = 0L
     private var lastSentPose: Pose? = null
     private var reconnectNotBefore = 0L
+    private var inflight: Action? = null
     private val notice = AtomicReference<String?>(null)
+    private val random = SecureRandom()
 
-    private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float, val respawnCount: Int)
+    /** Ключ повтора покупки: сервер запоминает его и не списывает золото второй раз. */
+    private fun newRequestKey(): String {
+        val bytes = ByteArray(16)
+        random.nextBytes(bytes)
+        return HexFormat.of().formatHex(bytes)
+    }
+
+    private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float, val respawnCount: Int, val blocking: Boolean)
     private data class Action(
         val request: String,
         val respawnCount: Int,
         val successNote: String? = null,
         val failureNote: String? = null,
+        val retryable: Boolean = false,
     )
 }

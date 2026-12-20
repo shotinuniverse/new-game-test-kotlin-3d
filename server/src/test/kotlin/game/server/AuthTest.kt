@@ -6,10 +6,12 @@ import game.server.auth.PasswordHash
 import game.server.entities.Inventory
 import game.server.entities.Item
 import game.server.entities.Player
+import game.server.entities.PurchaseRequest
 import game.server.repositories.InventoryRepository
 import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
+import game.server.repositories.PurchaseRequestRepository
 import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.KeyValues
@@ -38,7 +40,7 @@ class AuthTest {
     private val accounts = Accounts(playerRepo())
     private val mvc = MockMvcBuilders.standaloneSetup(
         AuthController(accounts),
-        GameController(GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo())),
+        GameController(GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo())),
     ).build()
 
     @Test
@@ -204,6 +206,14 @@ class AuthTest {
             "save" -> args!![0] as Inventory
             "deleteById" -> Unit
             "findByPlayerId" -> emptyList<Inventory>()
+            else -> error("$method is not stubbed")
+        }
+    }
+
+    private fun purchaseRepo(): PurchaseRequestRepository = stub(PurchaseRequestRepository::class.java) { method, args ->
+        when (method) {
+            "existsById" -> false
+            "save" -> args!![0] as PurchaseRequest
             else -> error("$method is not stubbed")
         }
     }

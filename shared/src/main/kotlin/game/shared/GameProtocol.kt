@@ -16,6 +16,10 @@ data class PlayerSnapshot(
     val respawnTimer: Float = 0f,
     val level: Int = 1,
     val respawnCount: Int = 0,
+    val wardrobe: Wardrobe = Wardrobe(),
+    val blocking: Boolean = false,
+    val laboratory: Int = 0,
+    val bellQuest: Int = 0,
 )
 
 data class EntitySnapshot(
@@ -28,6 +32,7 @@ data class EntitySnapshot(
     val hp: Int,
     val maxHp: Int,
     val isDead: Boolean = false,
+    val windup: Boolean = false,
 )
 
 data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float, val isOpen: Boolean)
@@ -35,6 +40,12 @@ data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float,
 object WorldRules {
     const val CREEP_TYPE = "creep"
     const val ATTACK_COOLDOWN = 0.5f
+    /** 120 degree forward arc. Round remaining damage up so a hit always costs at least one HP. */
+    fun blockedDamage(damage: Int, yaw: Float, dx: Float, dz: Float): Int {
+        val forward = dx * kotlin.math.sin(yaw) - dz * kotlin.math.cos(yaw)
+        return if (forward >= 0.5f * kotlin.math.sqrt(dx*dx + dz*dz)) damage * 3 / 4 else 0
+    }
+
     const val INTERACTION_RANGE = 3f
 
     fun distanceSquared(dx: Float, dy: Float, dz: Float) = dx * dx + dy * dy + dz * dz
@@ -58,6 +69,8 @@ data class WorldSnapshot(
     val shop: List<ShopEntry> = emptyList(),
     val inventory: List<InventoryEntry> = emptyList(),
     val chests: List<ChestSnapshot> = emptyList(),
+    val adventure: AdventureSnapshot? = null,
+    val combat: List<CombatEvent> = emptyList(),
 )
 
 sealed class ClientCommand {
@@ -81,11 +94,14 @@ sealed class ClientCommand {
     data class Move(override val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : OfPlayer()
     data class Pose(
         override val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
-        val respawnCount: Int? = null,
+        val respawnCount: Int? = null, val blocking: Boolean = false,
     ) : OfPlayer()
     data class Snapshot(override val playerId: Long) : OfPlayer()
-    /** Купить товар у торговца. */
-    data class Buy(override val playerId: Long, val itemId: Long) : OfPlayer()
+    /**
+     * Купить товар у торговца.
+     * [requestKey] делает повтор того же запроса бесплатным: ответ мог потеряться.
+     */
+    data class Buy(override val playerId: Long, val itemId: Long, val requestKey: String? = null) : OfPlayer()
     /** Использовать предмет из инвентаря. */
     data class Use(override val playerId: Long, val invId: Long) : OfPlayer()
     /** Продать предмет торговцу за половину цены. */
@@ -94,6 +110,9 @@ sealed class ClientCommand {
     data class Drop(override val playerId: Long, val invId: Long) : OfPlayer()
     data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
     data class Interact(override val playerId: Long, val targetId: Long) : OfPlayer()
+    data class Learn(override val playerId: Long, val skill: Skill) : OfPlayer()
+    data class Dress(override val playerId: Long, val wardrobe: Wardrobe) : OfPlayer()
+    data class Cast(override val playerId: Long, val skill: Skill, val respawnCount: Int) : OfPlayer()
     data class Leave(override val playerId: Long) : OfPlayer()
 }
 
@@ -123,15 +142,16 @@ object GameProtocol {
      * Желаемое положение. Сервер принимает только ту часть шага, которую игрок
      * успевает пройти без пересечения препятствий.
      */
-    fun poseRequest(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int? = null): String =
+    fun poseRequest(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int? = null, blocking: Boolean = false): String =
         "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}" +
-            (respawnCount?.let { " $it" } ?: "")
+            (if (blocking) " ${respawnCount ?: 0} BLOCK" else respawnCount?.let { " $it" } ?: "")
 
     fun leaveRequest(playerId: Long): String = "LEAVE $playerId"
 
     fun snapshotRequest(playerId: Long): String = "SNAPSHOT $playerId"
 
-    fun buyRequest(playerId: Long, itemId: Long): String = "BUY $playerId $itemId"
+    fun buyRequest(playerId: Long, itemId: Long, requestKey: String? = null): String =
+        if (requestKey == null) "BUY $playerId $itemId" else "BUY $playerId $itemId $requestKey"
 
     fun useRequest(playerId: Long, invId: Long): String = "USE $playerId $invId"
 
@@ -160,10 +180,25 @@ object GameProtocol {
                 if (parts.size != 2) return null
                 ClientCommand.Snapshot(parts[1].toLongOrNull() ?: return null)
             }
-            "BUY" -> twoIds(parts) { id, arg -> ClientCommand.Buy(id, arg) }
+            "BUY" -> parseBuy(parts)
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
             "SELL" -> twoIds(parts) { id, arg -> ClientCommand.Sell(id, arg) }
             "DROP" -> twoIds(parts) { id, arg -> ClientCommand.Drop(id, arg) }
+            "DRESS" -> {
+                if (parts.size != 3) return null
+                val code = parts[2].toIntOrNull()?.takeIf { Wardrobe.valid(it) } ?: return null
+                ClientCommand.Dress(parts[1].toLongOrNull() ?: return null, Wardrobe(code))
+            }
+            "LEARN" -> {
+                if (parts.size != 3) return null
+                val skill = parts[2].toIntOrNull()?.let(Skill.entries::getOrNull) ?: return null
+                ClientCommand.Learn(parts[1].toLongOrNull() ?: return null, skill)
+            }
+            "CAST" -> {
+                if (parts.size != 4) return null
+                val skill = parts[2].toIntOrNull()?.let(Skill.entries::getOrNull) ?: return null
+                ClientCommand.Cast(parts[1].toLongOrNull() ?: return null, skill, parts[3].toIntOrNull() ?: return null)
+            }
             "ATTACK" -> parseAttack(parts)
             "INTERACT" -> twoIds(parts) { id, arg -> ClientCommand.Interact(id, arg) }
             "LEAVE" -> {
@@ -213,7 +248,11 @@ object GameProtocol {
             }
             append(' ')
             append(player.level)
-            if (player.respawnCount != 0) append(" ${player.respawnCount}")
+            if (player.respawnCount != 0 || player.wardrobe.code != 0 || player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(" ${player.respawnCount}")
+            if (player.wardrobe.code != 0 || player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(" ${player.wardrobe.code}")
+            if (player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(if (player.blocking) " BLOCK" else " -")
+            if (player.laboratory != 0 || player.bellQuest != 0) append(" ${player.laboratory}")
+            if (player.bellQuest != 0) append(" ${player.bellQuest}")
         }
         for (entity in snapshot.entities) {
             append('\n')
@@ -236,6 +275,7 @@ object GameProtocol {
             append(entity.maxHp)
             append(' ')
             append(if (entity.isDead) "1" else "0")
+            if (entity.windup) append(" 1")
         }
         for (chest in snapshot.chests) {
             val open = if (chest.isOpen) 1 else 0
@@ -261,6 +301,14 @@ object GameProtocol {
             append(' ')
             append(entry.itemId)
         }
+        snapshot.adventure?.let { state ->
+            append("\nA ${format(state.mana)} ${state.learned} ${state.points} ${state.shield} ${state.questStep} ${state.questCount}")
+            for (cooldown in state.cooldowns) append(" ${format(cooldown)}")
+        }
+        for (event in snapshot.combat) with(event) {
+            append("\nB $id $kind $amount")
+            for (coordinate in listOf(x, y, z, fromX, fromY, fromZ)) append(" ${format(coordinate)}")
+        }
     }
 
     fun parseSnapshot(message: String): WorldSnapshot {
@@ -272,9 +320,22 @@ object GameProtocol {
         val chests = mutableListOf<ChestSnapshot>()
         val shop = mutableListOf<ShopEntry>()
         val inventory = mutableListOf<InventoryEntry>()
+        var adventure: AdventureSnapshot? = null
+        val combat = mutableListOf<CombatEvent>()
         for (line in lines.drop(1)) {
             val parts = line.split(' ')
-            if (parts.firstOrNull() == "E") {
+            if (parts.firstOrNull() == "A") {
+                require(parts.size == 7 + Skill.entries.size) { "Bad adventure line" }
+                adventure = AdventureSnapshot(
+                    parts[1].toFloat(), parts[2].toInt(), parts[3].toInt(), parts[4].toInt(),
+                    parts[5].toInt(), parts[6].toInt(), parts.drop(7).map(String::toFloat),
+                )
+            } else if (parts.firstOrNull() == "B") {
+                require(parts.size == 10) { "Bad combat line" }
+                combat += CombatEvent(parts[1].toLong(), CombatKind.valueOf(parts[2]), parts[3].toInt(),
+                    parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat(),
+                    parts[7].toFloat(), parts[8].toFloat(), parts[9].toFloat())
+            } else if (parts.firstOrNull() == "E") {
                 // Entity line: E id x y z yaw type hp maxHp dead
                 require(parts.size >= 9) { "Bad entity line: $line" }
                 entities.add(
@@ -288,6 +349,7 @@ object GameProtocol {
                         hp = parts[7].toInt(),
                         maxHp = parts[8].toInt(),
                         isDead = parts.getOrNull(9) == "1",
+                        windup = parts.getOrNull(10) == "1",
                     )
                 )
             } else if (parts.firstOrNull() == "C") {
@@ -311,7 +373,7 @@ object GameProtocol {
                 require(parts.size >= 3) { "Bad inventory line: $line" }
                 inventory.add(InventoryEntry(parts[1].toLong(), parts[2].toLong()))
             } else {
-                // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount]]]
+                // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount [wardrobe]]]]
                 require(parts.size >= 5) { "Bad player line: $line" }
                 val isDead = parts.getOrNull(9) == "1"
                 players.add(
@@ -330,11 +392,15 @@ object GameProtocol {
                         // У мёртвого игрока перед уровнем стоит таймер возрождения
                         level = parts.getOrNull(if (isDead) 11 else 10)?.toIntOrNull() ?: 1,
                         respawnCount = parts.getOrNull(if (isDead) 12 else 11)?.toIntOrNull() ?: 0,
+                        blocking = parts.getOrNull(if (isDead) 14 else 13) == "BLOCK",
+                        bellQuest = parts.getOrNull(if (isDead) 16 else 15)?.toIntOrNull() ?: 0,
+                        laboratory = parts.getOrNull(if (isDead) 15 else 14)?.toIntOrNull() ?: 0,
+                        wardrobe = Wardrobe(parts.getOrNull(if (isDead) 13 else 12)?.toIntOrNull() ?: 0),
                     )
                 )
             }
         }
-        return WorldSnapshot(selfId, players, entities, shop, inventory, chests)
+        return WorldSnapshot(selfId, players, entities, shop, inventory, chests, adventure, combat)
     }
 
     private fun parseMove(parts: List<String>): ClientCommand.Move? {
@@ -348,15 +414,25 @@ object GameProtocol {
     }
 
     private fun parsePose(parts: List<String>): ClientCommand.Pose? {
-        if (parts.size !in 6..7) return null
+        if (parts.size !in 6..8 || (parts.size == 8 && parts[7] != "BLOCK")) return null
         return ClientCommand.Pose(
             playerId = parts[1].toLongOrNull() ?: return null,
             x = coordinate(parts[2]) ?: return null,
             y = coordinate(parts[3]) ?: return null,
             z = coordinate(parts[4]) ?: return null,
             yaw = coordinate(parts[5]) ?: return null,
-            respawnCount = if (parts.size == 7) parts[6].toIntOrNull()?.takeIf { it >= 0 } ?: return null else null,
+            blocking = parts.size == 8,
+            respawnCount = if (parts.size >= 7) parts[6].toIntOrNull()?.takeIf { it >= 0 } ?: return null else null,
         )
+    }
+
+    private fun parseBuy(parts: List<String>): ClientCommand.Buy? {
+        if (parts.size !in 3..4) return null
+        val playerId = parts[1].toLongOrNull() ?: return null
+        val itemId = parts[2].toLongOrNull() ?: return null
+        val requestKey = if (parts.size == 4) parts[3] else null
+        if (requestKey != null && !REQUEST_KEY.matches(requestKey)) return null
+        return ClientCommand.Buy(playerId, itemId, requestKey)
     }
 
     /** Команда вида `VERB <playerId> <id>`: идентификаторы должны быть числами. */
@@ -381,4 +457,6 @@ object GameProtocol {
     private fun coordinate(token: String): Float? = token.toFloatOrNull()?.takeIf { it.isFinite() }
 
     private fun format(value: Float): String = String.format(Locale.US, "%.4f", value)
+
+    private val REQUEST_KEY = Regex("^[A-Za-z0-9_-]{8,64}$")
 }
