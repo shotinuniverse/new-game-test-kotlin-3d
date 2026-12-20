@@ -18,6 +18,7 @@ internal class InventoryPanel {
 
     fun draw(w: Float, h: Float, mx: Float, my: Float, player: Player, snapshot: WorldSnapshot?,
              wear: (Wardrobe) -> Unit, close: () -> Unit,
+             progress: CharacterProgress? = snapshot?.progress,
              hit: (Float,Float,Float,Float,Long?,()->Unit) -> Unit) {
         val scale = min(w/1140f,h/752f)
         val ox = (w-1100*scale)/2
@@ -100,7 +101,8 @@ internal class InventoryPanel {
         val bonus = GameItems.bonusOf(bag.mapNotNull { row -> snapshot?.shop?.find { it.itemId == row.itemId }?.type })
         text("Надето  ${look.count} / 9",750f,471f,17f,gold)
         text("Защита  +${look.protection+bonus.defense}",750f,502f,16f)
-        text("Заметность  ${(look.detectionRange*10).roundToInt()/10.0} м",886f,502f,16f,gray)
+        val detectionRange = progress?.detectionRange(look.detectionRange) ?: look.detectionRange
+        text("Заметность  ${(detectionRange*10).roundToInt()/10.0} м",886f,502f,16f,gray)
         button(906f,455f,164f,if (look.count == 9) "Снять всё" else "Надеть всё") { wear(look.all(look.count != 9)) }
         Ui.rect(30f,560f,1040f,1f,0.7f,0.78f,0.8f,0.23f)
         text("Рюкзак   •   ${bag.size}",30f,575f,20f,gold)
@@ -115,7 +117,9 @@ internal class InventoryPanel {
                 val x = 30f+i*262f
                 val hot = region(x,610f,254f,66f,row.invId) {}
                 Ui.rect(x,610f,254f,66f,0.14f,0.21f,0.24f,if (hot) 1f else 0.67f)
-                text(item?.name ?: "Предмет",x+13f,617f,17f)
+                val name = item?.name ?: "Предмет"
+                val fontSize = minOf(17f, 228f / Ui.textWidth(name, 1f).coerceAtLeast(1f))
+                text(name, x+13f, 617f, fontSize)
                 text(GameItems.descriptionOf(item?.type.orEmpty()),x+13f,645f,15f,gray)
             }
         }

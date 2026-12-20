@@ -114,12 +114,12 @@ class Player {
      * Выполняет атаку по ближайшим крипам.
      * Возвращает список нанесённого урона по каждому крипy.
      */
-    internal fun attack(entities: List<CombatEntity>, critical: Boolean = false): List<Pair<CombatEntity, Int>> {
+    internal fun attack(entities: List<CombatEntity>, critical: Boolean = false, skillBonus: Int = 0): List<Pair<CombatEntity, Int>> {
         if (isDead || blocking) return emptyList()
 
         // Урон растёт с уровнем и от предметов (меч, кольцо)
-        val baseDamage = Leveling.attackDamage(level) + damageBonus
-        val damage = if (critical) baseDamage + baseDamage / 2 else baseDamage
+        val baseDamage = Leveling.attackDamage(level) + damageBonus + skillBonus
+        val damage = if (critical) baseDamage + baseDamage / 3 else baseDamage
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {

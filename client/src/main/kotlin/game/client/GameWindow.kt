@@ -15,6 +15,10 @@ import game.shared.QuestInteraction
 import game.shared.Laboratory
 import game.shared.QuestTarget
 import game.shared.QuestType
+import game.shared.Attribute
+import game.shared.CharacterProgress
+import game.shared.SkillBook
+import game.shared.SkillStage
 import game.shared.Skill
 import game.shared.Terrain
 import game.shared.CreepCamp
@@ -103,9 +107,12 @@ class GameWindow(
     private val battleFeedback = BattleFeedback()
     private var latestCombat = 0L
     private var offlineRespawn = 0
-    private var focusHits = 0
+    private var counterTime = 0f
+    private var offlineProgress = CharacterProgress.START
+    private val characterProgress
+        get() = if (link == null) offlineProgress else lastServerSnapshot?.progress
     private val adventure: AdventureSnapshot?
-        get() = if (link == null) offlineAdventure.snapshot(player.level) else lastServerSnapshot?.adventure
+        get() = if (link == null) offlineAdventure.snapshot() else lastServerSnapshot?.adventure
     private val churchDoors = ChurchDoors()
     private var localBell = 0
     private var localLaboratory = Laboratory.UNSTARTED
@@ -140,11 +147,14 @@ class GameWindow(
             if (target is Laboratory.Station || change != null) link.interact(target.id, player.respawnCount)
             if (target is BellQuest.Target && change != null) return
         } else if (change != null) {
+            player.gold += if (target is Laboratory.Station) target.payout(change, offlineProgress) else change.gold
             when (target) {
                 is BellQuest.Target -> localBell = change.stage
-                is Laboratory.Station -> localLaboratory = change.stage
+                is Laboratory.Station -> {
+                    localLaboratory = change.stage
+                    offlineProgress = target.practice(offlineProgress, change.stage)
+                }
             }
-            player.gold += change.gold
             if (change.xp > 0) player.gainXp(change.xp)
         }
         val message = when (target) {
@@ -153,7 +163,8 @@ class GameWindow(
             is Laboratory.Station -> if (target == Laboratory.Station.SAMPLE && labStage == Laboratory.BRIEFED)
                 "Шкаф заперт. Одолей сторожа с оранжевым кольцом." else Laboratory.journal(labStage)
         }
-        showNotice(message)
+        val observation = if (target is Laboratory.Station) characterProgress?.let { target.observation(it, stage) } else null
+        showNotice(observation ?: message)
     }
 
     private val residents = Residents()
@@ -177,7 +188,7 @@ class GameWindow(
     )
 
     // Интерфейс: открытая панель и контекстное меню по правой кнопке
-    private enum class UiMode { NONE, SHOP, INVENTORY, SKILLS, QUESTS }
+    private enum class UiMode { NONE, SHOP, INVENTORY, ATTRIBUTES, QUESTS }
     private var uiMode = UiMode.NONE
     private var cursorX = 0f
     private var cursorY = 0f
@@ -307,12 +318,10 @@ class GameWindow(
                             uiMode == UiMode.NONE -> openUi(UiMode.INVENTORY)
                         }
 
-                        GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.SKILLS)
+                        GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.ATTRIBUTES)
                         GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
-                        in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
-                            val slot = key - GLFW_KEY_1
-                            if (uiMode == UiMode.NONE) castSkill(Skill.entries[slot])
-                            else if (uiMode == UiMode.SHOP && slot < 4) buyByIndex(slot)
+                        in GLFW_KEY_1..GLFW_KEY_7 -> if (action == GLFW_PRESS && uiMode == UiMode.SHOP) {
+                            buyByIndex(key - GLFW_KEY_1)
                         }
                     }
                 } else if (action == GLFW_RELEASE) {
@@ -446,9 +455,8 @@ class GameWindow(
                 }
 
                 if (link == null && !isOverlayOpen) {
-                    offlineAdventure.tick(dt)
                     if (offlineRespawn != player.respawnCount) {
-                        offlineAdventure.resetOnRespawn()
+                        counterTime = 0f
                         offlineRespawn = player.respawnCount
                     }
                     updateOfflineCombat(dt)
@@ -522,20 +530,27 @@ class GameWindow(
     }
 
     private fun togglePanel(mode: UiMode) {
+        val available = if (mode == UiMode.ATTRIBUTES) characterProgress != null else adventure != null
         when {
             uiMode == mode -> closeUi()
-            adventure == null -> {
+            !available -> {
                 if (uiMode != UiMode.NONE) closeUi()
-                showNotice("Для навыков и заданий обнови игровой сервер")
+                showNotice("Для этой панели обнови игровой сервер")
             }
             !player.isDead -> openUi(mode)
         }
     }
 
-    private fun learnSkill(skill: Skill) {
+    private fun raiseAttribute(attribute: Attribute, target: Int) {
+        if (player.isDead) return
         if (link != null) {
-            link.offer("LEARN ${link.selfId} ${skill.ordinal}", "Изучено: ${skill.title}", "Навык недоступен")
-        } else if (offlineAdventure.learn(skill, player.level)) showNotice("Изучено: ${skill.title}")
+            val queued = link.offer(GameProtocol.raiseAttributeRequest(link.selfId, attribute, target),
+                "${attribute.title} • $target / ${CharacterProgress.MAX_ATTRIBUTE}",
+                "Повышение атрибута недоступно", retryable = true)
+            if (!queued) showNotice("Не удалось отправить запрос")
+        } else {
+            offlineProgress.raise(attribute, player.level, target)?.let { offlineProgress = it }
+        }
     }
 
     private fun talkToMerchant() {
@@ -545,57 +560,11 @@ class GameWindow(
         }
         val before = offlineAdventure.questStep
         if (offlineAdventure.progress(QuestType.TALK, QuestTarget.MERCHANT)) {
+            offlineProgress = offlineProgress.practice(Skill.ELOQUENCE, CharacterProgress.TASK_XP)
             player.gold += FirstQuest.GOLD
             player.gainXp(FirstQuest.XP)
             showNotice("Задание выполнено: ${FirstQuest.title}")
         } else if (offlineAdventure.questStep != before) showNotice("Получено задание: ${FirstQuest.title}")
-    }
-
-    private fun castSkill(skill: Skill) {
-        if (player.isDead || skill.kind == game.shared.SkillType.PASSIVE) return
-        if (link != null) {
-            link.cast(skill, player.respawnCount)
-            return
-        }
-        if (!offlineAdventure.canCast(skill)) {
-            showNotice("Навык не готов")
-            return
-        }
-        if (skill == Skill.HEAL && player.hp >= player.maxHp) {
-            showNotice("Здоровье уже полное")
-            return
-        }
-        val target = if (skill.range > 0f) entities.asSequence().filter { !it.isDead }
-            .filter { it.position.distanceSquared(player.position) <= skill.range * skill.range }
-            .minByOrNull { it.position.distanceSquared(player.position) } else null
-        if (skill.range > 0f && target == null) {
-            showNotice("Нет цели в радиусе")
-            return
-        }
-        offlineAdventure.cast(skill)
-        when (skill) {
-            Skill.HEAL -> recordLocal(CombatKind.HEAL, player.heal(skill.power))
-            Skill.SHIELD -> recordLocal(CombatKind.SHIELD, skill.power)
-            Skill.SURGE -> recordLocal(CombatKind.MANA, skill.power)
-            Skill.FIREBALL, Skill.ICE, Skill.METEOR -> {
-                val enemy = checkNotNull(target)
-                val kind = when (skill) {
-                    Skill.ICE -> CombatKind.ICE
-                    Skill.METEOR -> CombatKind.METEOR
-                    else -> CombatKind.FIRE
-                }
-                val dealt = minOf(enemy.hp, skill.power)
-                enemy.hp -= dealt
-                recordLocal(kind, dealt, enemy.position.x, enemy.position.y + 0.85f, enemy.position.z)
-                if (enemy.hp == 0) {
-                    enemy.isDead = true
-                    enemy.deathTime = 0f
-                    player.gainXp(CombatEntity.XP_REWARD)
-                    onOfflineKill(enemy)
-                }
-            }
-            Skill.FOCUS, Skill.GUARD -> Unit
-        }
     }
 
     private fun onOfflineKill(entity: CombatEntity) {
@@ -603,6 +572,7 @@ class GameWindow(
             localLaboratory = Laboratory.CABINET_UNLOCKED
             showNotice(Laboratory.journal(localLaboratory))
         }
+        offlineProgress = offlineProgress.practice(Skill.ONE_HANDED, CharacterProgress.COMBAT_XP)
         goldDrops += GoldDrop(entity.position, CombatEntity.GOLD_REWARD)
         offlineAdventure.progress(QuestType.KILL, QuestTarget.CREEP)
     }
@@ -621,9 +591,9 @@ class GameWindow(
     }
 
     private fun attackOffline() {
-        val critical = offlineAdventure.knows(Skill.FOCUS) && (focusHits + 1) % 4 == 0
-        val hits = player.attack(entities, critical)
-        if (hits.isNotEmpty()) focusHits++
+        val critical = counterTime > 0f
+        val hits = player.attack(entities, critical, offlineProgress.meleeDamageBonus())
+        if (hits.isNotEmpty()) counterTime = 0f
         for ((entity, damage) in hits) {
             val target = entity.position
             recordLocal(if (critical) CombatKind.CRITICAL else CombatKind.HIT, damage, target.x, target.y + 0.85f, target.z)
@@ -632,20 +602,23 @@ class GameWindow(
     }
 
     private fun updateOfflineCombat(dt: Float) {
+        counterTime = (counterTime - dt).coerceAtLeast(0f)
         for (entity in entities) {
-            entity.update(dt, player.position, player.wardrobe.detectionRange)
+            entity.update(dt, player.position, offlineProgress.detectionRange(player.wardrobe.detectionRange))
             entity.position.x = entity.position.x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
             entity.position.z = entity.position.z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
             entity.position.y = Terrain.height(entity.position.x, entity.position.z)
             if (player.isDead) continue
             val damage = entity.tryAttack(player)
             if (damage > 0) {
-                val taken = player.takeDamage(damage, offlineAdventure.passive(Skill.GUARD)) { reduced ->
+                val taken = player.takeDamage(damage) { reduced ->
                     val blocked = if (player.blocking && !entity.guardian) WorldRules.blockedDamage(reduced, player.yaw,
                         entity.position.x-player.position.x, entity.position.z-player.position.z) else 0
-                    (blocked + offlineAdventure.absorb(reduced - blocked)).also {
-                        if (it > 0) recordLocal(CombatKind.ABSORBED, it, y = player.position.y + 1.75f)
+                    if (blocked > 0) {
+                        if (offlineProgress.skillStage(Skill.ONE_HANDED) >= SkillStage.TRAINED) counterTime = 1.2f
+                        recordLocal(CombatKind.ABSORBED, blocked, y = player.position.y + 1.75f)
                     }
+                    blocked
                 }
                 if (taken > 0) recordLocal(CombatKind.HURT, taken)
                 if (player.hp == 0) {
@@ -762,7 +735,7 @@ class GameWindow(
                 dressing.draw(w,h,cursorX,cursorY,player,lastServerSnapshot, {
                     player.wardrobe = it
                     link?.dress(it)
-                }, ::closeUi) { x,y,width,height,item,action ->
+                }, ::closeUi, characterProgress) { x,y,width,height,item,action ->
                     val rect = UiRect(x,y,x+width,y+height,action)
                     uiRects += rect
                     if (item != null) inventoryRows += rect to item
@@ -773,7 +746,7 @@ class GameWindow(
                 }
             } else {
                 drawGameHud(w, h)
-                worldMap.drawMini(player.position.x, player.position.z, markers)
+                if (uiMode != UiMode.ATTRIBUTES) worldMap.drawMini(player.position.x, player.position.z, markers)
             }
         }
         if (isOverlayOpen) overlayMenu.draw(w, h, cursorX, cursorY)
@@ -785,8 +758,7 @@ class GameWindow(
 
     private fun drawGameHud(w: Float, h: Float) {
         val progression = adventure
-        val showHotbar = progression != null && uiMode != UiMode.SHOP
-        val vitalsBottom = if (showHotbar && w < 1080f) h - 52f else h
+        val vitalsBottom = h
         drawHealthBar(vitalsBottom)
         val staminaY = vitalsBottom - 84f
         Ui.rect(18f,staminaY,254f,16f,0.12f,0.08f,0.04f,0.94f)
@@ -822,9 +794,9 @@ class GameWindow(
         }
         if (player.blocking && !player.isDead) Ui.text("БЛОК", 22f, vitalsBottom-102f, 17f, 1f, 0.82f, 0.43f)
         if (progression != null) {
-            AdventureHud.mana(progression, vitalsBottom)
-            if (showHotbar) AdventureHud.hotbar(progression, w, h)
-            if (!player.isDead && uiMode == UiMode.NONE) AdventureHud.tracker(progression, w)
+            if (!player.isDead && uiMode == UiMode.NONE) {
+                AdventureHud.tracker(progression, w, characterProgress?.attributePoints(player.level))
+            }
         }
         if (uiMode == UiMode.NONE) battleFeedback.drawLog(w, h)
 
@@ -926,7 +898,7 @@ class GameWindow(
 
         // Подсказка управления
         Ui.text(
-            "ЛКМ атака   |   ПКМ блок   |   E действие   |   I инвентарь   |   M карта   |   K навыки   |   J задания",
+            "ЛКМ атака   |   ПКМ блок   |   E действие   |   I инвентарь   |   M карта   |   K атрибуты   |   J задания",
             12f, h - 24f, 14f, 0.7f, 0.7f, 0.85f,
         )
 
@@ -934,9 +906,9 @@ class GameWindow(
         when (uiMode) {
             UiMode.SHOP -> drawShop(w, h)
             UiMode.INVENTORY -> Unit
-            UiMode.SKILLS -> progression?.let { state ->
-                AdventureHud.skills(state, player.level, w, h) { x1, y1, x2, y2, skill ->
-                    uiRects += UiRect(x1, y1, x2, y2) { learnSkill(skill) }
+            UiMode.ATTRIBUTES -> characterProgress?.let { state ->
+                CharacterPanel.draw(state, player.level, w, h, cursorX, cursorY) { x1, y1, x2, y2, attribute, target ->
+                    uiRects += UiRect(x1, y1, x2, y2) { raiseAttribute(attribute, target) }
                 }
             }
             UiMode.QUESTS -> progression?.let { AdventureHud.quest(it, w, h, bellStage) }
@@ -1080,8 +1052,11 @@ class GameWindow(
         menu = null
     }
 
-    private fun useItem(invId: Long) =
-        inventoryAction(invId, GameProtocol::useRequest, "Зелье использовано", "Не удалось использовать предмет")
+    private fun useItem(invId: Long) {
+        val book = itemTypeOf(invId)?.let(SkillBook::forItem)
+        val success = if (book == null) "Зелье использовано" else "Книга прочитана • ${book.skill.title}"
+        inventoryAction(invId, GameProtocol::useRequest, success, "Не удалось использовать предмет")
+    }
 
     private fun sellItem(invId: Long) {
         val entry = shopEntryOf(invId) ?: return
@@ -1114,7 +1089,9 @@ class GameWindow(
     private fun menuOptions(invId: Long): List<MenuOption> {
         val type = itemTypeOf(invId) ?: return emptyList()
         val options = mutableListOf<MenuOption>()
-        if (game.shared.GameItems.isConsumable(type)) {
+        if (SkillBook.forItem(type) != null) {
+            options += MenuOption("Прочитать") { useItem(invId) }
+        } else if (GameItems.isConsumable(type)) {
             options += MenuOption("Использовать") { useItem(invId) }
         }
         val sellPrice = shopEntryOf(invId)?.sellPrice ?: 0
@@ -1148,10 +1125,11 @@ class GameWindow(
         }
     }
 
-    /** Панель лавки: каталог с ценами; покупка — кликом или клавишами 1-4. */
+    /** Панель лавки: каталог с ценами; покупка — кликом или клавишами 1–7. */
     private fun drawShop(w: Float, h: Float) {
         val width = 350f
-        val height = 558f
+        val height = minOf(558f, h)
+        val rowHeight = minOf(55f, ((height - 140f) / 7f).coerceAtLeast(32f))
         val x = w - width - 20f
         val y = ((h - height) / 2f).coerceAtLeast(0f)
         displayMessage?.let { text ->
@@ -1163,33 +1141,29 @@ class GameWindow(
         Ui.text("Лавка торговца", x + 16f, y + 12f, 24f, 1f, 0.84f, 0f)
         Ui.text("Золото: ${player.gold}", x + 16f, y + 48f, 17f, 1f, 0.84f, 0f)
 
-        val progress = adventure
-        if (progress != null) {
-            Ui.text("J  Задания     K  Навыки", x + 16f, y + height - 68f, 15f, 0.78f, 0.85f, 1f)
-            Ui.text(AdventureHud.objectiveText(progress), x + 16f, y + height - 41f, 16f, 1f, 0.84f, 0.45f)
-        }
         val shop = link?.snapshot?.shop ?: emptyList()
         if (shop.isEmpty()) {
             Ui.text("Каталог загружается...", x + 16f, y + 84f, 16f, 0.7f, 0.7f, 0.8f)
             return
         }
         shop.forEachIndexed { index, entry ->
-            val rowY = y + 80f + index * 82f
-            Ui.rect(x + 10f, rowY, width - 20f, 74f, 0.12f, 0.16f, 0.23f, 0.95f)
-            Ui.frame(x + 10f, rowY, width - 20f, 74f, 0.35f, 0.3f, 0.15f, 0.9f)
-            Ui.text("${index + 1}. ${entry.name}", x + 22f, rowY + 8f, 18f, 1f, 1f, 1f)
-            Ui.text(game.shared.GameItems.descriptionOf(entry.type), x + 22f, rowY + 34f, 13f, 0.65f, 0.78f, 0.95f)
+            val rowY = y + 76f + index * rowHeight
+            Ui.rect(x + 10f, rowY, width - 20f, rowHeight - 4f, 0.12f, 0.16f, 0.23f, 0.95f)
+            Ui.frame(x + 10f, rowY, width - 20f, rowHeight - 4f, 0.35f, 0.3f, 0.15f, 0.9f)
+            Ui.text("${index + 1}. ${entry.name}", x + 22f, rowY + 3f, 16f, 1f, 1f, 1f)
+            Ui.text(game.shared.GameItems.descriptionOf(entry.type), x + 22f, rowY + rowHeight * 0.47f, 12f, 0.65f, 0.78f, 0.95f)
             val affordable = player.gold >= entry.price
             Ui.text(
-                "${entry.price} золота", x + 22f, rowY + 52f, 15f,
+                "${entry.price} золота", x + width - 95f, rowY + rowHeight * 0.47f, 13f,
                 if (affordable) 1f else 0.9f, if (affordable) 0.84f else 0.35f, if (affordable) 0.1f else 0.3f,
             )
-            uiRects += UiRect(x + 10f, rowY, x + width - 10f, rowY + 74f) { buyByIndex(index) }
+            uiRects += UiRect(x + 10f, rowY, x + width - 10f, rowY + rowHeight - 4f) { buyByIndex(index) }
         }
 
-        val hintsY = y + 80f + shop.size * 82f + 12f
-        Ui.text("1-4 или клик: купить", x + 16f, hintsY, 15f, 0.8f, 0.8f, 0.9f)
-        Ui.text("Esc/E: выйти", x + 16f, hintsY + 24f, 15f, 0.6f, 0.6f, 0.7f)
+        val hintsY = y + 76f + shop.size * rowHeight + 4f
+        Ui.text("1-${shop.size} или клик: купить", x + 16f, hintsY, 15f, 0.8f, 0.8f, 0.9f)
+        Ui.text("Esc/E: выйти", x + width - 112f, hintsY, 15f, 0.6f, 0.6f, 0.7f)
+        adventure?.let { Ui.text(AdventureHud.objectiveText(it), x + 16f, hintsY + 24f, 16f, 1f, 0.84f, 0.45f) }
     }
 
 

@@ -40,7 +40,7 @@ object GameItems {
         SWORD -> "урон +10"
         POTION -> "лечит +50"
         RING -> "защ+2 урон+3 хп+20"
-        else -> ""
+        else -> SkillBook.forItem(type)?.let { "Обучение • ${it.skill.title}" }.orEmpty()
     }
 
     /** Сумма бонусов по набору типов предметов (каждый предмет считается отдельно). */

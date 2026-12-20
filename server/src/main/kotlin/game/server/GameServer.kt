@@ -95,9 +95,8 @@ class GameController(private val world: GameWorld) {
                     val snapshot = world.snapshot(request.playerId)
                     ResponseEntity.ok(GameProtocol.encodeSnapshot(snapshot))
                 }
-                is ClientCommand.Learn -> respond(world.learn(request.playerId, request.skill))
+                is ClientCommand.RaiseAttribute -> respond(world.raiseAttribute(request.playerId, request.attribute, request.target))
                 is ClientCommand.Dress -> respond(world.dress(request.playerId, request.wardrobe))
-                is ClientCommand.Cast -> respond(world.cast(request.playerId, request.skill, request.respawnCount))
                 is ClientCommand.Interact -> respond(world.interact(request.playerId, request.targetId))
                 is ClientCommand.Buy -> respond(world.buy(request.playerId, request.itemId, request.requestKey))
                 is ClientCommand.Use -> respond(world.use(request.playerId, request.invId))

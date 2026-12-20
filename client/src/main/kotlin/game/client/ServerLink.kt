@@ -98,10 +98,6 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
     }
 
-    fun cast(skill: game.shared.Skill, respawnCount: Int) {
-        actions.offer(Action("CAST $selfId ${skill.ordinal} $respawnCount", respawnCount))
-    }
-
     fun interact(targetId: Long, respawnCount: Int) {
         actions.offer(Action(GameProtocol.interactRequest(selfId, targetId), respawnCount))
     }
@@ -231,8 +227,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             } catch (error: GameResponseException) {
                 if (error.status != 400) throw error
                 inflight = null
-                val failure = action.failureNote ?: error.message.takeIf { action.request.startsWith("CAST ") }
-                if (failure != null) notice.set(failure)
+                action.failureNote?.let(notice::set)
             }
         }
     }

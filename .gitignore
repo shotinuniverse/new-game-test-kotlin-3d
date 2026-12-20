@@ -38,3 +38,6 @@ replay_pid*
 .gradle/
 build/
 !gradle/wrapper/gradle-wrapper.jar
+
+# Private game design notes
+/notes/

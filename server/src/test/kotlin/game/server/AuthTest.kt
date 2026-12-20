@@ -12,6 +12,8 @@ import game.server.repositories.ItemRepository
 import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
 import game.server.repositories.PurchaseRequestRepository
+import game.server.repositories.WorldObjectRepository
+import org.mockito.Mockito
 import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.KeyValues
@@ -40,7 +42,7 @@ class AuthTest {
     private val accounts = Accounts(playerRepo())
     private val mvc = MockMvcBuilders.standaloneSetup(
         AuthController(accounts),
-        GameController(GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo())),
+        GameController(GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(), Mockito.mock(WorldObjectRepository::class.java))),
     ).build()
 
     @Test
