@@ -57,7 +57,7 @@ class MotionTest {
 
     @Test fun pauseAndMenuButtonsFollowScaledLayout() {
         var action = ""
-        val menu = OverlayMenu(false,{action="resume"},{action="menu"},{action="exit"},GraphicsOptions(),{},{})
+        val menu = OverlayMenu(false,{action="resume"},{},{action="menu"},{action="exit"},GraphicsOptions(),{},{})
         menu.click(960f,640f,115f,400f)
         assertEquals("menu",action)
         menu.escape()

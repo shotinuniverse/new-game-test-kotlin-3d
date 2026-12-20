@@ -23,7 +23,7 @@ object Ui {
         (32..126).forEach { append(it.toChar()) }
         append("АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
         append("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
-        append("—–…«»№±×•")
+        append("—–…«»№±×•→‹›")
     }
     private val MAX_CODE = charset.maxOf { it.code } + 1
 
@@ -37,6 +37,7 @@ object Ui {
 
     /** Создаёт атлас. Вызывается на потоке OpenGL после создания контекста. */
     fun dispose() {
+        NotebookArt.dispose()
         if (texture != 0) glDeleteTextures(texture)
         texture = 0
     }
@@ -46,7 +47,7 @@ object Ui {
 
         val probe = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
         val probeGraphics = probe.createGraphics()
-        val font = Font("Arial", Font.PLAIN, FONT_PX.toInt())
+        val font = Font("Serif", Font.ITALIC, FONT_PX.toInt())
         probeGraphics.font = font
         val metrics = probeGraphics.fontMetrics
         probeGraphics.dispose()
