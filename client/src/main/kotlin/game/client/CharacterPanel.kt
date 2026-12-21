@@ -104,7 +104,6 @@ internal object CharacterPanel {
             text("Совесть  ${progress.conscience}", 44f, 583f, 17f, INK)
             if (hoveredButton != null) tooltip(progress, level, hoveredButton!!)
         }
-        text("K / Esc — закрыть", 853f, 586f, 16f, INK)
         glPopMatrix()
     }
 

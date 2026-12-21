@@ -51,9 +51,10 @@ internal class InventoryPanel {
         text("Журнал",276f,23f,20f)
         text("Инвентарь",385f,23f,20f,gold)
         Ui.rect(385f,52f,115f,2f,0.47f,0.12f,0.08f,0.9f)
-        text("Уровень ${player.level}",590f,29f,16f,gray)
-        text("Золото   ${player.gold}",835f,28f,17f,gold)
-        button(980f,19f,90f,"Esc   ×",action = close)
+        text("Уровень ${player.level}",586f,29f,16f,gray)
+        text("Опыт   ${player.xp}",710f,29f,16f,gray)
+        text("Золото   ${player.gold}",850f,28f,17f,gold)
+        button(980f,19f,90f,"×",action = close)
         for (set in Outfit.entries) {
             button(30f+set.ordinal*349f,78f,342f,set.title,set == look.outfit) { wear(look.select(set)) }
         }
@@ -88,7 +89,7 @@ internal class InventoryPanel {
         player.preview()
         glPopMatrix()
         glPopAttrib()
-        text("Повернуть • зажмите ЛКМ",550f,527f,15f,gray,true)
+
         for (slot in WearSlot.entries) {
             val x = if (slot.ordinal < 5) 30f else 750f
             val y = 144f + (slot.ordinal%5)*80f
@@ -111,12 +112,12 @@ internal class InventoryPanel {
         button(906f,455f,164f,if (look.count == 9) "Снять всё" else "Надеть всё") { wear(look.all(look.count != 9)) }
         Ui.rect(30f,560f,1040f,1f,0.7f,0.78f,0.8f,0.23f)
         text("Рюкзак   •   ${bag.size}",30f,575f,20f,gold)
-        text("ЛКМ по одежде — надеть или снять",770f,578f,15f,gray)
+
         first = first.coerceIn(0,max(0,bag.size-4))
         if (bag.isEmpty()) {
             text("Пока пусто. Покупки у торговца появятся здесь.",30f,625f,17f,gray)
         } else {
-            text("ПКМ — действия   •   Колесо — прокрутка",220f,579f,15f,gray)
+
             bag.drop(first).take(4).forEachIndexed { i,row ->
                 val item = snapshot?.shop?.find { it.itemId == row.itemId }
                 val x = 30f+i*262f

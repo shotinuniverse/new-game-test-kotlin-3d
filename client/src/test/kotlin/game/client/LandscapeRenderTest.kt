@@ -48,8 +48,10 @@ class LandscapeRenderTest {
                 InteractableObject(Vector3f(3f,0f,-3f)).draw(eye)
             }
             if (player == null) terrain.drawWater(time,eye)
+            else if (name == "remote-bars") drawActors(terrain,time,eye,
+                Player().apply { position.set(20f,0f,20f) }, listOf(player),emptyList(),emptyList())
             else drawActors(terrain,time,eye,player,emptyList(),emptyList(),emptyList())
-            if (name == "menu" || name == "atlas") {
+            if (name in listOf("menu", "atlas", "controls")) {
                 Ui.init()
                 glMatrixMode(GL_PROJECTION)
                 glPushMatrix()
@@ -64,7 +66,12 @@ class LandscapeRenderTest {
                     val map = WorldMap()
                     map.drawFull(w.toFloat(),h.toFloat(),listOf(WorldMap.Point(0f,0f,WorldMap.Marker.SELF)))
                     map.dispose()
-                } else OverlayMenu(true,{},{},{},{},GraphicsOptions(),{},{}).draw(w.toFloat(),h.toFloat(),150f,275f)
+                } else {
+                    val menu = OverlayMenu(true,{},{},{},{},GraphicsOptions(),{},{})
+                    if (name == "controls") menu.controls.show()
+                    menu.draw(w.toFloat(),h.toFloat(),150f,275f)
+                    assertTrue(glGetError() == GL_NO_ERROR)
+                }
                 glDisable(GL_BLEND)
                 glEnable(GL_DEPTH_TEST)
                 glMatrixMode(GL_PROJECTION)
@@ -84,6 +91,7 @@ class LandscapeRenderTest {
             val look = Vector3f(-6f,0.9f,-16f)
             val start = shot("shore",eye,look,5f)
             shot("menu",eye,look,5f)
+            shot("controls",eye,look,5f)
             shot("atlas",eye,look,5f)
             shot("town",Vector3f(0f,2.2f,25f),Vector3f(0f,3f,44f),5f)
             shot("river-camp",Vector3f(-30f,3f,-10f),Vector3f(-33f,0f,-17f),5f)
@@ -97,7 +105,8 @@ class LandscapeRenderTest {
             shot("woods",Vector3f(-6f,1.5f,1f),Vector3f(-13f,1f,6f),12f)
             shot("spawn",Vector3f(0f,2.2f,4f),Vector3f(0f,1.24f,0f),1f)
             val hero = Player().apply { position.set(-2f,0f,-7f) }
-            val bars = shot("lake-bars",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)
+            val local = shot("lake-bars",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)
+            val bars = shot("remote-bars",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)
             hero.blocking = true
             shot("guard",Vector3f(-1.3f,1.4f,-5.3f),Vector3f(-2f,0.92f,-7f),5f,hero)
             val visitor = Player().apply { position.set(1.5f,0f,-2f) }
@@ -135,6 +144,7 @@ class LandscapeRenderTest {
             for (y in h/2-3..h/2+3) for (x in w/2-45..w/2+45) {
                 val color = java.awt.Color(bars.getRGB(x,y))
                 assertTrue(color.green > 150 && color.red < 100, "Lake obscured HP at ($x,$y)")
+                assertTrue(local.getRGB(x,y) != bars.getRGB(x,y), "Local player should have no overhead bar")
             }
         } finally {
             Ui.dispose()

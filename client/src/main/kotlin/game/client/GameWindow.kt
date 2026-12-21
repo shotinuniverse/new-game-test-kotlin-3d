@@ -54,7 +54,6 @@ internal fun drawActors(
     for (entity in localCreeps) entity.drawOverhead(camera)
     for (entity in serverCreeps) entity.drawOverhead(camera)
     for (remote in remotes) remote.drawOverHeadBars(camera)
-    player.drawOverHeadBars(camera)
 }
 
 class GameWindow(
@@ -289,7 +288,27 @@ class GameWindow(
             var attackPressed = false
             var attacking = false
 
-            glfwSetKeyCallback(window) { _, key, _, action, _ ->
+            val controls = overlayMenu.controls
+            val bindings = controls.bindings
+            fun attack(action: Int) {
+                if (action == GLFW_RELEASE) attacking = false
+                if (action == GLFW_PRESS && !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
+                    attackPressed = true
+                    attacking = true
+                }
+            }
+
+            glfwSetKeyCallback(window) { _, physical, _, action, _ ->
+                if (controls.open && physical != GLFW_KEY_ESCAPE) {
+                    if (action == GLFW_PRESS) controls.capture(physical)
+                    return@glfwSetKeyCallback
+                }
+                val key = if (physical == GLFW_KEY_ESCAPE) physical else bindings.action(physical)
+                    ?: return@glfwSetKeyCallback
+                if (key == ATTACK) {
+                    attack(action)
+                    return@glfwSetKeyCallback
+                }
                 if (key == GLFW_KEY_F11 && action == GLFW_PRESS) {
                     toggleFullscreen()
                     return@glfwSetKeyCallback
@@ -355,8 +374,8 @@ class GameWindow(
                         GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.ATTRIBUTES)
                         GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
                         GLFW_KEY_R -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) reloadPistol()
-                        in GLFW_KEY_0..GLFW_KEY_9, in GLFW_KEY_KP_0..GLFW_KEY_KP_9 -> if (action == GLFW_PRESS) {
-                            val slot = hotbarSlot(key)
+                        in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
+                            val slot = key - GLFW_KEY_1
                             if (uiMode == UiMode.SHOP) {
                                 if (slot in 0..7) buyByIndex(slot)
                             } else if (uiMode == UiMode.NONE && !player.isDead) {
@@ -405,10 +424,10 @@ class GameWindow(
             }
 
             glfwSetMouseButtonCallback(window) { _, button, action, _ ->
-                if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE) {
-                    dressing.dragging = false
-                    attacking = false
-                }
+                val physical = -2 - button
+                if (controls.open && action == GLFW_PRESS && controls.capture(physical)) return@glfwSetMouseButtonCallback
+                if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE) dressing.dragging = false
+                if (bindings.action(physical) == ATTACK) attack(action)
                 if (mapOpen) {
                     if (button == GLFW_MOUSE_BUTTON_LEFT) mapDragging = action == GLFW_PRESS
                     return@glfwSetMouseButtonCallback
@@ -425,10 +444,7 @@ class GameWindow(
                         } else Unit
                         uiMode != UiMode.NONE && button == GLFW_MOUSE_BUTTON_LEFT -> handleUiClick()
                         uiMode == UiMode.INVENTORY && button == GLFW_MOUSE_BUTTON_RIGHT -> openMenuAtCursor()
-                        uiMode == UiMode.NONE && button == GLFW_MOUSE_BUTTON_LEFT -> {
-                            attackPressed = true
-                            attacking = true
-                        }
+                        else -> Unit
                     }
                 }
             }
@@ -471,7 +487,7 @@ class GameWindow(
                 val canFight = !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE
                 val wasBlocking = player.blocking
                 player.blocking = canFight && player.weapon == Weapon.SWORD && player.weaponReady &&
-                    glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS
+                    bindings.blockHeld(window)
                 if (!canFight) attacking = false
                 if (player.isDead) player.combo.reset()
                 else if (!canFight || player.blocking || !player.weaponReady || player.weapon == Weapon.PISTOL) {
@@ -697,7 +713,7 @@ class GameWindow(
     private fun firePistol() {
         if (!player.weaponReady || reloadLeft > 0f) return
         if (!loaded) {
-            showNotice("Пистолет пуст. R — перезарядить")
+            showNotice("Пистолет пуст")
             return
         }
         val target = Vector3f(player.position.x, player.eyeHeight() - 0.27f * player.crouchAmount, player.position.z)
@@ -919,8 +935,7 @@ class GameWindow(
         val h = windowHeight.toFloat()
 
         if (!mainMenu && !isOverlayOpen) {
-            val markers = mapMarkers()
-            if (mapOpen) worldMap.drawFull(w, h, markers)
+            if (mapOpen) worldMap.drawFull(w, h, mapMarkers())
             else if (uiMode == UiMode.INVENTORY) {
                 dressing.draw(w,h,cursorX,cursorY,player,lastServerSnapshot, {
                     player.wardrobe = it
@@ -936,7 +951,6 @@ class GameWindow(
                 }
             } else {
                 drawGameHud(w, h)
-                if (uiMode != UiMode.ATTRIBUTES) worldMap.drawMini(player.position.x, player.position.z, markers)
             }
         }
         if (isOverlayOpen) overlayMenu.draw(w, h, cursorX, cursorY)
@@ -960,21 +974,21 @@ class GameWindow(
                     bellStage == 0 -> "Взять задание у отца Матвея"
                     else -> "Поговорить с отцом Матвеем"
                 }
-                uiCentered(w,"E — $action",h-162f,18f,1f,0.86f,0.53f)
-            } else nearbyCitizen()?.let { uiCentered(w,"E — говорить · "+it.name,h-162f,18f,1f,0.86f,0.53f) }
+                uiCentered(w,action,h-162f,18f,1f,0.86f,0.53f)
+            } else nearbyCitizen()?.let { uiCentered(w,it.name,h-162f,18f,1f,0.86f,0.53f) }
             residents.people.firstOrNull { it.speaking != null && it.pos.distanceSquared(player.position)<49f }
                 ?.let { uiCentered(w,it.name+" — "+it.speaking,h-186f,16f,0.91f,0.83f,0.68f) }
         }
         nearbyStation()?.let { station ->
             val prompt = when (station) {
-                Laboratory.Station.KEEPER -> "E — поговорить с лаборантом"
+                Laboratory.Station.KEEPER -> "Поговорить с лаборантом"
                 Laboratory.Station.SAMPLE -> when (labStage) {
-                    Laboratory.CABINET_UNLOCKED -> "E — открыть шкаф и взять образцы"
+                    Laboratory.CABINET_UNLOCKED -> "Открыть шкаф и взять образцы"
                     Laboratory.SAMPLED, Laboratory.CONNECTED, Laboratory.SOLD -> "Шкаф открыт · образцы забраны"
-                    else -> "E — осмотреть шкаф с образцами"
+                    else -> "Осмотреть шкаф с образцами"
                 }
-                Laboratory.Station.RETORT -> "E — нагреть образец"
-                Laboratory.Station.BUYER -> "E — продать образцы"
+                Laboratory.Station.RETORT -> "Нагреть образец"
+                Laboratory.Station.BUYER -> "Продать образцы"
             }
             uiCentered(w,prompt,h-162f,18f,1f,0.86f,0.53f)
         }
@@ -984,14 +998,6 @@ class GameWindow(
                 AdventureHud.tracker(progression, w, characterProgress?.attributePoints(player.level))
             }
         }
-        if (uiMode == UiMode.NONE) battleFeedback.drawLog(w, h)
-
-        // Золото, уровень и опыт (правый верхний угол)
-        if (!player.isDead && uiMode != UiMode.SHOP) {
-            Ui.text("Золото: ${player.gold}", w - 210f, 46f, 20f, 1f, 0.84f, 0f)
-            Ui.text("Уровень: ${player.level}  Опыт: ${player.xp}", w - 210f, 74f, 15f, 0.6f, 0.8f, 1f)
-        }
-
         // Сообщение о возрождении (по центру экрана)
         if (player.isDead) {
             drawDeathOverlay(w, h)
@@ -1008,88 +1014,26 @@ class GameWindow(
         if (uiMode == UiMode.NONE && !player.isDead) {
             if (GameItems.isNearMerchant(player.position.x, player.position.z)) {
                 val label = when (progression?.questStep) {
-                    0 -> "E — поговорить с торговцем и взять задание"
-                    2 -> "E — сдать задание торговцу"
-                    else -> "E — торговать"
+                    0 -> "Поговорить с торговцем и взять задание"
+                    2 -> "Сдать задание торговцу"
+                    else -> "Торговать"
                 }
                 uiCentered(w, label, h - if (w < 1080f) 176f else 162f, 18f, 1f, 0.9f, 0.2f, pulse)
             } else if (link != null) {
                 nearbyChest()?.let { chest ->
-                    val label = if (chest.interacted) "Сундук открыт" else "E: открыть сундук"
+                    val label = if (chest.interacted) "Сундук открыт" else "Открыть сундук"
                     uiCentered(w, label, h - 162f, 18f, 1f, 1f, 0.3f, pulse)
                 }
             } else {
                 val nearby = player.getNearbyInteractable(interactables)
                 if (nearby != null && displayMessage == null) {
-                    uiCentered(w, "Нажмите E: ${nearby.name}", h - 162f, 18f, 1f, 1f, pulse)
+                    uiCentered(w, "${nearby.name}", h - 162f, 18f, 1f, 1f, pulse)
                 }
             }
         }
 
         if (!player.isDead && uiMode == UiMode.NONE) drawPistolSight(w, h)
-        // Индикатор атаки (круг вверху по центру)
-        if (!player.isDead && player.weapon == Weapon.SWORD) {
-            val cdY = 50f
-            val cdX = w / 2f
-            val cdRadius = 15f
 
-            // Фон круга (серый)
-            Ui.rect(cdX - cdRadius, cdY - cdRadius, cdRadius * 2f, cdRadius * 2f, 0.3f, 0.3f, 0.3f, 0.7f)
-            glColor4f(0.3f, 0.3f, 0.3f, 0.7f)
-            glBegin(GL_TRIANGLE_FAN)
-            glVertex2f(cdX, cdY)
-            for (i in 0..16) {
-                val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / 16f
-                glVertex2f(cdX + kotlin.math.cos(angle) * cdRadius, cdY + kotlin.math.sin(angle) * cdRadius)
-            }
-            glEnd()
-
-            // Перезарядка (жёлтый сектор)
-            if (player.attackCooldown > 0f) {
-                val cdPercent = player.attackCooldown / Player.ATTACK_COOLDOWN
-                glColor4f(0.9f, 0.7f, 0.1f, 0.7f)
-                glBegin(GL_TRIANGLE_FAN)
-                glVertex2f(cdX, cdY)
-                for (i in 0..16) {
-                    val angle = -kotlin.math.PI.toFloat() / 2f + i.toFloat() * 2f * kotlin.math.PI.toFloat() / 16f * cdPercent
-                    if (i.toFloat() * cdPercent <= 1f) {
-                        glVertex2f(cdX + kotlin.math.cos(angle) * cdRadius, cdY + kotlin.math.sin(angle) * cdRadius)
-                    }
-                }
-                glEnd()
-            } else {
-                // Готов к атаке — зелёный
-                glColor4f(0.2f, 0.9f, 0.2f, 0.5f)
-                glBegin(GL_TRIANGLE_FAN)
-                glVertex2f(cdX, cdY)
-                for (i in 0..16) {
-                    val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / 16f
-                    glVertex2f(cdX + kotlin.math.cos(angle) * cdRadius, cdY + kotlin.math.sin(angle) * cdRadius)
-                }
-                glEnd()
-            }
-
-            // Анимация атаки (белая вспышка)
-            val attackProgress = player.getAttackAnimProgress()
-            if (attackProgress > 0f) {
-                glColor4f(1f, 1f, 1f, 0.5f * (1f - attackProgress))
-                glBegin(GL_TRIANGLE_FAN)
-                glVertex2f(cdX, cdY)
-                for (i in 0..16) {
-                    val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / 16f
-                    glVertex2f(cdX + kotlin.math.cos(angle) * cdRadius, cdY + kotlin.math.sin(angle) * cdRadius)
-                }
-                glEnd()
-            }
-        }
-
-        // Подсказка управления
-        Ui.text(
-            "ЛКМ атака   |   ПКМ блок   |   E действие   |   I инвентарь   |   M карта   |   K атрибуты   |   J задания",
-            12f, h - 24f, 14f, 0.7f, 0.7f, 0.85f,
-        )
-
-        // Панели интерфейса поверх подсказок
         when (uiMode) {
             UiMode.SHOP -> drawShop(w, h)
             UiMode.INVENTORY -> Unit
@@ -1163,9 +1107,13 @@ class GameWindow(
         Ui.rect(dividerX, y + 16f, 1f, height - 32f, 0.45f, 0.32f, 0.17f, 0.8f)
 
         val slotsX = kotlin.math.floor(x + width - rightInset - slotsW)
-        val slotsBlock = slot + 16f
-        val slotsY = kotlin.math.floor(y + (height - slotsBlock) / 2f)
-        val labels = arrayOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+        val levelLabel = "Уровень ${player.level}"
+        val headerHeight = 22f
+        val slotsBlock = headerHeight + slot
+        val headerY = kotlin.math.floor(y + (height - slotsBlock) / 2f)
+        Ui.text(levelLabel, slotsX + (slotsW - Ui.textWidth(levelLabel, 16f)) / 2f,
+            headerY, 16f, 0.95f, 0.82f, 0.55f)
+        val slotsY = headerY + headerHeight
         for (i in 0 until 10) {
             val sx = slotsX + i * (slot + gap)
             Ui.rect(sx, slotsY, slot, slot, 0.62f, 0.50f, 0.34f, 0.96f)
@@ -1176,15 +1124,13 @@ class GameWindow(
                 0 -> drawHotbarIcon("hotbar-saber", sx, slotsY, slot)
                 1 -> drawHotbarIcon("hotbar-pistol", sx, slotsY, slot)
             }
-            val label = labels[i]
-            Ui.text(label, sx + slot / 2f - Ui.textWidth(label, 12f) / 2f, slotsY + slot + 3f, 12f, 0.90f, 0.78f, 0.52f)
         }
 
         if (player.weapon == Weapon.PISTOL) {
             val status = when {
                 reloadLeft > 0f -> "Заряжание ${kotlin.math.ceil(reloadLeft).toInt()} с"
                 loaded -> "Заряжен 1/1"
-                else -> "Пуст 0/1   R — зарядить"
+                else -> "Пуст 0/1"
             }
             uiCentered(w, "$status   ·   Пули $spareRounds", y - 20f, 13f, 0.88f, 0.80f, 0.68f)
         }
@@ -1210,12 +1156,6 @@ class GameWindow(
         val image = staticImages.image(key)
         if (image != null) Ui.icon(key, image, "", x + inset, y + inset, size - inset * 2f)
         else NotebookArt.drawContained(key, x + inset, y + inset, size - inset * 2f, size - inset * 2f)
-    }
-
-    private fun hotbarSlot(key: Int): Int = when (key) {
-        GLFW_KEY_0, GLFW_KEY_KP_0 -> 9
-        in GLFW_KEY_1..GLFW_KEY_9 -> key - GLFW_KEY_1
-        else -> key - GLFW_KEY_KP_1
     }
 
     private fun drawVitalRow(x: Float, y: Float, key: String, fallback: String, label: String,
@@ -1471,8 +1411,6 @@ class GameWindow(
         }
 
         val hintsY = y + 76f + shop.size * rowHeight + 4f
-        Ui.text("1-${shop.size} или клик: купить", x + 16f, hintsY, 15f, 0.8f, 0.8f, 0.9f)
-        Ui.text("Esc/E: выйти", x + width - 112f, hintsY, 15f, 0.6f, 0.6f, 0.7f)
         adventure?.let { Ui.text(AdventureHud.objectiveText(it), x + 16f, hintsY + 24f, 16f, 1f, 0.84f, 0.45f) }
     }
 
