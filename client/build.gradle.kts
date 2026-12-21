@@ -39,6 +39,10 @@ tasks.test {
     )
 }
 
+tasks.processResources {
+    from(rootProject.file("sound")) { into("sound") }
+}
+
 application {
     mainClass.set("game.client.ClientKt")
     if (System.getProperty("os.name").lowercase().contains("mac")) {

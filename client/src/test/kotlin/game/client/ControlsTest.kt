@@ -5,6 +5,17 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class ControlsTest {
+    @Test fun newActionKeepsOldAssignmentsWhenItsDefaultWasAlreadyUsed() {
+        val path = Files.createTempDirectory("controls").resolve("keys")
+        val saved = java.util.Properties()
+        Controls(path).actions.keys.filter { it != GLFW_KEY_Q }.forEach {
+            saved.setProperty(it.toString(), (if (it == GLFW_KEY_W) GLFW_KEY_Q else it).toString())
+        }
+        Files.newOutputStream(path).use { saved.store(it,null) }
+        val restored = Controls(path)
+        assertEquals(GLFW_KEY_W,restored.action(GLFW_KEY_Q))
+        assertNotEquals("Q",restored.label(GLFW_KEY_Q))
+    }
     @Test fun rebindPersistAndReset() {
         val path = Files.createTempDirectory("controls").resolve("keys")
         val keys = Controls(path)
@@ -34,10 +45,10 @@ class ControlsTest {
         assertTrue(menu.capture(GLFW_KEY_S))
         menu.back()
         assertTrue(menu.open)
-        assertFalse(menu.capture(GLFW_KEY_Q))
+        assertFalse(menu.capture(GLFW_KEY_Z))
         menu.layout(900f,680f,70f,115f,true)
-        assertTrue(menu.capture(GLFW_KEY_Q))
-        assertEquals(GLFW_KEY_W,keys.action(GLFW_KEY_Q))
+        assertTrue(menu.capture(GLFW_KEY_Z))
+        assertEquals(GLFW_KEY_W,keys.action(GLFW_KEY_Z))
         menu.back()
         assertFalse(menu.open)
     }

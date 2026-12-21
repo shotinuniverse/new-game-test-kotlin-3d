@@ -113,6 +113,7 @@ class GameWindow(
     private val worldMap = WorldMap()
     private val offlineAdventure = AdventureState()
     private val battleFeedback = BattleFeedback()
+    private val stepCadence = StepCadence()
     private var latestCombat = 0L
     private var offlineRespawn = 0
     private var counterTime = 0f
@@ -375,6 +376,7 @@ class GameWindow(
                         GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.ATTRIBUTES)
                         GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
                         GLFW_KEY_R -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) reloadPistol()
+                        GLFW_KEY_Q -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) player.dodge(input)
                         in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
                             val slot = key - GLFW_KEY_1
                             if (uiMode == UiMode.SHOP) {
@@ -485,7 +487,7 @@ class GameWindow(
                     remotePlayers.values.forEach { it.updateAnimations(dt) }
                 }
 
-                val canFight = !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE
+                val canFight = !mapOpen && !isOverlayOpen && !player.isDead && !player.dodging && uiMode == UiMode.NONE
                 val wasBlocking = player.blocking
                 player.blocking = canFight && player.weapon == Weapon.SWORD && player.weaponReady &&
                     bindings.blockHeld(window)
@@ -495,22 +497,54 @@ class GameWindow(
                     player.combo.cancel()
                     player.combo.advance(dt)
                 } else {
+                    val previousSwing = player.combo.swingSerial
                     val held = attacking
                     if (player.combo.advance(dt, held)) {
                         if (link == null) attackOffline() else link.attack(player.respawnCount)
                     }
                     if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press()
+                    if (player.combo.swingSerial != previousSwing) GameAudio.play("swing_sword.wav",0.55f)
                 }
                 if (canFight && attackPressed && player.weapon == Weapon.PISTOL) firePistol()
                 attackPressed = false
                 churchDoors.update(dt,churchDoors.near(player.position) ||
                     remotePlayers.values.any { churchDoors.near(it.position) })
 
+                var recordedWalking: String? = null
                 if (!mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
+                    val wasOnGround = player.onGround
+                    val beforeStepX = player.position.x
+                    val beforeStepZ = player.position.z
                     player.update(dt, input, solids, churchDoors.passable)
+                    val moved = kotlin.math.hypot(player.position.x-beforeStepX,player.position.z-beforeStepZ)
+                    if (wasOnGround && !player.onGround && player.velocity.y > 0f)
+                        GameAudio.play("jump_in_grass.wav",0.55f)
+                    val surface = Footsteps.surface(player.position.x,player.position.z)
+                    if (player.onGround && moved > 0.003f) {
+                        val running = moved/dt.coerceAtLeast(0.001f) > Player.MOVE_SPEED*1.25f
+                        if (surface != StepSurface.WOOD) recordedWalking =
+                            (if (running) "run" else "step") + (if (surface == StepSurface.STONE) "_on_concrete.wav" else "_on_grass.wav")
+                    }
+                    if (stepCadence.advance(moved,player.onGround,player.isCrouching) && surface == StepSurface.WOOD)
+                        Footsteps.play(surface,player.isCrouching)
                 }
-                if (canFight || wasBlocking) {
+                val nearTrees = WorldCollision.trees.any {
+                    val dx = it.x-player.position.x
+                    val dz = it.z-player.position.z
+                    dx*dx+dz*dz < 64f
+                }
+                val soundActive = !mainMenu && !isOverlayOpen && !player.isDead
+                if (!mainMenu) residents.update(System.currentTimeMillis()/1000.0, player.position.takeIf { soundActive })
+                GameAudio.setMix(GameAudio.Mix(active = soundActive,
+                    walking = recordedWalking, quiet = player.isCrouching, exhausted = player.exhausted,
+                    night = 1f-daylight(), leaves = if (nearTrees) 1f else 0f,
+                    npcSteps = residents.people.mapIndexedNotNull { index,npc ->
+                        val distance = player.position.distance(npc.pos)
+                        if (!npc.walking || distance >= 10f) null
+                        else index to (0.7f*(1f-distance/10f)*(1f-distance/10f))
+                    }.toMap()))
+                if ((!mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) || wasBlocking) {
                     link?.setPose(
                         player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount, player.blocking,
                     )
@@ -583,6 +617,7 @@ class GameWindow(
                 glfwPollEvents()
             }
         } finally {
+            GameAudio.stop()
             if (window != 0L) {
                 terrain.dispose()
                 worldMap.dispose()
@@ -665,7 +700,7 @@ class GameWindow(
         z: Float = player.position.z,
     ) {
         battleFeedback.record(CombatEvent(++latestCombat, kind, amount, x, y, z,
-            player.position.x, player.position.y + 0.95f, player.position.z))
+            player.position.x, player.position.y + 0.95f, player.position.z), player.position)
     }
 
     private fun lootNearbyCorpse(): Boolean {
@@ -712,6 +747,7 @@ class GameWindow(
         if (player.weapon == weapon) showNotice(if (weapon == Weapon.SWORD) "Меч уже в руке" else "Пистолет уже в руке")
         if (link != null) link.equipWeapon(weapon)
         else if (player.weapon != weapon) {
+            GameAudio.weaponChange(player.weapon,weapon)
             player.equip(weapon)
             localReload = 0f
             player.pistolReloading = false
@@ -858,7 +894,7 @@ class GameWindow(
         }
         for (event in frame.combat) {
             if (event.id > latestCombat) {
-                battleFeedback.record(event)
+                battleFeedback.record(event, player.position)
                 if (event.kind == CombatKind.SHOT) {
                     val at = ShotPoint(event.x, event.y, event.z)
                     (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
@@ -870,6 +906,7 @@ class GameWindow(
         }
         for (saved in frame.players) {
             if (saved.id == frame.selfId) {
+                if (lastServerSnapshot != null) GameAudio.weaponChange(player.weapon,saved.weapon)
                 if (lastServerSnapshot == null) player.initializeLocal(saved) else player.applyServerState(saved)
                 link?.pendingWardrobe?.let { player.wardrobe = it }
                 if (player.isDead && uiMode != UiMode.NONE) closeUi()
@@ -925,7 +962,6 @@ class GameWindow(
         LaboratoryRenderer.draw(labStage)
         TownRenderer.draw(churchDoors.angle)
         if (bellStage == BellQuest.SEARCH) TownRenderer.clapper(time)
-        residents.update(System.currentTimeMillis()/1000.0)
         if (player.position.z > -5f) residents.draw(time)
         glDisable(GL_FOG)
         for (obj in interactables) obj.draw(player.position)

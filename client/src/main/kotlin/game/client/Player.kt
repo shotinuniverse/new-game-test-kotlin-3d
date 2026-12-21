@@ -96,8 +96,33 @@ class Player {
         private set
     private var recoveryDelay = 0f
     private var groundSpeed = 0f
+    private var dodgeLeft = 0f
+    private var dodgeCooldown = 0f
+    private var dodgeX = 0f
+    private var dodgeZ = 0f
+    val dodging get() = dodgeLeft > 0f
+
+    fun dodge(input: PlayerInput): Boolean {
+        if (isDead || !onGround || isCrouching || blocking || pistolReloading ||
+            !weaponReady || attackCooldown > 0f || dodgeCooldown > 0f || exhausted || stamina < 25f) return false
+        val forward = input.forward.compareTo(input.backward).toFloat()
+        val side = input.right.compareTo(input.left).toFloat()
+        val back = if (forward == 0f && side == 0f) -1f else forward
+        val length = kotlin.math.hypot(back,side).coerceAtLeast(1f)
+        dodgeX = (kotlin.math.sin(yaw)*back-kotlin.math.cos(yaw)*side)/length
+        dodgeZ = (-kotlin.math.cos(yaw)*back-kotlin.math.sin(yaw)*side)/length
+        dodgeLeft = 0.28f
+        dodgeCooldown = 0.85f
+        stamina -= 25f
+        exhausted = stamina <= 0f
+        recoveryDelay = 1.25f
+        combo.cancel()
+        return true
+    }
 
     private fun resetMovement() {
+        dodgeLeft = 0f
+        dodgeCooldown = 0f
         velocity.zero()
         stamina = 100f
         exhausted = false
@@ -337,6 +362,9 @@ class Player {
             if (churchOpen) emptyList() else listOf(ChurchDoors.closedBox)
         val modelBB = ModelRenderer.getBoundingBox()
 
+        dodgeCooldown = (dodgeCooldown-dt).coerceAtLeast(0f)
+        dodgeLeft = (dodgeLeft-dt).coerceAtLeast(0f)
+        if (!onGround) dodgeLeft = 0f
         val forward = input.forward.compareTo(input.backward).toFloat()
         val sideways = input.right.compareTo(input.left).toFloat()
         val sprint = input.sprint && forward > 0f && !isCrouching && !blocking && !exhausted
@@ -349,9 +377,10 @@ class Player {
         val scale = speed / kotlin.math.hypot(forward,sideways).coerceAtLeast(1f)
         val sinYaw = kotlin.math.sin(yaw)
         val cosYaw = kotlin.math.cos(yaw)
-        val dx = (sinYaw * forward - cosYaw * sideways) * scale - velocity.x
-        val dz = (-cosYaw * forward - sinYaw * sideways) * scale - velocity.z
+        val dx = (if (dodging) dodgeX*MOVE_SPEED*SPRINT_MULTIPLIER else (sinYaw * forward - cosYaw * sideways) * scale) - velocity.x
+        val dz = (if (dodging) dodgeZ*MOVE_SPEED*SPRINT_MULTIPLIER else (-cosYaw * forward - sinYaw * sideways) * scale) - velocity.z
         val acceleration = when {
+            dodging -> 50f
             !onGround -> 3f
             speed < groundSpeed || forward == 0f && sideways == 0f -> 21f
             else -> 12f
@@ -390,7 +419,7 @@ class Player {
         if (!canMoveX || position.x == startX) velocity.x = 0f
         if (!canMoveZ || position.z == startZ) velocity.z = 0f
         groundSpeed = kotlin.math.hypot(position.x-startX,position.z-startZ) / dt.coerceAtLeast(0.00001f)
-        if (sprint && groundSpeed > MOVE_SPEED + 0.05f) {
+        if (!dodging && sprint && groundSpeed > MOVE_SPEED + 0.05f) {
             stamina = (stamina - 12.5f*dt).coerceAtLeast(0f)
             exhausted = stamina == 0f
             recoveryDelay = 1.25f

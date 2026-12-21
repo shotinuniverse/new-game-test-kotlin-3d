@@ -53,8 +53,8 @@ internal class ControlsMenu(val bindings: Controls) {
         val cancel = if (pending == null) "" else "   ·   Esc — отмена"
         text((error ?: instruction) + cancel, 24f, 56f, 16f, true)
         bindings.actions.entries.forEachIndexed { index, (id, name) ->
-            val left = 24f + (index / 12) * 414f
-            val top = 87f + (index % 12) * 36f
+            val left = 24f + (index / 13) * 414f
+            val top = 87f + (index % 13) * 33f
             if (row(left, top, 398f, pending == id)) {
                 pending = id
                 error = null
