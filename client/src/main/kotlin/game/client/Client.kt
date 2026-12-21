@@ -42,7 +42,33 @@ fun main(args: Array<String>) {
             GameWindow.Destination.MAIN_MENU -> mainMenu = true
             GameWindow.Destination.PLAY -> mainMenu = false
             GameWindow.Destination.NETWORK -> {
-                val address = javax.swing.JOptionPane.showInputDialog(
+                val choice = javax.swing.JOptionPane.showOptionDialog(null,
+                    "Создайте сервер или подключитесь к другу по адресу VPN.",
+                    "Игра по сети", javax.swing.JOptionPane.DEFAULT_OPTION,
+                    javax.swing.JOptionPane.QUESTION_MESSAGE, null,
+                    arrayOf("Создать сервер", "Подключиться по IP", "Найти серверы", "Назад"), "Создать сервер")
+                if (choice == 0) {
+                    val failure = LocalServer.start()
+                    if (failure == null) {
+                        endpoint = URI("http://127.0.0.1:8080" + GameProtocol.PATH)
+                        activeToken = null
+                        mainMenu = false
+                    } else javax.swing.JOptionPane.showMessageDialog(null, failure)
+                    continue
+                }
+                if (choice !in 1..2) continue
+                val address = if (choice == 2) {
+                    val servers = runCatching { game.shared.LanDiscovery.find() }.getOrElse {
+                        javax.swing.JOptionPane.showMessageDialog(null, "Не удалось выполнить поиск — " + it.message)
+                        emptyList()
+                    }
+                    if (servers.isEmpty()) {
+                        javax.swing.JOptionPane.showMessageDialog(null,
+                            "Серверы не найдены. Проверьте запуск сервера и доступ к UDP 18080 или подключитесь по IP.")
+                        null
+                    } else javax.swing.JOptionPane.showInputDialog(null, "Выберите сервер", "Серверы в сети",
+                        javax.swing.JOptionPane.QUESTION_MESSAGE, null, servers.toTypedArray(), servers.first()) as? String
+                } else javax.swing.JOptionPane.showInputDialog(
                     null, "Введите IP-адрес сервера в Radmin VPN или Hamachi и порт", "Игра по сети",
                     javax.swing.JOptionPane.QUESTION_MESSAGE,
                 )

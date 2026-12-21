@@ -92,6 +92,8 @@ class GameWorld(
     private val bullets = mutableListOf<FlyingShot>()
     private var nextCombatEvent = 0L
     private var chestOpen: Boolean? = null
+    private var creepsLoaded = false
+    private val pendingCreeps = mutableMapOf<Long, Pair<Long, game.server.repositories.CreepState>>()
     private val dirtyPositions = mutableSetOf<Long>()
     private val dirtyProgress = mutableSetOf<Long>()
     private val departed = mutableListOf<SimPlayer>()
@@ -126,9 +128,25 @@ class GameWorld(
 
     /** Каталог лавки и сундук читаются до замка мира: снимок и вход не ждут базу внутри симуляции. */
     fun preloadPersistent() {
+        val storedCreeps = if (!creepsLoaded) objectRepo.creeps().orEmpty() else emptyList()
         val catalog = shopCache ?: itemRepo.findAll().map { SimShopItem(it.id, it.type, it.name, it.price) }
         val storedChest = chestOpen ?: objectRepo.isOpen(chest.id)
         synchronized(lock) {
+            if (!creepsLoaded) {
+                for (saved in storedCreeps) creeps.find { it.slot.id == saved.id }?.let { c ->
+                    c.hp = saved.hp.coerceIn(0,c.maxHp)
+                    c.x = saved.x
+                    c.z = saved.z
+                    c.yaw = saved.yaw
+                    c.lootGold = saved.lootGold
+                    c.looted = saved.looted
+                    c.revision = saved.revision
+                    c.respawnAt = saved.respawnAt
+                    if (c.isDead) c.diedAt = clock() - CREEP_RESPAWN_NANOS +
+                        ((saved.respawnAt-System.currentTimeMillis()).coerceAtLeast(0)*1_000_000)
+                }
+                creepsLoaded = true
+            }
             if (shopCache == null) shopCache = catalog
             if (chestOpen == null) chestOpen = storedChest
         }
@@ -371,11 +389,15 @@ class GameWorld(
                 attacker.adventure, attacker.progress, attacker.laboratory,
                 creep.bandit, creep.slot.id == Laboratory.GUARDIAN, skill,
             )
-            reward(attacker, kill.gold, kill.xp, attacker.copy(laboratory = kill.laboratory, progress = kill.progress))
+            reward(attacker, 0, kill.xp, attacker.copy(laboratory = kill.laboratory, progress = kill.progress))
+            creep.lootGold = kill.gold
+            creep.looted = false
             attacker.laboratory = kill.laboratory
             creep.diedAt = now
         }
         creep.hp -= dealt
+        if (creep.isDead) creep.respawnAt = System.currentTimeMillis() + CREEP_RESPAWN_NANOS/1_000_000
+        queueCreep(creep, attacker.id)
         record(attacker, if (counter) CombatKind.CRITICAL else CombatKind.HIT, dealt,
             creep.x, Terrain.walkingHeight(creep.x, creep.z) + 0.85f, creep.z)
     }
@@ -505,6 +527,23 @@ class GameWorld(
     fun interact(playerId: Long, targetId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
+        creeps.firstOrNull { it.slot.id == targetId }?.let { corpse ->
+            if (!corpse.isDead) return Outcome.Refused("Противник ещё жив")
+            if (distanceTo(player, corpse.x, Terrain.walkingHeight(corpse.x,corpse.z),corpse.z) > WorldRules.INTERACTION_RANGE)
+                return Outcome.Refused("Тело слишком далеко")
+            if (corpse.looted) return Outcome.Refused("Тело уже обыскано")
+            val type = if (corpse.bandit) GameItems.PISTOL_AMMO else GameItems.POTION
+            shopItems().firstOrNull { it.type == type }?.let { item ->
+                val row = SimItem(nextTempInvId--, item.id, item.type)
+                inventories.getOrPut(playerId) { mutableListOf() } += row
+                pendingInventoryInserts += playerId to row
+            }
+            player.gold += corpse.lootGold
+            corpse.looted = true
+            queueCreep(corpse, playerId)
+            saveProgress(player)
+            return Outcome.Ok(snapshot(playerId))
+        }
         if (targetId == GameItems.MERCHANT_ID) {
             if (!GameItems.isNearMerchant(player.x, player.z) || kotlin.math.abs(player.y) > WorldRules.INTERACTION_RANGE) {
                 return Outcome.Refused("Торговец слишком далеко")
@@ -735,13 +774,19 @@ class GameWorld(
         val dt = lastTickAt?.let { ((now - it) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT) } ?: 0f
         lastTickAt = now
         advanceShots(now, dt)
-        for (creep in creeps) updateCreep(creep, now, dt)
+        for (creep in creeps) {
+            val before = listOf(creep.hp,creep.x,creep.z,creep.yaw)
+            updateCreep(creep, now, dt)
+            if (before != listOf(creep.hp,creep.x,creep.z,creep.yaw)) queueCreep(creep, GLOBAL_OWNER)
+        }
     }
 
     private fun updateCreep(creep: SimCreep, now: Long, dt: Float) {
         if (creep.isDead) {
             if (now - creep.diedAt >= CREEP_RESPAWN_NANOS) {
                 creep.hp = creep.maxHp
+                creep.looted = false
+                creep.lootGold = 0
                 creep.arms = BanditArms()
                 creep.navigation.reset()
                 creep.strikeAt = null
@@ -1091,7 +1136,15 @@ class GameWorld(
         }
     }
 
-    private fun hasPendingPersist(): Boolean =
+    private fun queueCreep(c: SimCreep, owner: Long) {
+        c.revision++
+        val pendingOwner = pendingCreeps[c.slot.id]?.first
+        pendingCreeps[c.slot.id] = (if (owner == GLOBAL_OWNER) pendingOwner ?: owner else owner) to
+            game.server.repositories.CreepState(c.slot.id,c.revision,c.hp,c.x,c.z,c.yaw,
+                c.respawnAt,c.lootGold,c.looted)
+    }
+
+    private fun hasPendingPersist(): Boolean = pendingCreeps.isNotEmpty() ||
         dirtyProgress.isNotEmpty() || departed.isNotEmpty() ||
             pendingInventoryInserts.isNotEmpty() || pendingInventoryDeletes.isNotEmpty() ||
             pendingPurchases.isNotEmpty() || pendingChestOpen || logPruneBefore != null ||
@@ -1099,6 +1152,7 @@ class GameWorld(
 
     private fun pendingOwners(): Set<Long> {
         val owners = LinkedHashSet<Long>()
+        owners += pendingCreeps.values.map { it.first }
         owners += dirtyProgress
         owners += departed.map { it.id }
         owners += pendingInventoryInserts.map { it.first }
@@ -1152,10 +1206,12 @@ class GameWorld(
         if (owner == GLOBAL_OWNER) {
             val openChest = pendingChestOpen
             val pruneBefore = logPruneBefore
-            if (!openChest && pruneBefore == null) return null
+            val states = pendingCreeps.values.filter { it.first == owner }
+            if (!openChest && pruneBefore == null && states.isEmpty()) return null
+            pendingCreeps.entries.removeAll { it.value.first == owner }
             pendingChestOpen = false
             logPruneBefore = null
-            return PersistJob(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), openChest, pruneBefore)
+            return PersistJob(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), openChest, pruneBefore, creeps = states)
         }
         val wasDirtyProgress = owner in dirtyProgress
         val departedPlayer = departed.find { it.id == owner }
@@ -1178,10 +1234,12 @@ class GameWorld(
             dirtyPositions.remove(owner)
             if (dirtyPositions.isEmpty()) positionCheckpointDue = false
         }
-        if (progress == null && position == null && inserts.isEmpty() && deletes.isEmpty() && purchases.isEmpty()) {
+        val states = pendingCreeps.values.filter { it.first == owner }
+        if (states.isEmpty() && progress == null && position == null && inserts.isEmpty() && deletes.isEmpty() && purchases.isEmpty()) {
             return null
         }
         if (wasDirtyProgress) dirtyProgress.remove(owner)
+        pendingCreeps.entries.removeAll { it.value.first == owner }
         val leaving = if (departedPlayer != null) {
             departed.removeAll { it.id == owner }
             listOf(departedPlayer)
@@ -1192,11 +1250,15 @@ class GameWorld(
         return PersistJob(
             progress?.let(::listOf) ?: emptyList(),
             position?.let(::listOf) ?: emptyList(),
-            inserts, deletes, purchases, false, null, leaving,
+            inserts, deletes, purchases, false, null, leaving, creeps = states,
         )
     }
 
     private fun restorePersistJob(job: PersistJob) {
+        for ((owner,state) in job.creeps) {
+            if ((pendingCreeps[state.id]?.second?.revision ?: -1) < state.revision)
+                pendingCreeps[state.id] = owner to state
+        }
         val departedIds = job.departed.mapTo(HashSet()) { it.id }
         dirtyProgress += job.progress.map { it.id }.filter { it in players || it !in departedIds }
         dirtyPositions += job.positions.map { it.id }
@@ -1223,6 +1285,7 @@ class GameWorld(
     }
 
     private fun writePersistJob(job: PersistJob) {
+        for ((_,state) in job.creeps) objectRepo.saveCreep(state)
         for (row in job.progress) {
             val dbPlayer = playerRepo.findById(row.id).orElse(null) ?: continue
             playerRepo.save(dbPlayer.copy(
@@ -1313,6 +1376,7 @@ class GameWorld(
         combat = players[selfId]?.combat?.toList().orEmpty(),
         progress = players[selfId]?.progress,
         projectiles = bullets.map { it.projectile.view() },
+        worldTimeMillis = System.currentTimeMillis(),
     )
 
     private data class FlyingShot(val projectile: Flintlock.Projectile, val owner: SimPlayer?)
@@ -1347,6 +1411,7 @@ class GameWorld(
         val openChest: Boolean,
         val pruneBefore: ZonedDateTime?,
         val departed: List<SimPlayer> = emptyList(),
+        val creeps: List<Pair<Long, game.server.repositories.CreepState>> = emptyList(),
         val insertedIds: MutableList<Pair<SimItem, Long>> = mutableListOf(),
     )
 
@@ -1398,6 +1463,10 @@ class GameWorld(
     }
 
     private class SimCreep(val slot: CreepCamp.Spawn) {
+        var revision = 0L
+        var respawnAt = 0L
+        var looted = false
+        var lootGold = 0
         val navigation = CreepNavigation()
         var x = slot.x
         var z = slot.z

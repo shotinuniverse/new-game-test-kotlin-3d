@@ -37,7 +37,7 @@ class LandscapeRenderTest {
             val view = Matrix4f().lookAt(eye,look,Vector3f(0f,1f,0f))
             glLoadMatrixf(view.get(FloatArray(16)))
             terrain.draw(eye,time,Matrix4f(projection).mul(view),compileBudget = 64)
-            if (name in listOf("laboratory","town","square","shop","church","portal","priest")) {
+            if (name in listOf("street-night","laboratory","town","square","shop","church","portal","priest")) {
                 TownRenderer.draw(if (name == "portal" || name == "priest") 90f else 0f)
                 Residents().apply { update(11.0); draw(time) }
                 LaboratoryRenderer.draw(game.shared.Laboratory.BRIEFED)
@@ -51,7 +51,8 @@ class LandscapeRenderTest {
             else if (name == "remote-bars") drawActors(terrain,time,eye,
                 Player().apply { position.set(20f,0f,20f) }, listOf(player),emptyList(),emptyList())
             else drawActors(terrain,time,eye,player,emptyList(),emptyList(),emptyList())
-            if (name in listOf("menu", "atlas", "controls")) {
+            if (name == "street-night") StreetLighting.draw(eye,0f,time)
+            if (name in listOf("street-night", "menu", "atlas", "controls")) {
                 Ui.init()
                 glMatrixMode(GL_PROJECTION)
                 glPushMatrix()
@@ -62,7 +63,9 @@ class LandscapeRenderTest {
                 glDisable(GL_DEPTH_TEST)
                 glEnable(GL_BLEND)
                 glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA)
-                if (name == "atlas") {
+                if (name == "street-night") {
+                    Ui.rect(0f,0f,w.toFloat(),h.toFloat(),0.025f,0.035f,0.085f,0.60f)
+                } else if (name == "atlas") {
                     val map = WorldMap()
                     map.drawFull(w.toFloat(),h.toFloat(),listOf(WorldMap.Point(0f,0f,WorldMap.Marker.SELF)))
                     map.dispose()
@@ -91,6 +94,7 @@ class LandscapeRenderTest {
             val look = Vector3f(-6f,0.9f,-16f)
             val start = shot("shore",eye,look,5f)
             shot("menu",eye,look,5f)
+            shot("street-night",Vector3f(1f,2.6f,22f),Vector3f(-1f,2.4f,40f),5f)
             shot("controls",eye,look,5f)
             shot("atlas",eye,look,5f)
             shot("town",Vector3f(0f,2.2f,25f),Vector3f(0f,3f,44f),5f)

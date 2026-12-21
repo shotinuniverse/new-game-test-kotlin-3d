@@ -349,6 +349,7 @@ class GameWindow(
                             // Открытая панель закрывается той же клавишей, что и открывалась
                             uiMode != UiMode.NONE -> closeUi()
                             player.isDead -> Unit
+                            lootNearbyCorpse() -> Unit
                             interactWithNearbyQuest() -> Unit
                             GameItems.isNearMerchant(player.position.x, player.position.z) -> {
                                 talkToMerchant()
@@ -655,7 +656,8 @@ class GameWindow(
         offlineProgress = kill.progress
         localLaboratory = kill.laboratory
         if (kill.unlockedCabinet) showNotice(Laboratory.journal(localLaboratory))
-        goldDrops += GoldDrop(entity.position, kill.gold)
+        entity.lootGold = kill.gold
+        entity.looted = false
     }
 
     private fun recordLocal(
@@ -664,6 +666,26 @@ class GameWindow(
     ) {
         battleFeedback.record(CombatEvent(++latestCombat, kind, amount, x, y, z,
             player.position.x, player.position.y + 0.95f, player.position.z))
+    }
+
+    private fun lootNearbyCorpse(): Boolean {
+        val range = WorldRules.INTERACTION_RANGE
+        if (link != null) {
+            val corpse = link.snapshot.entities.filter { it.isDead &&
+                it.type in listOf(WorldRules.CREEP_TYPE, Flintlock.BANDIT_TYPE) }
+                .minByOrNull { player.position.distanceSquared(it.x,it.y,it.z) } ?: return false
+            if (player.position.distanceSquared(corpse.x,corpse.y,corpse.z) > range*range) return false
+            link.interact(corpse.id,player.respawnCount)
+        } else {
+            val corpse = entities.filter { it.isDead && !it.looted }
+                .minByOrNull { player.position.distanceSquared(it.position) } ?: return false
+            if (player.position.distanceSquared(corpse.position) > range*range) return false
+            player.gold += corpse.lootGold
+            if (corpse.bandit) localAmmo++
+            corpse.looted = true
+            showNotice("Найдено золото — ${corpse.lootGold}" + if (corpse.bandit) " · пуля" else "")
+        }
+        return true
     }
 
     private fun showNotice(text: String, duration: Float = 3f) {
@@ -869,6 +891,7 @@ class GameWindow(
         val beforeLab = labStage
         val beforeBell = bellStage
         val joined = lastServerSnapshot != null
+        frame.worldTimeMillis?.let { worldTime = it; worldTimeReceived = System.nanoTime() }
         lastServerSnapshot = frame
         if (joined && beforeBell != bellStage) showNotice(BellQuest.message(bellStage))
         if (beforeLab != labStage) showNotice(Laboratory.journal(labStage))
@@ -884,6 +907,11 @@ class GameWindow(
             ) <= range * range
         }
     }
+
+    private var worldTime = System.currentTimeMillis()
+    private var worldTimeReceived = System.nanoTime()
+    private fun daylight(): Float = game.shared.WorldTime.daylight(
+        worldTime + (System.nanoTime() - worldTimeReceived) / 1_000_000)
 
     private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f) {
         val time = glfwGetTime().toFloat()
@@ -914,6 +942,7 @@ class GameWindow(
         }
         glEnd()
         battleFeedback.draw(cameraPos)
+        StreetLighting.draw(cameraPos, daylight(), time)
     }
 
     private fun drawUI(windowWidth: Int, windowHeight: Int) {
@@ -933,6 +962,10 @@ class GameWindow(
 
         val w = windowWidth.toFloat()
         val h = windowHeight.toFloat()
+        if (!mainMenu) {
+            val night = 1f - daylight()
+            Ui.rect(0f, 0f, w, h, 0.025f, 0.035f, 0.085f, night * 0.60f)
+        }
 
         if (!mainMenu && !isOverlayOpen) {
             if (mapOpen) worldMap.drawFull(w, h, mapMarkers())

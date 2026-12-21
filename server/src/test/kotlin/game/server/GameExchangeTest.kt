@@ -68,7 +68,15 @@ class GameExchangeTest {
     private var blockPlayerSave: CountDownLatch? = null
     private var blockedPlayerSaveId: Long? = null
     private var storedChestOpen = false
+    private val storedCreeps = mutableMapOf<Long,game.server.repositories.CreepState>()
     private val objects = Mockito.mock(WorldObjectRepository::class.java).also {
+        Mockito.doAnswer { storedCreeps.values.toList() }.`when`(it).creeps()
+        Mockito.doAnswer { invocation ->
+            val state = invocation.getArgument<game.server.repositories.CreepState>(0)
+            if ((storedCreeps[state.id]?.revision ?: -1) < state.revision) storedCreeps[state.id] = state
+            null
+        }.`when`(it).saveCreep(Mockito.any(game.server.repositories.CreepState::class.java)
+            ?: game.server.repositories.CreepState(0,0,0,0f,0f,0f,0,0,false))
         Mockito.doAnswer { storedChestOpen }.`when`(it).isOpen(1001L)
         Mockito.doAnswer {
             val wasOpen = storedChestOpen
@@ -357,6 +365,7 @@ class GameExchangeTest {
         val second = joinWithProgress()
         val creep = snapshot(exchange(GameProtocol.snapshotRequest(first))).entities.single { it.id == 1000L }
         refuse(GameProtocol.attackRequest(first, creep.id))
+        refuse(GameProtocol.interactRequest(first, creep.id))
         // Подходим вместе, чтобы первый игрок не ждал второго под ударами.
         approach(first, creep.x, creep.y, creep.z, companionId = second)
 
@@ -371,6 +380,17 @@ class GameExchangeTest {
         assertTrue(dead.isDead)
         assertEquals(0, dead.hp)
         refuse(GameProtocol.attackRequest(second, creep.id))
+        assertEquals(0, snapshot(exchange(GameProtocol.snapshotRequest(first))).players.first { it.id == first }.gold)
+        val beforeLoot = snapshot(exchange(GameProtocol.snapshotRequest(first))).inventory.size
+        val looted = snapshot(exchange("INTERACT $first ${creep.id}"))
+        assertEquals(beforeLoot + 1, looted.inventory.size)
+        refuse("INTERACT $second ${creep.id}")
+        assertEquals(beforeLoot + 1, snapshot(exchange(GameProtocol.snapshotRequest(first))).inventory.size)
+        world.awaitPersistence()
+        val reopened = GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(), objects)
+        reopened.preloadPersistent()
+        assertTrue(reopened.snapshot(first).entities.single { it.id == creep.id }.isDead)
+        assertTrue(storedCreeps.getValue(creep.id).looted)
 
         val seen = snapshot(exchange(GameProtocol.snapshotRequest(second)))
         assertEquals(dead, seen.entities.single { it.id == 1000L })
@@ -1109,7 +1129,7 @@ class GameExchangeTest {
         post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
 
-    private fun playerLines(body: String) = body.trim().lines().drop(2)
+    private fun playerLines(body: String) = body.trim().lines().drop(2).filterNot { it.startsWith("D ") }
 
     // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
     private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
