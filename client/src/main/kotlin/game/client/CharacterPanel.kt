@@ -1,4 +1,4 @@
-﻿package game.client
+package game.client
 
 import game.shared.Attribute
 import game.shared.CharacterProgress
@@ -132,13 +132,18 @@ internal object CharacterPanel {
         val skill = all[skillIndex.coerceIn(all.indices)]
         text(skill.title, 600f, 80f, 26f, RED)
         text("${p.skillStage(skill).title}   ${p.skillLevel(skill)} / ${p.skillCap(skill)}", 600f, 129f, 22f, INK)
-        skillPicture(skill, image, 638f, 164f, 355f, 245f)
-        val detailTop = 424f
-        wrap(skill.description(p.skillStage(skill)), 450f, 22f).forEachIndexed { i, line ->
+        val lines = wrap(skill.description(p), 450f, 22f)
+        val detailTop = 424f - (lines.size - 2).coerceAtLeast(0) * 29f
+        skillPicture(skill, image, 638f, 164f, 355f, detailTop - 179f)
+        lines.forEachIndexed { i, line ->
             text(line, 600f, detailTop + i * 29f, 22f, INK)
         }
         val next = p.nextRequirement(skill)
-        val requirement = if (next == null) "Открыт предел 100" else {
+        val requirement = if (skill == Skill.ONE_HANDED && p.skillLevel(skill) == 100) {
+            "Шанс 25% нанести полуторный урон мечом."
+        } else if (next == null) "Открыт предел 100" else if (skill == Skill.ONE_HANDED) {
+            "Для роста выше ${p.skillCap(skill)} нужна сила ${next.primary}"
+        } else {
             val extra = skill.secondary?.let { " и ${it.title} ${next.secondary}" }.orEmpty()
             "Для ступени «${next.title}»: ${skill.primary.title} ${next.primary}$extra"
         }

@@ -21,7 +21,7 @@ import game.shared.Laboratory
 import game.shared.Attribute
 import game.shared.CharacterProgress
 import game.shared.SkillBook
-import game.shared.SkillStage
+import game.shared.SwordGuard
 import game.shared.Skill
 import game.shared.Terrain
 import game.shared.CreepCamp
@@ -116,6 +116,8 @@ class GameWindow(
     private val stepCadence = StepCadence()
     private var latestCombat = 0L
     private var offlineRespawn = 0
+    private val offlineGuard = SwordGuard()
+    private var combatNanos = 0L
     private var counterTime = 0f
     private data class LocalShot(val projectile: Flintlock.Projectile, val hostile: Boolean)
     private val localShots = mutableListOf<LocalShot>()
@@ -488,9 +490,10 @@ class GameWindow(
                 }
 
                 val canFight = !mapOpen && !isOverlayOpen && !player.isDead && !player.dodging && uiMode == UiMode.NONE
+                player.swordSkill = characterProgress?.skillLevel(Skill.ONE_HANDED) ?: 0
                 val wasBlocking = player.blocking
                 player.blocking = canFight && player.weapon == Weapon.SWORD && player.weaponReady &&
-                    bindings.blockHeld(window)
+                    characterProgress?.let(CombatRules::canBlock) == true && bindings.blockHeld(window)
                 if (!canFight) attacking = false
                 if (player.isDead) player.combo.reset()
                 else if (!canFight || player.blocking || !player.weaponReady || player.weapon == Weapon.PISTOL) {
@@ -498,12 +501,17 @@ class GameWindow(
                     player.combo.advance(dt)
                 } else {
                     val previousSwing = player.combo.swingSerial
+                    val wasLinking = player.combo.linking
                     val held = attacking
                     if (player.combo.advance(dt, held)) {
                         if (link == null) attackOffline() else link.attack(player.respawnCount)
                     }
                     if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press()
-                    if (player.combo.swingSerial != previousSwing) GameAudio.play("swing_sword.wav",0.55f)
+                    if (!wasLinking && player.combo.linking) link?.swordLink(player.respawnCount)
+                    if (player.combo.swingSerial != previousSwing) {
+                        link?.swordWindup(player.respawnCount, player.combo.stage, player.combo.linkedFromPrevious)
+                        GameAudio.play("swing_sword.wav",0.55f)
+                    }
                 }
                 if (canFight && attackPressed && player.weapon == Weapon.PISTOL) firePistol()
                 attackPressed = false
@@ -729,12 +737,12 @@ class GameWindow(
     }
 
     private fun attackOffline() {
-        val critical = counterTime > 0f
-        val hits = player.attack(entities, critical, offlineProgress.meleeDamageBonus())
+        val kind = CombatRules.swordHit(offlineProgress, counterTime > 0f)
+        val hits = player.attack(entities, kind, offlineProgress.meleeDamageBonus())
         if (hits.isNotEmpty()) counterTime = 0f
         for ((entity, damage) in hits) {
             val target = entity.position
-            recordLocal(if (critical) CombatKind.CRITICAL else CombatKind.HIT, damage, target.x, target.y + 0.85f, target.z)
+            recordLocal(kind, damage, target.x, target.y + 0.85f, target.z)
             if (entity.isDead) onOfflineKill(entity)
         }
     }
@@ -827,12 +835,16 @@ class GameWindow(
         if (taken > 0) recordLocal(CombatKind.HURT, taken)
         if (player.hp != 0) return
         player.isDead = true
+        counterTime = 0f
         player.respawnTimer = Player.RESPAWN_TIME
         localReload = 0f
         player.pistolReloading = false
     }
 
     private fun updateOfflineCombat(dt: Float) {
+        combatNanos += (dt * 1e9).toLong()
+        val now = combatNanos
+        offlineGuard.update(player.blocking, now)
         advanceLocalShots(dt)
         if (localReload > 0f) {
             localReload = (localReload - dt).coerceAtLeast(0f)
@@ -851,7 +863,7 @@ class GameWindow(
             if (entity.isDead) continue
             val damage = if (entity.bandit) {
                 val action = entity.actArmed(
-                    dt, player, offlineProgress.detectionRange(player.wardrobe.detectionRange + CombatRules.BANDIT_DETECTION_BONUS),
+                    dt, player, offlineProgress.detectionRange(player.wardrobe.detectionRange + CombatRules.BANDIT_DETECTION_BONUS), now,
                 )
                 if (action == BanditArms.Action.FIRE) {
                     val origin = Flintlock.muzzle(entity.feet())
@@ -860,15 +872,19 @@ class GameWindow(
                         entity.feet(), entity.yaw, Flintlock.pitch(origin, target), CombatRules.BANDIT_SHOT_SPREAD, hostile = true,
                     )
                 }
-                if (action == BanditArms.Action.SWING) CombatRules.CREEP_ATTACK_DAMAGE else 0
-            } else if (!player.isDead) entity.tryAttack(player) else 0
+                if (action == BanditArms.Action.SWING) entity.tryAttack(player, now) else 0
+            } else if (!player.isDead) entity.tryAttack(player, now) else 0
             if (damage > 0) {
                 val taken = player.takeDamage(damage) { reduced ->
-                    val blocked = if (player.blocking && !entity.guardian) WorldRules.blockedDamage(reduced, player.yaw,
-                        entity.position.x-player.position.x, entity.position.z-player.position.z) else 0
+                    val blocked = if (player.blocking && !entity.guardian) offlineGuard.absorb(reduced, player.yaw,
+                        entity.position.x-player.position.x, entity.position.z-player.position.z, now, entity.windupAt, offlineProgress) else 0
                     if (blocked > 0) {
-                        if (offlineProgress.skillStage(Skill.ONE_HANDED) >= SkillStage.TRAINED) {
-                            counterTime = CombatRules.COUNTER_SECONDS
+                        if (blocked == reduced) {
+                            if (CombatRules.canCounter(offlineProgress)) counterTime = CombatRules.COUNTER_SECONDS
+                            player.parryAnimation()
+                            entity.stagger()
+                            recordLocal(CombatKind.PARRY, reduced, y = player.position.y + 1.75f)
+                            return@takeDamage reduced
                         }
                         recordLocal(CombatKind.ABSORBED, blocked, y = player.position.y + 1.75f)
                     }
@@ -892,18 +908,6 @@ class GameWindow(
                 3 -> showNotice("Задание выполнено: ${FirstQuest.title}")
             }
         }
-        for (event in frame.combat) {
-            if (event.id > latestCombat) {
-                battleFeedback.record(event, player.position)
-                if (event.kind == CombatKind.SHOT) {
-                    val at = ShotPoint(event.x, event.y, event.z)
-                    (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
-                        ?.takeIf { it.weapon == Weapon.PISTOL && Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
-                        ?.shotAnimation()
-                }
-                latestCombat = event.id
-            }
-        }
         for (saved in frame.players) {
             if (saved.id == frame.selfId) {
                 if (lastServerSnapshot != null) GameAudio.weaponChange(player.weapon,saved.weapon)
@@ -920,6 +924,23 @@ class GameWindow(
         for (saved in creeps) serverCreeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)
         serverCreeps.keys.retainAll(creeps.map { it.id }.toSet())
 
+        for (event in frame.combat) {
+            if (event.id > latestCombat) {
+                battleFeedback.record(event, player.position)
+                if (event.kind == CombatKind.PARRY) {
+                    val defender = if (event.defenderId == frame.selfId) player else remotePlayers[event.defenderId]
+                    defender?.parryAnimation()
+                    serverCreeps[event.attackerId]?.stagger()
+                }
+                if (event.kind == CombatKind.SHOT) {
+                    val at = ShotPoint(event.x, event.y, event.z)
+                    (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
+                        ?.takeIf { it.weapon == Weapon.PISTOL && Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
+                        ?.shotAnimation()
+                }
+                latestCombat = event.id
+            }
+        }
         for (saved in frame.chests) {
             val chest = serverChests.getOrPut(saved.id) { ChestView(saved) }
             if (saved.isOpen && !chest.interacted) chest.interact()

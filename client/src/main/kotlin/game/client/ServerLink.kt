@@ -110,6 +110,14 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
     }
 
+    fun swordWindup(respawnCount: Int, stage: Int, linked: Boolean) {
+        actions.offer(Action(GameProtocol.swordWindupRequest(selfId, respawnCount, stage, linked), respawnCount))
+    }
+
+    fun swordLink(respawnCount: Int) {
+        actions.offer(Action(GameProtocol.swordLinkRequest(selfId, respawnCount), respawnCount))
+    }
+
     fun interact(targetId: Long, respawnCount: Int) {
         actions.offer(Action(GameProtocol.interactRequest(selfId, targetId), respawnCount))
     }

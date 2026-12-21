@@ -118,6 +118,16 @@ class GameController(private val world: GameWorld) {
                     if (!ok) return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Attack failed"))
                     Handled.Snapshot(request.playerId)
                 }
+                is ClientCommand.SwordWindup -> {
+                    if (!world.swordWindup(request.playerId, request.respawnCount, request.stage, request.linked))
+                        return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Sword windup refused"))
+                    Handled.Snapshot(request.playerId)
+                }
+                is ClientCommand.SwordLink -> {
+                    if (!world.swordLink(request.playerId, request.respawnCount))
+                        return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Sword link refused"))
+                    Handled.Snapshot(request.playerId)
+                }
                 is ClientCommand.RaiseAttribute -> outcome(request.playerId, world.raiseAttribute(request.playerId, request.attribute, request.target))
                 is ClientCommand.Dress -> outcome(request.playerId, world.dress(request.playerId, request.wardrobe))
                 is ClientCommand.Equip -> outcome(request.playerId, world.equip(request.playerId, request.weapon))

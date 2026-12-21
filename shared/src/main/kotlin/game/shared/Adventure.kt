@@ -33,10 +33,11 @@ class AdventureState(var questStep: Int = 0, var questCount: Int = 0) {
     fun snapshot() = AdventureSnapshot(questStep, questCount)
 }
 
-enum class CombatKind { HIT, HURT, CRITICAL, HEAL, ABSORBED, SHOT }
+enum class CombatKind { HIT, HURT, CRITICAL, HEAL, ABSORBED, SHOT, PARRY, COUNTER }
 
 data class CombatEvent(
     val id: Long, val kind: CombatKind, val amount: Int,
     val x: Float, val y: Float, val z: Float,
     val fromX: Float = x, val fromY: Float = y, val fromZ: Float = z,
+    val defenderId: Long? = null, val attackerId: Long? = null,
 )

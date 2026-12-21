@@ -6,11 +6,61 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class CombatRulesTest {
+    private fun sword(level: Int): CharacterProgress {
+        var p = CharacterProgress.START
+        for (strength in 2..9) p = p.raise(Attribute.STRENGTH, 10, strength)!!
+        return p.practice(Skill.ONE_HANDED, level * 4)
+    }
+
+    @Test
+    fun `sword abilities unlock exactly at each threshold`() {
+        for (level in 0..100) {
+            val p = sword(level)
+            assertEquals(level >= 25, CombatRules.canBlock(p))
+            assertEquals(level >= 50, CombatRules.canParry(p))
+            assertEquals(level >= 75, CombatRules.canCounter(p))
+            val guard = SwordGuard()
+            guard.update(true, 10L)
+            assertEquals(when {
+                level < 25 -> 0
+                level < 50 -> 7
+                else -> 10
+            }, guard.absorb(10, 0f, 0f, -1f, 100L, 0L, p))
+            val hits = (0..3).map { roll -> CombatRules.swordHit(p, false) { roll } }
+            assertEquals(if (level == 100) 1 else 0, hits.count { it == CombatKind.CRITICAL })
+        }
+        assertEquals(CombatKind.CRITICAL, CombatRules.swordHit(sword(100), true) { 0 })
+        assertEquals(CombatKind.COUNTER, CombatRules.swordHit(sword(100), true) { 1 })
+    }
+
+    @Test
+    fun `guard raised before windup only blocks`() {
+        val guard = SwordGuard(CombatRules.NETWORK_ALLOWANCE)
+        guard.update(true, 0L)
+        assertEquals(7, guard.absorb(10, 0f, 0f, -1f, 600_000_001L, 1L, sword(50)))
+    }
+
+    @Test
+    fun `parry consumes one press and expires even while poses arrive`() {
+        val guard = SwordGuard(CombatRules.NETWORK_ALLOWANCE)
+        guard.update(true, 0L)
+        assertEquals(0, guard.absorb(10, 0f, 0f, 1f, 100_000_000L, 0L, sword(50)))
+        assertEquals(1, guard.absorb(1, 0f, 0f, -1f, 350_000_000L, 0L, sword(50)))
+        guard.update(true, 360_000_000L)
+        assertEquals(7, guard.absorb(10, 0f, 0f, -1f, 360_000_000L, 0L, sword(50)))
+        guard.update(false, 400_000_000L)
+        guard.update(true, 500_000_000L)
+        guard.update(true, 800_000_000L)
+        assertEquals(7, guard.absorb(10, 0f, 0f, -1f, 1_200_000_001L, 500_000_000L, sword(50)))
+        assertFalse(CombatRules.canCounter(CharacterProgress.START))
+    }
+
     @Test
     fun `melee damage grows with level and counter adds a third`() {
-        assertEquals(Leveling.attackDamage(1), CombatRules.meleeDamage(1, 0, 0, false))
-        val base = CombatRules.meleeDamage(3, 4, 2, false)
-        assertEquals(base + base / 3, CombatRules.meleeDamage(3, 4, 2, true))
+        assertEquals(Leveling.attackDamage(1), CombatRules.meleeDamage(1, 0, 0, CombatKind.HIT))
+        val base = CombatRules.meleeDamage(3, 4, 2, CombatKind.HIT)
+        assertEquals(base + base / 2, CombatRules.meleeDamage(3, 4, 2, CombatKind.CRITICAL))
+        assertEquals(base + base / 3, CombatRules.meleeDamage(3, 4, 2, CombatKind.COUNTER))
     }
 
     @Test

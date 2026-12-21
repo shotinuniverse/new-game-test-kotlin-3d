@@ -195,7 +195,11 @@ class GameExchangeTest {
         assertTrue(frames.any { it.combat.any { event -> event.kind == game.shared.CombatKind.SHOT } })
         val close = playerAt(1.25f)
         assertEquals(game.shared.Weapon.SWORD, frame(close).entities.single { it.id == spawn.id }.weapon)
-        assertTrue(List(8) { frame(close) }.any { it.players.single { p -> p.id == close }.hp < 100 })
+        val melee = List(15) { frame(close) }
+        val windup = melee.indexOfFirst { it.entities.single { e -> e.id == spawn.id }.windup }
+        val hit = melee.indexOfFirst { it.players.single { p -> p.id == close }.hp < 100 }
+        assertTrue(windup >= 0)
+        assertEquals(windup + 6, hit, "The blade must be visible for six 100 ms ticks before contact")
     }
 
     @Test
@@ -906,9 +910,73 @@ class GameExchangeTest {
     }
 
     @Test
-    fun `front guard reduces creep damage prevents attacks and expires without input`() {
-        val me = joinWithProgress()
-        walkIntoAttackRange(me)
+    fun `server refuses guard below level 25`() {
+        val me = swordsman(24)
+        val hero = exchange(GameProtocol.snapshotRequest(me)).self()
+        assertTrue(!exchange(GameProtocol.poseRequest(me, hero.x, hero.y, hero.z, hero.yaw, 0, true)).self().blocking)
+    }
+
+    @Test
+    fun `observer receives sword skill and one swing for duplicate attacks`() {
+        val me = swordsman(75)
+        beginWindup(me)
+        val observer = joinCampObserver()
+        val command = GameProtocol.attackRequest(me)
+        exchange(command)
+        val first = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.single { it.id == me }
+        assertEquals(75, first.swordSkill)
+        assertEquals(1L, first.swordSwing)
+        exchange(command)
+        clock.addAndGet(100_000_000L)
+        val repeated = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.single { it.id == me }
+        assertEquals(first.swordSwing, repeated.swordSwing)
+        assertEquals(0.1f, repeated.swordSwingAge, 0.001f)
+    }
+
+    @Test
+    fun `observer sees windup before impact and stale life cannot trigger it`() {
+        val me = swordsman(50)
+        beginWindup(me)
+        val observer = joinCampObserver()
+        refuse(GameProtocol.swordWindupRequest(me, 1))
+        val windup = GameProtocol.swordWindupRequest(me, 0)
+        exchange(windup)
+        exchange(windup)
+        val first = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.single { it.id == me }
+        assertTrue(first.swordSwingStartsAtWindup)
+        assertEquals(1L, first.swordSwing)
+        clock.addAndGet(250_000_000L)
+        exchange(GameProtocol.attackRequest(me))
+        val impact = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.single { it.id == me }
+        assertEquals(1L, impact.swordSwing)
+        assertEquals(0.25f, impact.swordSwingAge, 0.001f)
+    }
+
+    @Test
+    fun `observer receives combo stages and linked third cut`() {
+        val me = swordsman(75)
+        beginWindup(me)
+        val observer = joinCampObserver()
+        for (stage in 1..3) {
+            exchange(GameProtocol.swordWindupRequest(me, 0, stage, stage == 3))
+            val actor = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.single { it.id == me }
+            assertEquals(stage, actor.swordSwingStage)
+            assertEquals(stage == 3, actor.swordSwingLinked)
+            if (stage == 2) {
+                clock.addAndGet(340_000_000L)
+                exchange(GameProtocol.swordLinkRequest(me, 0))
+                val linked = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.single { it.id == me }
+                assertTrue(linked.swordSwingLinking)
+                clock.addAndGet(160_000_000L)
+            } else clock.addAndGet(500_000_000L)
+        }
+    }
+
+    @Test
+    fun `front parry is shared once and guard expires without input`() {
+        val me = swordsman(50)
+        beginWindup(me)
+        val observer = joinCampObserver()
         val frame = snapshot(exchange(GameProtocol.snapshotRequest(me)))
         val hero = frame.players.first { it.id == me }
         val creep = frame.entities.single { it.id == 1000L }
@@ -916,9 +984,15 @@ class GameExchangeTest {
         fun guard(held: Boolean) = exchange(GameProtocol.poseRequest(me,hero.x,hero.y,hero.z,yaw,0,held)).self()
         assertTrue(guard(true).blocking)
         refuse(GameProtocol.attackRequest(me))
-        clock.addAndGet(100_000_000L)
+        clock.addAndGet(300_000_000L)
         val hit = exchange(GameProtocol.snapshotRequest(me)).self()
-        assertEquals(hero.hp - 3, hit.hp)
+        assertEquals(hero.hp, hit.hp)
+        val parry = snapshot(exchange(GameProtocol.snapshotRequest(me))).combat.single { it.kind == game.shared.CombatKind.PARRY }
+        assertEquals(me, parry.defenderId)
+        assertEquals(creep.id, parry.attackerId)
+        val seen = snapshot(exchange(GameProtocol.snapshotRequest(observer)))
+        assertEquals(parry, seen.combat.single { it.id == parry.id })
+        assertEquals(hit.hp, seen.players.single { it.id == me }.hp)
         assertTrue(!guard(false).blocking)
         assertTrue(guard(true).blocking)
         clock.addAndGet(700_000_000L)
@@ -926,12 +1000,69 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `trained counter applies once even on duplicate attack and reaches observer`() {
+        val me = swordsman(75)
+        beginWindup(me)
+        val observer = joinCampObserver()
+        val frame = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        val hero = frame.players.single { it.id == me }
+        val creep = frame.entities.single { it.id == 1000L }
+        val yaw = kotlin.math.atan2(creep.x - hero.x, hero.z - creep.z)
+        fun guard(held: Boolean) = exchange(GameProtocol.poseRequest(me, hero.x, hero.y, hero.z, yaw, 0, held))
+        guard(true)
+        clock.addAndGet(300_000_000L)
+        guard(false)
+        val attack = GameProtocol.attackRequest(me)
+        exchange(attack)
+        val result = snapshot(exchange(attack))
+        val counter = result.combat.single { it.kind == game.shared.CombatKind.COUNTER }
+        assertEquals(creep.hp - counter.amount, result.entities.single { it.id == creep.id }.hp)
+        assertTrue(counter in snapshot(exchange(GameProtocol.snapshotRequest(observer))).combat)
+        clock.addAndGet(800_000_000L)
+        assertEquals(game.shared.CombatKind.HIT, snapshot(exchange(attack)).combat.last().kind)
+    }
+
+    @Test
+    fun `late guard cannot change an already resolved hit`() {
+        val me = swordsman(50)
+        beginWindup(me)
+        val frame = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        val hero = frame.players.single { it.id == me }
+        val creep = frame.entities.single { it.id == 1000L }
+        val yaw = kotlin.math.atan2(creep.x - hero.x, hero.z - creep.z)
+        clock.addAndGet(310_000_000L)
+        val result = snapshot(exchange(GameProtocol.poseRequest(me, hero.x, hero.y, hero.z, yaw, 0, true)))
+        assertEquals(hero.hp - 10, result.players.single { it.id == me }.hp)
+        assertTrue(result.combat.none { it.kind == game.shared.CombatKind.PARRY })
+    }
+
+    @Test
+    fun `holding through repeated poses only blocks the next strike`() {
+        val me = swordsman(50)
+        beginWindup(me)
+        val frame = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        val hero = frame.players.single { it.id == me }
+        val creep = frame.entities.single { it.id == 1000L }
+        val yaw = kotlin.math.atan2(creep.x - hero.x, hero.z - creep.z)
+        val guard = GameProtocol.poseRequest(me, hero.x, hero.y, hero.z, yaw, 0, true)
+        exchange(guard)
+        repeat(10) {
+            clock.addAndGet(200_000_000L)
+            exchange(guard)
+        }
+        val result = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        assertEquals(hero.hp - 3, result.players.single { it.id == me }.hp)
+        assertEquals(1, result.combat.count { it.kind == game.shared.CombatKind.PARRY })
+        assertEquals(1, result.combat.count { it.kind == game.shared.CombatKind.ABSORBED })
+    }
+
+    @Test
     fun `creep kills a player and respawn discards movement from the previous life`() {
         val me = joinWithProgress(hp = 10)
         val observer = snapshot(exchange("JOIN")).selfId
         val creep = snapshot(exchange(GameProtocol.snapshotRequest(me))).entities.single { it.id == 1000L }
-        walkIntoAttackRange(me)
-        clock.addAndGet(100_000_000L)
+        beginWindup(me)
+        clock.addAndGet(300_000_000L)
         val dead = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.first { it.id == me }
         assertTrue(dead.isDead)
         assertEquals(0, dead.hp)
@@ -1291,6 +1422,31 @@ class GameExchangeTest {
         approach(id, 0f, 0f, 36f)
         approach(id, GameItems.MERCHANT_X, 0f, 36f)
         approach(id, GameItems.MERCHANT_X, 0f, GameItems.MERCHANT_Z - 1.1f)
+    }
+
+    private fun swordsman(level: Int): Long {
+        var progress = game.shared.CharacterProgress.START
+        for (strength in 2..9) progress = progress.raise(Attribute.STRENGTH, 10, strength)!!
+        val account = createAccount()
+        dbPlayers[account.id] = account.copy(characterProgress = progress.practice(Skill.ONE_HANDED, level * 4).encode())
+        joinAs(account.id)
+        return account.id
+    }
+
+    private fun beginWindup(me: Long) {
+        walkIntoAttackRange(me)
+        clock.addAndGet(100_000_000L)
+        val frame = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        assertTrue(frame.entities.single { it.id == 1000L }.windup)
+        assertTrue(frame.combat.none { it.kind == game.shared.CombatKind.HURT })
+        clock.addAndGet(300_000_000L)
+    }
+
+    private fun joinCampObserver(): Long {
+        val account = createAccount()
+        dbPlayers[account.id] = account.copy(x = -20f, z = -10f)
+        joinAs(account.id)
+        return account.id
     }
 
     private fun walkIntoAttackRange(id: Long) {

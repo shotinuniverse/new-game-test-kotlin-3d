@@ -134,6 +134,75 @@ object SkeletalAnimator {
         model.leftArm.animRot.z += (1f-rest)*0.47f
     }
 
+    /** Visible body motion for the five one-handed skill thresholds. */
+    fun swordAttack(model: SkeletalModel, progress: Float, skill: Int, stage: Int = 1,
+                    linkedFromPrevious: Boolean = false, linking: Boolean = false) {
+        attack(model, progress, stage, linkedFromPrevious, linking)
+        fun pulse(t: Float, from: Float, peak: Float, to: Float): Float {
+            if (t <= from || t >= to) return 0f
+            val u = if (t < peak) (t - from) / (peak - from) else (to - t) / (to - peak)
+            return u * u * (3f - 2f * u)
+        }
+        val level = when {
+            skill >= 100 -> 4
+            skill >= 75 -> 3
+            skill >= 50 -> 2
+            skill >= 25 -> 1
+            else -> 0
+        }
+        val hip = if (level == 0) pulse(progress, 0.32f, 0.67f, 1f) else pulse(progress, 0.08f, 0.44f, 0.91f)
+        val shoulder = if (level == 0) pulse(progress, 0.42f, 0.74f, 1f) else pulse(progress, 0.16f, 0.51f, 0.96f)
+        val loading = pulse(progress, 0.01f, 0.23f, 0.53f)
+        val follow = pulse(progress, 0.35f, 0.69f, 1f)
+        val strength = floatArrayOf(0.20f, 0.34f, 0.46f, 0.57f, 0.64f)[level]
+        // The rising third cut turns back in the opposite direction.
+        val direction = if (stage == 3) -1f else 1f
+        val turn = direction * strength
+        model.root.animRot.y += turn * hip - direction * 0.13f * loading
+        model.leftLeg.animRot.y -= turn * hip * 0.70f
+        model.rightLeg.animRot.y -= turn * hip * 0.70f
+        model.spine.animRot.y += turn * 0.45f * shoulder
+        model.head.animRot.y -= turn * 0.38f * shoulder
+        model.root.animPos.z += if (level == 0) follow * 0.045f else hip * (0.035f + 0.009f * level)
+        model.root.animPos.y -= hip * 0.022f
+        model.rightLeg.animRot.x -= hip * 0.18f
+        model.rightKnee.animRot.x += hip * 0.30f
+        model.rightFoot.animRot.x -= hip * 0.12f
+        model.leftLeg.animRot.x += hip * 0.10f
+        model.leftKnee.animRot.x += hip * 0.14f
+        model.leftFoot.animRot.x -= hip * 0.24f
+        model.leftArm.animRot.x -= shoulder * (0.12f + level * 0.05f)
+        model.spine.animRot.x += if (level == 0) follow * 0.17f else shoulder * 0.06f
+        if (level == 4) {
+            val stance = pulse(progress, 0.01f, 0.43f, 0.98f)
+            model.root.animPos.y -= stance * 0.065f
+            model.leftLeg.animRot.z -= stance * 0.20f
+            model.rightLeg.animRot.z += stance * 0.20f
+            model.leftFoot.animRot.z += stance * 0.20f
+            model.rightFoot.animRot.z -= stance * 0.20f
+            model.leftKnee.animRot.x += stance * 0.22f
+            model.rightKnee.animRot.x += stance * 0.26f
+            model.leftFoot.animRot.x -= stance * 0.22f
+            model.rightFoot.animRot.x -= stance * 0.26f
+            model.spine.animRot.x += stance * 0.06f
+        }
+        if (level == 0) {
+            model.rightArm.animRot.x -= loading * 0.20f
+            model.spine.animRot.z += follow * 0.12f
+        }
+        if (stage == 2 || stage == 3) {
+            // Shape each cut without moving either end of the linked pose.
+            val swing = pulse(progress, 0f, 0.50f, 1f)
+            val control = floatArrayOf(0.15f, 0.10f, 0.06f, 0.03f, 0.01f)[level]
+            val extension = if (level >= 2) (level - 1) * 0.035f else 0f
+            val armOffset = if (stage == 2) -(control + extension) * swing else (control - extension) * swing
+            model.rightArm.animRot.x += armOffset
+            model.wrist.animRot.x -= armOffset
+            model.blade.animRot.z += direction * (0.06f + 0.025f * level) * swing
+            model.spine.animRot.z += direction * (0.03f + 0.018f * level) * shoulder
+        }
+    }
+
     fun readyWeapon(model: SkeletalModel, weapon: Weapon, drawProgress: Float, reload: Boolean, recoil: Float) {
         val t = drawProgress * drawProgress * (3f - 2f * drawProgress)
         if (weapon == Weapon.SWORD) {

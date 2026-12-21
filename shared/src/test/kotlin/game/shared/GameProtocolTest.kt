@@ -7,6 +7,17 @@ import kotlin.test.assertTrue
 
 class GameProtocolTest {
     @Test
+    fun `sword animation snapshot preserves skill and swing for living and dead players`() {
+        val alive = PlayerSnapshot(1, 0f, 0f, 0f, 0f, swordSkill = 100, swordSwing = 42, swordSwingAge = 0.125f)
+        val dead = PlayerSnapshot(2, 0f, 0f, 0f, 0f, isDead = true, swordSkill = 75,
+            swordSwing = 9, swordSwingAge = 0.2f, swordSwingStage = 3, swordSwingLinked = true,
+            swordSwingLinking = true)
+        val result = GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(alive, dead))))
+        assertEquals(alive, result.players[0])
+        assertEquals(dead, result.players[1])
+    }
+
+    @Test
     fun `level travels in alive and dead player lines`() {
         val alive = PlayerSnapshot(1, 1f, 2f, 3f, 0.5f, hp = 80, maxHp = 120, gold = 15, xp = 125, level = 2)
         val dead = PlayerSnapshot(2, 1f, 2f, 3f, 0.5f, isDead = true, respawnTimer = 3.5f, level = 7, respawnCount = 2)

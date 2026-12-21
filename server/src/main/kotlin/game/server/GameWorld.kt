@@ -28,7 +28,7 @@ import game.shared.QuestType
 import game.shared.Attribute
 import game.shared.CharacterProgress
 import game.shared.SkillBook
-import game.shared.SkillStage
+import game.shared.SwordGuard
 import game.shared.Skill
 import game.shared.Terrain
 import game.shared.WorldCollision
@@ -336,7 +336,9 @@ class GameWorld(
         val player = activePlayer(playerId) ?: return null
         if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
         val now = clock()
-        player.guardAt = if (blocking && player.weapon == Weapon.SWORD && now >= player.weaponReadyAt) now else null
+        if (!player.blocking(now)) player.guard.update(false, now)
+        player.guardAt = if (blocking && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD && now >= player.weaponReadyAt) now else null
+        player.guard.update(player.guardAt != null, now)
         val elapsed = player.consumeMovementTime(now)
         val (nx, ny, nz) = WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget)
         updatePosition(player, nx, ny, nz, yaw)
@@ -370,19 +372,57 @@ class GameWorld(
         val now = clock()
         if (attacker.isDead || attacker.weapon != Weapon.SWORD || now < attacker.weaponReadyAt || attacker.blocking(now)) return false
 
-        val creep = nearestCreep(attacker, CombatRules.PLAYER_ATTACK_RANGE, targetId) ?: return targetId == null
+        val creep = nearestCreep(attacker, CombatRules.PLAYER_ATTACK_RANGE, targetId)
+        if (creep == null && targetId != null) return false
+        if (attacker.lastSwingAt?.let { now - it < ATTACK_COOLDOWN_NANOS } != true) {
+            attacker.swingSerial++
+            attacker.lastSwingAt = now
+            attacker.swingStartsAtWindup = false
+            attacker.swingStage = 1
+            attacker.swingLinked = false
+            attacker.swingLinking = false
+        }
+        if (creep == null) return true
         if (attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
-        val counter = attacker.counterAt?.let { now - it <= COUNTER_NANOS } == true
+        val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
+        val kind = CombatRules.swordHit(attacker.progress, counter)
         val power = CombatRules.meleeDamage(
-            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), counter,
+            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), kind,
         )
-        hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, counter)
+        hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, kind)
         attacker.lastAttackAt = now
         attacker.counterAt = null
         return true
     }
 
-    private fun hitCreep(creep: SimCreep, attacker: SimPlayer, power: Int, skill: Skill, now: Long, counter: Boolean = false) {
+    fun swordWindup(playerId: Long, respawnCount: Int, stage: Int, linked: Boolean): Boolean {
+        val player = activePlayer(playerId) ?: return false
+        val now = clock()
+        if (player.isDead || player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
+            now < player.weaponReadyAt || player.blocking(now)) return false
+        if (player.lastSwingAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
+        player.swingSerial++
+        player.lastSwingAt = now
+        player.swingStartsAtWindup = true
+        player.swingStage = stage
+        player.swingLinked = linked
+        player.swingLinking = false
+        return true
+    }
+
+    fun swordLink(playerId: Long, respawnCount: Int): Boolean {
+        val player = activePlayer(playerId) ?: return false
+        val now = clock()
+        if (player.isDead || player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
+            player.blocking(now)) return false
+        if (player.swingStage == 2 &&
+            player.lastSwingAt?.let { now - it in 0 until ATTACK_COOLDOWN_NANOS } == true) {
+            player.swingLinking = true
+        }
+        return true
+    }
+
+    private fun hitCreep(creep: SimCreep, attacker: SimPlayer, power: Int, skill: Skill, now: Long, kind: CombatKind = CombatKind.HIT) {
         val dealt = minOf(creep.hp, power)
         if (creep.hp == dealt) {
             val kill = AdventureRules.afterCreepKill(
@@ -398,8 +438,13 @@ class GameWorld(
         creep.hp -= dealt
         if (creep.isDead) creep.respawnAt = System.currentTimeMillis() + CREEP_RESPAWN_NANOS/1_000_000
         queueCreep(creep, attacker.id)
-        record(attacker, if (counter) CombatKind.CRITICAL else CombatKind.HIT, dealt,
-            creep.x, Terrain.walkingHeight(creep.x, creep.z) + 0.85f, creep.z)
+        val hitY = Terrain.walkingHeight(creep.x, creep.z) + 0.85f
+        if (kind != CombatKind.HIT) {
+            broadcastCombat(attacker, CombatEvent(
+                ++nextCombatEvent, kind, dealt, creep.x, hitY, creep.z,
+                attacker.x, attacker.y + 0.95f, attacker.z,
+            ))
+        } else record(attacker, CombatKind.HIT, dealt, creep.x, hitY, creep.z)
     }
 
     fun equip(id: Long, weapon: Weapon): Outcome {
@@ -492,12 +537,17 @@ class GameWorld(
         }
     }
 
+    private fun broadcastCombat(source: SimPlayer, event: CombatEvent) {
+        for (observer in players.values) {
+            if (observer.feet().distanceSquared(source.feet()) < 28f * 28f) observer.receive(event)
+        }
+    }
+
     private fun record(
         player: SimPlayer, kind: CombatKind, amount: Int,
         x: Float = player.x, y: Float = player.y + 1.5f, z: Float = player.z,
     ) {
-        if (player.combat.size == 16) player.combat.removeFirst()
-        player.combat.addLast(CombatEvent(
+        player.receive(CombatEvent(
             ++nextCombatEvent, kind, amount, x, y, z, player.x, player.y + 0.95f, player.z,
         ))
     }
@@ -797,18 +847,25 @@ class GameWorld(
             }
             return
         }
-        if (dt == 0f) return
+        if (dt == 0f || now < creep.staggerUntil) return
 
         creep.strikeAt?.let { deadline ->
             if (now >= deadline) {
                 creep.strikeAt = null
                 creep.lastAttackAt = now
+                val heavy = creep.slot.id == Laboratory.GUARDIAN
+                val reach = when {
+                    heavy -> CombatRules.GUARDIAN_STRIKE_RANGE
+                    creep.bandit -> CombatRules.BANDIT_REACH
+                    else -> CombatRules.CREEP_ATTACK_RANGE
+                }
                 val victim = players[creep.victim]
                 if (victim != null && !victim.isDead && sessionIsActive(victim,now) &&
                     distanceTo(victim,creep.x,Terrain.walkingHeight(creep.x,creep.z),creep.z) <=
-                        CombatRules.GUARDIAN_STRIKE_RANGE * CombatRules.GUARDIAN_STRIKE_RANGE &&
-                    creep.navigation.canReach(creep.x,creep.z,victim.x,victim.z))
-                    damagePlayer(victim,creep,now,heavy = true)
+                        reach * reach &&
+                    (if (creep.bandit) Flintlock.bladeClear(creep.feet(), victim.feet())
+                     else creep.navigation.canReach(creep.x, creep.z, victim.x, victim.z)))
+                    damagePlayer(victim, creep, now, heavy, deadline - CombatRules.WINDUP_NANOS)
             }
             return
         }
@@ -834,7 +891,7 @@ class GameWorld(
             creep.yaw = atan2(player.x - creep.x, creep.z - player.z)
             when (creep.arms.update(dt, sqrt(distance), clear)) {
                 BanditArms.Action.APPROACH -> moveCreep(creep, player.x, player.z, CombatRules.CREEP_SPEED * dt)
-                BanditArms.Action.SWING -> damagePlayer(player, creep, now)
+                BanditArms.Action.SWING -> creep.beginSwing(player, now)
                 BanditArms.Action.FIRE -> startShot(
                     creep.feet(), creep.yaw, Flintlock.pitch(origin, goal), CombatRules.BANDIT_SHOT_SPREAD, null,
                 )
@@ -845,14 +902,7 @@ class GameWorld(
         if (distance <= CombatRules.CREEP_ATTACK_RANGE * CombatRules.CREEP_ATTACK_RANGE &&
             creep.navigation.canReach(creep.x,creep.z,player.x,player.z)) {
             if (creep.lastAttackAt?.let { now - it < CREEP_ATTACK_COOLDOWN_NANOS } != true) {
-                if (creep.slot.id == Laboratory.GUARDIAN) {
-                    creep.victim = player.id
-                    creep.strikeAt = now + GUARDIAN_WINDUP_NANOS
-                    creep.yaw = atan2(player.x-creep.x,creep.z-player.z)
-                } else {
-                    damagePlayer(player, creep, now)
-                    creep.lastAttackAt = now
-                }
+                creep.beginSwing(player, now)
             }
         } else {
             moveCreep(creep, player.x, player.z, CombatRules.CREEP_SPEED * dt)
@@ -866,14 +916,26 @@ class GameWorld(
         creep.z = nextZ
     }
 
-    private fun damagePlayer(player: SimPlayer, creep: SimCreep, now: Long, heavy: Boolean = false) {
+    private fun damagePlayer(player: SimPlayer, creep: SimCreep, now: Long, heavy: Boolean, windupAt: Long) {
         val damage = CombatRules.mitigatedDamage(
             CombatRules.creepHitDamage(heavy), itemBonuses(player.id).defense, player.wardrobe.protection,
         )
         val blocked = if (!heavy && player.blocking(now))
-            WorldRules.blockedDamage(damage, player.yaw, creep.x-player.x, creep.z-player.z) else 0
-        if (blocked > 0 && player.progress.skillStage(Skill.ONE_HANDED) >= SkillStage.TRAINED) player.counterAt = now
-        if (blocked > 0) record(player, CombatKind.ABSORBED, blocked, y = player.y + 1.75f)
+            player.guard.absorb(damage, player.yaw, creep.x-player.x, creep.z-player.z, now, windupAt, player.progress) else 0
+        if (blocked > 0) {
+            val parried = blocked == damage
+            val event = CombatEvent(
+                ++nextCombatEvent, if (parried) CombatKind.PARRY else CombatKind.ABSORBED,
+                blocked, player.x, player.y + 1.75f, player.z,
+                creep.x, player.y + 0.95f, creep.z, player.id, creep.slot.id,
+            )
+            broadcastCombat(player, event)
+            if (parried) {
+                creep.staggerUntil = now + (CombatRules.STAGGER_SECONDS * 1e9).toLong()
+                if (CombatRules.canCounter(player.progress)) player.counterAt = now
+                return
+            }
+        }
         hurtPlayer(player, damage - blocked, now, mitigated = true)
     }
 
@@ -889,6 +951,7 @@ class GameWorld(
         player.hp = hp
         if (hp == 0) {
             player.isDead = true
+            player.counterAt = null
             player.guardAt = null
             player.reloadAt = null
             player.diedAt = now
@@ -1355,6 +1418,12 @@ class GameWorld(
                 bellQuest = player.bellQuest, laboratory = player.laboratory,
                 weapon = player.weapon, pistolLoaded = player.pistolLoaded,
                 reloadSeconds = player.reloadAt?.let { ((it - clock()) / 1_000_000_000f).coerceAtLeast(0f) } ?: 0f,
+                swordSkill = player.progress.skillLevel(Skill.ONE_HANDED),
+                swordSwing = player.swingSerial,
+                swordSwingAge = player.lastSwingAt?.let { ((clock() - it) / 1_000_000_000f).coerceIn(0f, 1f) } ?: 0f,
+                swordSwingStartsAtWindup = player.swingStartsAtWindup,
+                swordSwingStage = player.swingStage, swordSwingLinked = player.swingLinked,
+                swordSwingLinking = player.swingLinking,
             )
         },
         entities = creeps.map { creep ->
@@ -1364,7 +1433,7 @@ class GameWorld(
                 type = if (creep.bandit) Flintlock.BANDIT_TYPE else WorldRules.CREEP_TYPE,
                 hp = creep.hp, maxHp = creep.maxHp,
                 isDead = creep.isDead,
-                windup = (creep.strikeAt != null || creep.bandit && creep.arms.swinging) && !creep.isDead,
+                windup = creep.strikeAt != null && !creep.isDead,
                 weapon = if (creep.bandit) creep.arms.weapon else Weapon.SWORD,
             )
         },
@@ -1444,6 +1513,12 @@ class GameWorld(
         var respawnTimer: Float,
         var diedAt: Long,
         var lastAttackAt: Long? = null,
+        var swingSerial: Long = 0,
+        var lastSwingAt: Long? = null,
+        var swingStartsAtWindup: Boolean = false,
+        var swingStage: Int = 1,
+        var swingLinked: Boolean = false,
+        var swingLinking: Boolean = false,
         var respawnCount: Int = 0,
         var adventure: AdventureState = AdventureState(),
         var progress: CharacterProgress = CharacterProgress.START,
@@ -1451,6 +1526,7 @@ class GameWorld(
         val combat: ArrayDeque<CombatEvent> = ArrayDeque(),
         var counterAt: Long? = null,
         var guardAt: Long? = null,
+        val guard: SwordGuard = SwordGuard(CombatRules.NETWORK_ALLOWANCE),
         var laboratory: Int = 0,
         var bellQuest: Int = 0,
         var weapon: Weapon = Weapon.SWORD,
@@ -1459,6 +1535,11 @@ class GameWorld(
         var weaponReadyAt: Long = Long.MIN_VALUE,
     ) {
         fun feet() = ShotPoint(x, y, z)
+        fun receive(event: CombatEvent) {
+            if (combat.size == 16) combat.removeFirst()
+            combat.addLast(event)
+        }
+
         fun blocking(now: Long) = !isDead && guardAt?.let { now - it in 0L..650_000_000L } == true
     }
 
@@ -1473,6 +1554,7 @@ class GameWorld(
         var yaw = 0f
         val bandit = slot == Flintlock.bandit
         val maxHp = if (bandit) Flintlock.BANDIT_HP else CreepCamp.HP
+        var staggerUntil = Long.MIN_VALUE
         var arms = BanditArms()
         var hp = maxHp
         fun feet() = ShotPoint(x, Terrain.walkingHeight(x, z), z)
@@ -1481,6 +1563,12 @@ class GameWorld(
         var diedAt = 0L
         var strikeAt: Long? = null
         var victim = 0L
+
+        fun beginSwing(player: SimPlayer, now: Long) {
+            victim = player.id
+            strikeAt = now + if (slot.id == Laboratory.GUARDIAN) GUARDIAN_WINDUP_NANOS else CombatRules.WINDUP_NANOS
+            yaw = atan2(player.x - x, z - player.z)
+        }
     }
 
     private companion object {

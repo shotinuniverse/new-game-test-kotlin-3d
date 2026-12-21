@@ -28,11 +28,32 @@ class CombatEntity {
     private var arms = BanditArms()
     private var weapon = Weapon.SWORD
     private var drawLeft = 0f
+    private var staggerLeft = 0f
+    fun stagger() {
+        staggerLeft = CombatRules.STAGGER_SECONDS
+        swing = 0f
+    }
+
     private var swing = 0f
     private var banditStride = 0f
     private val banditModel by lazy { SkeletalModel().apply { wardrobe = game.shared.Wardrobe().select(game.shared.Outfit.STEALTH) } }
     private var windup = false
     private var windupLeft = 0f
+    var windupAt = 0L
+        private set
+    private val windupDuration get() = if (guardian) CombatRules.GUARDIAN_WINDUP_SECONDS else CombatRules.WINDUP_SECONDS
+    private val windupProgress get() = (1f - windupLeft / windupDuration).coerceIn(0f, 1f)
+
+    private fun beginSwing(now: Long) {
+        windup = true
+        windupAt = now
+        windupLeft = windupDuration
+    }
+
+    private fun finishSwing() {
+        windup = false
+        swing = 0.28f
+    }
     private val home = Vector3f()
 
     fun spawn(slot: CreepCamp.Spawn) {
@@ -101,8 +122,8 @@ class CombatEntity {
         guardian = saved.id == game.shared.Laboratory.GUARDIAN
         bandit = saved.type == Flintlock.BANDIT_TYPE
         changeWeapon(saved.weapon)
-        if (bandit && saved.windup && !windup) swing = 0.48f
-        windup = saved.windup
+        if (saved.windup && !windup) beginSwing(0L)
+        if (!saved.windup && windup) finishSwing()
         if (isDead != saved.isDead) deathTime = 0f
         if (bandit && !saved.isDead && position.distanceSquared(saved.x, saved.y, saved.z) > 0.003f) banditStride = 0.22f
         position.set(saved.x, saved.y, saved.z)
@@ -114,6 +135,8 @@ class CombatEntity {
 
     fun updateVisuals(dt: Float) {
         drawLeft = (drawLeft - dt).coerceAtLeast(0f)
+        staggerLeft = (staggerLeft - dt).coerceAtLeast(0f)
+        if (windup) windupLeft = (windupLeft - dt).let { if (it < 0.00001f) 0f else it }
         swing = (swing - dt).coerceAtLeast(0f)
         banditStride = (banditStride - dt).coerceAtLeast(0f)
         // Числа урона обновляются и у мёртвого крипа: иначе последний удар
@@ -132,7 +155,8 @@ class CombatEntity {
 
     fun update(dt: Float, playerPos: Vector3f? = null, detectionRange: Float = CHASE_RANGE) {
         updateVisuals(dt)
-        windupLeft -= dt
+        if (staggerLeft > 0f) return
+        if (windup && !isDead) return
         if (isDead) windup = false
         if (isDead) {
             // Через RESPAWN_TIME секунд крип возрождается
@@ -247,10 +271,6 @@ class CombatEntity {
                     // Игрок ушёл — продолжаем преследование
                     aiState = AIState.CHASE
                     aiTimer = 0f
-                } else if (attackCooldown <= 0f) {
-                    // Наносим урон игроку
-                    attackCooldown = CombatRules.CREEP_ATTACK_COOLDOWN
-                    // Атака наносит урон — в реальной игре отправлялось бы на сервер
                 }
 
                 // Поворачиваемся к игроку
@@ -270,7 +290,9 @@ class CombatEntity {
 
     fun feet() = ShotPoint(position.x, position.y, position.z)
 
-    fun actArmed(dt: Float, player: Player, detectionRange: Float): BanditArms.Action {
+    fun actArmed(dt: Float, player: Player, detectionRange: Float, now: Long): BanditArms.Action {
+        if (staggerLeft > 0f) return BanditArms.Action.WAIT
+        if (windup) return if (windupLeft == 0f) BanditArms.Action.SWING else BanditArms.Action.WAIT
         val origin = Flintlock.muzzle(feet())
         val target = player.feet().let { it.copy(y = it.y + 1.05f) }
         val distance = position.distance(player.position)
@@ -286,7 +308,10 @@ class CombatEntity {
             moveToward(destination.x, destination.z, MOVE_SPEED * dt)
             if (beforeX != position.x || beforeZ != position.z) banditStride = 0.22f
         }
-        if (action == BanditArms.Action.SWING) swing = 0.48f
+        if (action == BanditArms.Action.SWING) {
+            beginSwing(now)
+            return BanditArms.Action.WAIT
+        }
         return action
     }
 
@@ -314,27 +339,28 @@ class CombatEntity {
         position.z = nextZ
     }
 
-    fun tryAttack(player: Player): Int {
-        if (isDead || attackCooldown > 0f) return 0
+    fun tryAttack(player: Player, now: Long): Int {
+        if (isDead || staggerLeft > 0f || attackCooldown > 0f) return 0
         val dist = kotlin.math.sqrt(
             (position.x - player.position.x) * (position.x - player.position.x) +
             (position.z - player.position.z) * (position.z - player.position.z)
         )
-        val inReach = navigation.canReach(position.x,position.z,player.position.x,player.position.z)
-        if (guardian && windup) {
+        val inReach = if (bandit) Flintlock.bladeClear(feet(), player.feet())
+            else navigation.canReach(position.x, position.z, player.position.x, player.position.z)
+        if (windup) {
             if (windupLeft > 0f) return 0
-            windup = false
-            attackCooldown = CombatRules.CREEP_ATTACK_COOLDOWN
-            return if (inReach && dist <= CombatRules.GUARDIAN_STRIKE_RANGE) CombatRules.GUARDIAN_DAMAGE else 0
-        }
-        if (dist <= ATTACK_RANGE && inReach) {
-            if (guardian) {
-                windup = true
-                windupLeft = CombatRules.GUARDIAN_WINDUP_SECONDS
-                return 0
+            finishSwing()
+            if (!bandit) attackCooldown = CombatRules.CREEP_ATTACK_COOLDOWN
+            val reach = when {
+                guardian -> CombatRules.GUARDIAN_STRIKE_RANGE
+                bandit -> CombatRules.BANDIT_REACH
+                else -> ATTACK_RANGE
             }
-            attackCooldown = CombatRules.CREEP_ATTACK_COOLDOWN
-            return ATTACK_DAMAGE
+            return if (!player.isDead && inReach && dist <= reach) CombatRules.creepHitDamage(guardian) else 0
+        }
+        if (!bandit && dist <= ATTACK_RANGE && inReach) {
+            yaw = atan2(player.position.x - position.x, position.z - player.position.z)
+            beginSwing(now)
         }
         return 0
     }
@@ -344,6 +370,10 @@ class CombatEntity {
 
         glPushMatrix()
         glTranslatef(position.x, position.y, position.z)
+        if (staggerLeft > 0f) {
+            val kick = kotlin.math.sin(PI.toFloat() * staggerLeft / CombatRules.STAGGER_SECONDS)
+            glRotatef(22f * kick, kotlin.math.cos(yaw), 0f, kotlin.math.sin(yaw))
+        }
         glRotatef(-yaw * 180f / PI.toFloat() + if (bandit) 180f else 0f, 0f, 1f, 0f)
 
         if (isDead) {
@@ -380,7 +410,15 @@ class CombatEntity {
         val phase = glfwGetTime().toFloat() * 8f
         val gait = if (banditStride > 0f) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE
         SkeletalAnimator.animate(model, gait, phase, 0f)
-        if (weapon == Weapon.SWORD) SkeletalAnimator.attack(model, if (swing > 0f) 1f - swing / 0.48f else 0f)
+        if (weapon == Weapon.SWORD) {
+            // Keyframe 0.29 raises the blade, 0.50 makes contact.
+            val phaseOfCut = when {
+                windup -> windupProgress * 0.5f
+                swing > 0f -> 1f - 0.5f * swing / 0.28f
+                else -> 0f
+            }
+            SkeletalAnimator.attack(model, phaseOfCut)
+        }
         SkeletalAnimator.readyWeapon(model, weapon, 1f - drawLeft / Flintlock.DRAW_SECONDS, false, 0f)
         SkeletalAnimator.draw(model, if (weapon == Weapon.PISTOL) PistolModel::draw else SwordModel::draw)
     }
@@ -390,7 +428,11 @@ class CombatEntity {
         glPushMatrix()
         glTranslatef(0f, sway + 0.04f, 0f)
         glRotatef(sway * 90f, 0f, 0f, 1f)
-        if (windup) glRotatef(-24f,1f,0f,0f)
+        if (windup) {
+            val t = windupProgress
+            val lean = if (t < 0.7f) -32f * t else -22.4f + 135f * (t - 0.7f)
+            glRotatef(lean, 1f, 0f, 0f)
+        } else if (swing > 0f) glRotatef(18f * swing / 0.28f, 1f, 0f, 0f)
         ObjModels.draw(ObjModels.Asset.CREEP)
         if (windup) {
             glColor3f(1f,0.48f,0.13f)

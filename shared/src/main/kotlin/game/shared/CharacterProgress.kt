@@ -30,8 +30,10 @@ enum class Skill(
     val secondary: Attribute? = null,
 ) {
     ONE_HANDED(Attribute.STRENGTH, "Одноручное оружие",
-        "Обычные удары, защита и выпад.", "Ответный удар после своевременной защиты.",
-        "Удар, нарушающий оборону.", "Переход от клинка к выстрелу из заряженного пистолета."),
+        "Пока что мои успехи в фехтовании удобнее всего исчислять в шрамах. Надобно освоить защиту.",
+        "Сталь держит удар куда лучше моих костей. Однако запястье по-прежнему недовольно.",
+        "После удачного парирования неприятель удивительно открыт. Покуда я об этом размышляю, он успевает закрыться.",
+        "На всякий выпад у меня теперь имеется ответ. Осталось научиться отвечать так, чтобы вопросов более не возникало."),
     TWO_HANDED(Attribute.STRENGTH, "Двуручное оружие",
         "Основные удары и защита.", "Размашистый удар по нескольким целям.",
         "Тяжёлый натиск нарушает стойку.", "Уверенный замах устойчив к лёгким попаданиям."),
@@ -81,6 +83,13 @@ enum class Skill(
         "Базовый ремонт и уход за снаряжением.", "Качественный ремонт и простые улучшения.",
         "Сложные модификации и восстановление повреждённых вещей.", "Индивидуальные улучшения и редкие устройства.");
 
+    fun description(progress: CharacterProgress): String {
+        if (this == ONE_HANDED && progress.skillLevel(this) == 100) {
+            return "Клинок стал продолжением моей руки. Боюсь, дурные намерения теперь исполняются прежде, чем просыпается совесть."
+        }
+        return description(progress.skillStage(this))
+    }
+
     fun description(stage: SkillStage) = when (stage) {
         SkillStage.TRIAL -> trial
         SkillStage.TRAINED -> trained
@@ -105,7 +114,17 @@ data class CharacterProgress private constructor(
     fun attribute(attribute: Attribute) = attributes[attribute.ordinal]
     fun skillLevel(skill: Skill) = experience[skill.ordinal] / XP_PER_SKILL_LEVEL
     fun bufferedExperience(skill: Skill) = reserve[skill.ordinal]
-    fun skillStage(skill: Skill) = SkillStage.forLevel(skillLevel(skill))
+    fun skillStage(skill: Skill): SkillStage {
+        val level = skillLevel(skill)
+        // Sword techniques unlock at the cap itself, even before raising strength.
+        if (skill != Skill.ONE_HANDED) return SkillStage.forLevel(level)
+        return when {
+            level >= 75 -> SkillStage.MASTERY
+            level >= 50 -> SkillStage.ADEPT
+            level >= 25 -> SkillStage.TRAINED
+            else -> SkillStage.TRIAL
+        }
+    }
     fun skillCap(skill: Skill) = SkillStage.entries.last { stage ->
         attribute(skill.primary) >= stage.primary &&
             (skill.secondary?.let { attribute(it) >= stage.secondary } ?: true)
