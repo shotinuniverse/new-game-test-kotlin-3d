@@ -23,6 +23,13 @@ data class PlayerSnapshot(
     val weapon: Weapon = Weapon.SWORD,
     val pistolLoaded: Boolean = true,
     val reloadSeconds: Float = 0f,
+    val swordSkill: Int = 0,
+    val swordSwing: Long = 0,
+    val swordSwingAge: Float = 0f,
+    val swordSwingStartsAtWindup: Boolean = false,
+    val swordSwingStage: Int = 1,
+    val swordSwingLinked: Boolean = false,
+    val swordSwingLinking: Boolean = false,
 )
 
 data class EntitySnapshot(
@@ -45,10 +52,15 @@ object WorldRules {
     const val CREEP_TYPE = "creep"
     const val ATTACK_COOLDOWN = 0.5f
     /** 120 degree forward arc. Round remaining damage up so a hit always costs at least one HP. */
-    fun blockedDamage(damage: Int, yaw: Float, dx: Float, dz: Float): Int {
+    fun facingAttack(yaw: Float, dx: Float, dz: Float): Boolean {
         val forward = dx * kotlin.math.sin(yaw) - dz * kotlin.math.cos(yaw)
-        return if (forward >= 0.5f * kotlin.math.sqrt(dx*dx + dz*dz)) damage * 3 / 4 else 0
+        return forward >= 0.5f * kotlin.math.sqrt(dx*dx + dz*dz)
     }
+
+    fun blockedDamage(damage: Int, yaw: Float, dx: Float, dz: Float): Int =
+        if (facingAttack(yaw, dx, dz)) blockedDamage(damage) else 0
+
+    internal fun blockedDamage(damage: Int) = damage * 3 / 4
 
     const val INTERACTION_RANGE = 3f
 
@@ -105,6 +117,9 @@ sealed class ClientCommand {
         val respawnCount: Int? = null, val blocking: Boolean = false,
     ) : OfPlayer()
     data class Snapshot(override val playerId: Long) : OfPlayer()
+    data class SwordWindup(override val playerId: Long, val respawnCount: Int,
+                           val stage: Int = 1, val linked: Boolean = false) : OfPlayer()
+    data class SwordLink(override val playerId: Long, val respawnCount: Int) : OfPlayer()
     /**
      * Купить товар у торговца.
      * [requestKey] делает повтор того же запроса бесплатным: ответ мог потеряться.
@@ -178,6 +193,10 @@ object GameProtocol {
 
     fun snapshotRequest(playerId: Long): String = "SNAPSHOT $playerId"
 
+    fun swordWindupRequest(playerId: Long, respawnCount: Int, stage: Int = 1, linked: Boolean = false): String =
+        "SWORD_WINDUP $playerId $respawnCount $stage ${if (linked) 1 else 0}"
+    fun swordLinkRequest(playerId: Long, respawnCount: Int): String = "SWORD_LINK $playerId $respawnCount"
+
     fun buyRequest(playerId: Long, itemId: Long, requestKey: String? = null): String =
         if (requestKey == null) "BUY $playerId $itemId" else "BUY $playerId $itemId $requestKey"
 
@@ -211,6 +230,21 @@ object GameProtocol {
             "SNAPSHOT" -> {
                 if (parts.size != 2) return null
                 ClientCommand.Snapshot(parts[1].toLongOrNull() ?: return null)
+            }
+            "SWORD_WINDUP" -> {
+                if (parts.size != 3 && parts.size != 5) return null
+                val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val life = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                val stage = if (parts.size == 5) parts[3].toIntOrNull()?.takeIf { it in 1..3 } ?: return null else 1
+                val linked = if (parts.size == 5) when (parts[4]) { "0" -> false; "1" -> true; else -> return null } else false
+                if (linked && stage != 3) return null
+                ClientCommand.SwordWindup(id, life, stage, linked)
+            }
+            "SWORD_LINK" -> {
+                if (parts.size != 3) return null
+                val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val life = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                ClientCommand.SwordLink(id, life)
             }
             "BUY" -> parseBuy(parts)
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
@@ -297,11 +331,13 @@ object GameProtocol {
             }
             append(' ')
             append(player.level)
-            if (player.respawnCount != 0 || player.wardrobe.code != 0 || player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(" ${player.respawnCount}")
-            if (player.wardrobe.code != 0 || player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(" ${player.wardrobe.code}")
-            if (player.blocking || player.laboratory != 0 || player.bellQuest != 0) append(if (player.blocking) " BLOCK" else " -")
-            if (player.laboratory != 0 || player.bellQuest != 0) append(" ${player.laboratory}")
-            if (player.bellQuest != 0) append(" ${player.bellQuest}")
+            val swordInfo = player.swordSkill != 0 || player.swordSwing != 0L
+            if (player.respawnCount != 0 || player.wardrobe.code != 0 || player.blocking || player.laboratory != 0 || player.bellQuest != 0 || swordInfo) append(" ${player.respawnCount}")
+            if (player.wardrobe.code != 0 || player.blocking || player.laboratory != 0 || player.bellQuest != 0 || swordInfo) append(" ${player.wardrobe.code}")
+            if (player.blocking || player.laboratory != 0 || player.bellQuest != 0 || swordInfo) append(if (player.blocking) " BLOCK" else " -")
+            if (player.laboratory != 0 || player.bellQuest != 0 || swordInfo) append(" ${player.laboratory}")
+            if (player.bellQuest != 0 || swordInfo) append(" ${player.bellQuest}")
+            if (swordInfo) append(" ${player.swordSkill} ${player.swordSwing} ${format(player.swordSwingAge)} ${if (player.swordSwingStartsAtWindup) 1 else 0} ${player.swordSwingStage} ${if (player.swordSwingLinked) 1 else 0} ${if (player.swordSwingLinking) 1 else 0}")
         }
         for (entity in snapshot.entities) {
             append('\n')
@@ -367,7 +403,9 @@ object GameProtocol {
         snapshot.worldTimeMillis?.let { append("\nD $it") }
         snapshot.progress?.let { append("\nP ${it.encode()}") }
         for (event in snapshot.combat) with(event) {
-            append("\nB $id $kind $amount")
+            // Older clients ignore unknown event tags and still parse the ten-column row.
+            val tag = if (defenderId != null && attackerId != null) "$kind:$defenderId:$attackerId" else kind.name
+            append("\nB $id $tag $amount")
             for (coordinate in listOf(x, y, z, fromX, fromY, fromZ)) append(" ${format(coordinate)}")
         }
     }
@@ -402,10 +440,12 @@ object GameProtocol {
                 progress = CharacterProgress.decode(parts[1])
             } else if (parts.firstOrNull() == "B") {
                 require(parts.size == 10) { "Bad combat line" }
-                val kind = CombatKind.entries.firstOrNull { it.name == parts[2] } ?: continue
+                val tag = parts[2].split(':')
+                val kind = CombatKind.entries.firstOrNull { it.name == tag.first() } ?: continue
                 combat += CombatEvent(parts[1].toLong(), kind, parts[3].toInt(),
                     parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat(),
-                    parts[7].toFloat(), parts[8].toFloat(), parts[9].toFloat())
+                    parts[7].toFloat(), parts[8].toFloat(), parts[9].toFloat(),
+                    tag.getOrNull(1)?.toLong(), tag.getOrNull(2)?.toLong())
             } else if (parts.firstOrNull() == "W") {
                 require(parts.size == 5) { "Bad weapon state" }
                 gear[parts[1].toLong()] = Triple(Weapon.valueOf(parts[2]), parts[3] == "1", parts[4].toFloat())
@@ -477,6 +517,13 @@ object GameProtocol {
                         bellQuest = parts.getOrNull(if (isDead) 16 else 15)?.toIntOrNull() ?: 0,
                         laboratory = parts.getOrNull(if (isDead) 15 else 14)?.toIntOrNull() ?: 0,
                         wardrobe = Wardrobe(parts.getOrNull(if (isDead) 13 else 12)?.toIntOrNull() ?: 0),
+                        swordSkill = (parts.getOrNull(if (isDead) 17 else 16)?.toIntOrNull() ?: 0).coerceIn(0, 100),
+                        swordSwing = parts.getOrNull(if (isDead) 18 else 17)?.toLongOrNull() ?: 0,
+                        swordSwingAge = (parts.getOrNull(if (isDead) 19 else 18)?.toFloatOrNull() ?: 0f).coerceIn(0f, 1f),
+                        swordSwingStartsAtWindup = parts.getOrNull(if (isDead) 20 else 19) == "1",
+                        swordSwingStage = parts.getOrNull(if (isDead) 21 else 20)?.toIntOrNull()?.takeIf { it in 1..3 } ?: 1,
+                        swordSwingLinked = parts.getOrNull(if (isDead) 22 else 21) == "1",
+                        swordSwingLinking = parts.getOrNull(if (isDead) 23 else 22) == "1",
                     )
                 )
             }

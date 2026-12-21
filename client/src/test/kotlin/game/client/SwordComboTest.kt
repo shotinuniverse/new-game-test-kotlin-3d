@@ -7,6 +7,80 @@ import kotlin.test.assertTrue
 
 class SwordComboTest {
     @Test
+    fun `every skill level has different second and third cuts with a continuous linked grip`() {
+        fun pose(skill: Int, stage: Int, progress: Float, linked: Boolean = false, linking: Boolean = false): SkeletalModel {
+            val model = SkeletalModel()
+            SkeletalAnimator.animate(model, SkeletalAnimator.State.IDLE, 0f, 0f)
+            SkeletalAnimator.swordAttack(model, progress, skill, stage, linked, linking)
+            return model
+        }
+        for (skill in listOf(0, 25, 50, 75, 100)) {
+            val second = pose(skill, 2, 0.5f)
+            val third = pose(skill, 3, 0.5f, linked = true)
+            assertTrue(second.blade.animRot.z > 0f)
+            assertTrue(third.blade.animRot.z < 0f)
+            assertTrue(second.root.animRot.y > third.root.animRot.y)
+            val firstEnd = pose(skill, 1, 1f)
+            val secondStart = pose(skill, 2, 0f)
+            assertEquals(firstEnd.rightArm.animRot, secondStart.rightArm.animRot)
+            assertEquals(firstEnd.wrist.animRot, secondStart.wrist.animRot)
+            assertEquals(firstEnd.blade.animRot, secondStart.blade.animRot)
+            val end = pose(skill, 2, 1f, linking = true)
+            val start = pose(skill, 3, 0f, linked = true)
+            assertEquals(end.rightArm.animRot, start.rightArm.animRot)
+            assertEquals(end.elbow.animRot, start.elbow.animRot)
+            assertEquals(end.wrist.animRot, start.wrist.animRot)
+            assertEquals(end.blade.animRot, start.blade.animRot)
+        }
+        for (stage in 2..3) {
+            val poses = listOf(0, 25, 50, 75, 100).map { pose(it, stage, 0.5f).root.animRot.y }
+            assertEquals(5, poses.toSet().size)
+        }
+    }
+
+    @Test
+    fun `sword skill changes body motion while preserving attack timing and weapon pose`() {
+        fun pose(level: Int, progress: Float): SkeletalModel {
+            val model = SkeletalModel()
+            SkeletalAnimator.animate(model, SkeletalAnimator.State.IDLE, 0f, 0f)
+            SkeletalAnimator.swordAttack(model, progress, level, 1)
+            return model
+        }
+        val beginner = pose(0, 0.44f)
+        val expert = pose(75, 0.44f)
+        val master = pose(100, 0.44f)
+        assertTrue(expert.root.animRot.y > beginner.root.animRot.y)
+        assertTrue(master.root.animPos.y < expert.root.animPos.y)
+        assertTrue(master.leftLeg.animRot.z < expert.leftLeg.animRot.z)
+        assertEquals(expert.blade.animRot, master.blade.animRot)
+        assertEquals(pose(24, 0.44f).root.animRot.y, beginner.root.animRot.y)
+        assertEquals(pose(49, 0.44f).root.animRot.y, pose(25, 0.44f).root.animRot.y)
+        assertEquals(0f, pose(100, 0f).root.animRot.y)
+        assertEquals(0f, pose(100, 1f).root.animRot.y)
+    }
+
+    @Test
+    fun `remote swing advances once and a respawn cancels it`() {
+        val remote = Player()
+        val initial = game.shared.PlayerSnapshot(2, 0f, 0f, 0f, 0f, swordSkill = 75)
+        remote.adopt(initial)
+        val swing = initial.copy(swordSwing = 1, swordSwingAge = 0.05f)
+        remote.adopt(swing)
+        assertEquals(75, remote.swordSkill)
+        assertEquals(0.6f, remote.getAttackAnimProgress(), 0.001f)
+        remote.updateAnimations(0.05f)
+        val advanced = remote.getAttackAnimProgress()
+        remote.adopt(swing)
+        assertEquals(advanced, remote.getAttackAnimProgress())
+        remote.adopt(swing.copy(respawnCount = 1))
+        assertEquals(0f, remote.getAttackAnimProgress())
+        remote.adopt(swing.copy(swordSwing = 2, respawnCount = 1, swordSwingAge = 0.05f,
+            swordSwingStartsAtWindup = true, swordSwingStage = 3, swordSwingLinked = true))
+        assertEquals(0.1f, remote.getAttackAnimProgress(), 0.001f)
+        assertEquals(3, remote.remoteSwingStage)
+    }
+
+    @Test
     fun `buffer accepts one strike and each swing hits only once at contact`() {
         val combo = SwordCombo()
         combo.press()

@@ -32,6 +32,11 @@ class LandscapeRenderTest {
         glLoadMatrixf(projection.get(FloatArray(16)))
         glMatrixMode(GL_MODELVIEW)
         val terrain = TerrainChunks()
+        val swordsman = CombatEntity().apply {
+            spawn(game.shared.Flintlock.bandit)
+            position.set(-2f, 0f, -7f)
+            yaw = kotlin.math.PI.toFloat()
+        }
         fun shot(name: String, eye: Vector3f, look: Vector3f, time: Float, player: Player? = null): BufferedImage {
             glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
             val view = Matrix4f().lookAt(eye,look,Vector3f(0f,1f,0f))
@@ -44,6 +49,7 @@ class LandscapeRenderTest {
                 Merchant().draw(eye)
             }
             if (name == "river-camp") CampRenderer.draw(time)
+            if (name.startsWith("bandit-")) swordsman.drawBody()
             if (name == "academy") {
                 InteractableObject(Vector3f(3f,0f,-3f)).draw(eye)
             }
@@ -114,6 +120,20 @@ class LandscapeRenderTest {
             assertTrue(changed(330..375) > 1000, "Water should move at the lake centre")
             shot("woods",Vector3f(-6f,1.5f,1f),Vector3f(-13f,1f,6f),12f)
             shot("spawn",Vector3f(0f,2.2f,4f),Vector3f(0f,1.24f,0f),1f)
+            val defender = Player().apply { position.set(-2f, 0f, -6f) }
+            val camera = Vector3f(-1.3f, 1.4f, -5.3f)
+            val focus = Vector3f(-2f, 0.92f, -7f)
+            assertEquals(game.shared.BanditArms.Action.WAIT, swordsman.actArmed(0.01f, defender, 8f, 0L))
+            swordsman.update(0.35f)
+            val raised = shot("bandit-windup", camera, focus, 5f)
+            assertEquals(0, swordsman.tryAttack(defender, 350_000_000L))
+            swordsman.update(0.25f)
+            assertEquals(10, swordsman.tryAttack(defender, 600_000_000L))
+            assertEquals(0, swordsman.tryAttack(defender, 600_000_000L))
+            val contact = shot("bandit-contact", camera, focus, 5f)
+            assertTrue((50..420).sumOf { y -> (240..780).count { x ->
+                raised.getRGB(x, y) != contact.getRGB(x, y)
+            } } > 1000)
             val hero = Player().apply { position.set(-2f,0f,-7f) }
             val local = shot("lake-bars",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)
             val smoke = shot("powder-smoke",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)

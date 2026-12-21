@@ -140,6 +140,7 @@ internal class BattleFeedback {
     private fun color(kind: CombatKind) = when (kind) {
         CombatKind.HURT, CombatKind.CRITICAL -> TerrainColor(1f, 0.36f, 0.31f)
         CombatKind.HEAL -> TerrainColor(0.34f, 0.95f, 0.50f)
+        CombatKind.PARRY -> TerrainColor(1f, 0.8f, 0.3f)
         CombatKind.ABSORBED -> TerrainColor(0.70f, 0.74f, 0.80f)
         else -> TerrainColor(0.98f, 0.98f, 1f)
     }
@@ -147,9 +148,11 @@ internal class BattleFeedback {
     private fun label(kind: CombatKind) = when (kind) {
         CombatKind.HIT -> "Урон"
         CombatKind.HURT -> "Получено"
+        CombatKind.COUNTER -> "Контрудар"
         CombatKind.CRITICAL -> "Критический удар"
         CombatKind.HEAL -> "Лечение"
-        CombatKind.ABSORBED -> "Поглощено"
+        CombatKind.PARRY -> "Парирование"
+        CombatKind.ABSORBED -> "Блок"
         CombatKind.SHOT -> "Выстрел"
     }
 }
@@ -165,8 +168,10 @@ private object BattleSound {
         if (!available) return
         val hz = when (kind) {
             CombatKind.HIT, CombatKind.HURT -> 145.0
+            CombatKind.COUNTER -> 250.0
             CombatKind.CRITICAL -> 190.0
             CombatKind.HEAL -> 535.0
+            CombatKind.PARRY -> 760.0
             CombatKind.ABSORBED -> 380.0
             CombatKind.SHOT -> 90.0
         }

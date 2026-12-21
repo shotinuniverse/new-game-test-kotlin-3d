@@ -8,6 +8,7 @@ import game.shared.PlayerSnapshot
 import game.shared.Terrain
 import game.shared.WorldCollision
 import game.shared.WorldRules
+import game.shared.CombatKind
 import game.shared.CombatRules
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
@@ -70,6 +71,9 @@ class Player {
         private set
     var pistolReloading = false
     private var drawLeft = 0f
+    private var parryLeft = 0f
+    fun parryAnimation() { parryLeft = 0.25f }
+
     private var recoil = 0f
     val weaponReady get() = drawLeft == 0f
 
@@ -142,6 +146,12 @@ class Player {
     private var remoteVertical = 0f
     private var remote = false
     private var remoteTarget: PlayerSnapshot? = null
+    var swordSkill: Int = 0
+    private var remoteSwingProgress = 0f
+    internal var remoteSwingStage = 1
+        private set
+    private var remoteSwingLinked = false
+    private var remoteSwingLinking = false
     private var jumpQueued = false
 
     fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
@@ -160,11 +170,11 @@ class Player {
      * Выполняет атаку по ближайшим крипам.
      * Возвращает список нанесённого урона по каждому крипy.
      */
-    internal fun attack(entities: List<CombatEntity>, critical: Boolean = false, skillBonus: Int = 0): List<Pair<CombatEntity, Int>> {
+    internal fun attack(entities: List<CombatEntity>, kind: CombatKind = CombatKind.HIT, skillBonus: Int = 0): List<Pair<CombatEntity, Int>> {
         if (isDead || blocking) return emptyList()
 
         // Урон растёт с уровнем и от предметов (меч, кольцо)
-        val damage = CombatRules.meleeDamage(level, damageBonus, skillBonus, critical)
+        val damage = CombatRules.meleeDamage(level, damageBonus, skillBonus, kind)
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -182,6 +192,7 @@ class Player {
                     // Опыт — сразу, а золото с крипа падает монетой (её подбирают на месте)
                     gainXp(CombatRules.CREEP_XP_REWARD)
                 }
+                if (kind == CombatKind.COUNTER) break
             }
         }
         return hits
@@ -209,6 +220,15 @@ class Player {
         val previous = remoteTarget
         val snap = previous == null || saved.respawnCount != respawnCount || saved.isDead != isDead
         remote = true
+        if (!snap && saved.swordSwing != previous?.swordSwing && saved.swordSwing != 0L && !saved.isDead) {
+            remoteSwingStage = saved.swordSwingStage
+            remoteSwingLinked = saved.swordSwingLinked
+            val offset = if (saved.swordSwingStartsAtWindup) 0f else 0.5f
+            val progress = offset + saved.swordSwingAge / WorldRules.ATTACK_COOLDOWN
+            remoteSwingProgress = if (progress < 1f) progress.coerceAtLeast(0.0001f) else 0f
+        }
+        if (snap) remoteSwingProgress = 0f
+        remoteSwingLinking = saved.swordSwingLinking
         blocking = saved.blocking
         val dx = saved.x - (previous?.x ?: saved.x)
         val dz = saved.z - (previous?.z ?: saved.z)
@@ -226,6 +246,7 @@ class Player {
 
     fun applyServerState(saved: PlayerSnapshot) {
         wardrobe = saved.wardrobe
+        swordSkill = saved.swordSkill
         equip(saved.weapon)
         pistolReloading = saved.reloadSeconds > 0f
         if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
@@ -315,8 +336,13 @@ class Player {
 
     fun updateAnimations(dt: Float) {
         drawLeft = (drawLeft - dt).coerceAtLeast(0f)
+        parryLeft = (parryLeft - dt).coerceAtLeast(0f)
         recoil = (recoil - 6f * dt).coerceAtLeast(0f)
         if (remote) {
+            if (remoteSwingProgress > 0f) {
+                remoteSwingProgress += dt / WorldRules.ATTACK_COOLDOWN
+                if (remoteSwingProgress >= 1f) remoteSwingProgress = 0f
+            }
             remoteTarget?.let { target ->
                 val weight = 1f - kotlin.math.exp(-18f * dt)
                 position.lerp(Vector3f(target.x,target.y,target.z),weight)
@@ -332,7 +358,7 @@ class Player {
         levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
     }
 
-    fun getAttackAnimProgress() = combo.progress
+    fun getAttackAnimProgress() = if (remote) remoteSwingProgress else combo.progress
 
     /** Прогресс эффекта повышения уровня: 0 — эффекта нет, дальше 0..1. */
     fun getLevelUpEffectProgress(): Float =
@@ -774,8 +800,16 @@ class Player {
         val rise = if (remote) { if (rising) 1f else 0f } else (0.5f + velocity.y / 9f).coerceIn(0f,1f)
         SkeletalAnimator.animate(model, state, if (remote) animTime * 4f else animTime, crouchAmount, landing, rise)
         if (weapon == Weapon.SWORD) {
-            if (blocking && !isDead) SkeletalAnimator.block(model)
-            else SkeletalAnimator.attack(model, attackProgress, combo.stage, combo.linkedFromPrevious, combo.linking)
+            if (parryLeft > 0f && !isDead) {
+                SkeletalAnimator.block(model)
+                val sweep = kotlin.math.sin(parryLeft * 4f * kotlin.math.PI.toFloat())
+                model.rightArm.animRot.y += sweep * 0.65f
+                model.blade.animRot.z -= sweep * 0.85f
+            } else if (blocking && !isDead) SkeletalAnimator.block(model)
+            else SkeletalAnimator.swordAttack(model, attackProgress, swordSkill,
+                if (remote) remoteSwingStage else combo.stage,
+                if (remote) remoteSwingLinked else combo.linkedFromPrevious,
+                if (remote) remoteSwingLinking else combo.linking)
         }
         if (weapon == Weapon.PISTOL || drawLeft > 0f) {
             SkeletalAnimator.readyWeapon(model, weapon, 1f - drawLeft / Flintlock.DRAW_SECONDS, pistolReloading, recoil)

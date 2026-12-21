@@ -30,6 +30,9 @@ object Flintlock {
     const val AMMO_PRICE = 5
     const val MAX_SECONDS = 0.57f
     const val BANDIT_TYPE = "bandit"
+    fun bladeClear(attacker: ShotPoint, target: ShotPoint) =
+        clearLine(muzzle(attacker), target.copy(y = target.y + 1.05f))
+
     val bandit = CreepCamp.Spawn(1005L, -23f, -6f)
     const val BANDIT_HP = 90
     const val BANDIT_RANGE = 9f
@@ -108,7 +111,6 @@ class BanditArms {
     enum class Action { WAIT, APPROACH, SWING, FIRE }
     var weapon = Weapon.SWORD
         private set
-    val swinging get() = weapon == Weapon.SWORD && timer > 0.61f
     private var reloadLeft = 0f
     private var timer = 0f
 
@@ -120,7 +122,7 @@ class BanditArms {
             timer = Flintlock.DRAW_SECONDS
         }
         if (weapon == Weapon.SWORD) {
-            if (distance > 1.55f || !lineOfSight) return Action.APPROACH
+            if (distance > CombatRules.BANDIT_REACH || !lineOfSight) return Action.APPROACH
             if (timer > 0f) return Action.WAIT
             timer = 0.92f
             return Action.SWING

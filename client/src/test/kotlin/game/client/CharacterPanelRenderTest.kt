@@ -42,9 +42,9 @@ class CharacterPanelRenderTest {
             // A missing atlas falls back to the same bundled artwork. Use a transparent
             // atlas as a negative control to check that the supplied pixels are drawn.
             val blank = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
-            fun render(withImages: Boolean): Int {
+            fun render(withImages: Boolean, progress: CharacterProgress = CharacterProgress.START): Int {
                 glClear(GL_COLOR_BUFFER_BIT)
-                CharacterPanel.draw(CharacterProgress.START, 1, width.toFloat(), height.toFloat(), 0f, 0f,
+                CharacterPanel.draw(progress, 1, width.toFloat(), height.toFloat(), 0f, 0f,
                     image = { if (withImages) images[it] else blank }) { _, _, _, _, _, _ -> }
                 val pixels = ByteBuffer.allocateDirect(width * height * 4)
                 glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
@@ -59,11 +59,23 @@ class CharacterPanelRenderTest {
                         picture.setRGB(column, row, ((bytes[at].toInt() and 255) shl 16) or
                             ((bytes[at + 1].toInt() and 255) shl 8) or (bytes[at + 2].toInt() and 255))
                     }
-                    ImageIO.write(picture, "png", File("build/skills-notebook.png"))
+                    val level = progress.skillLevel(game.shared.Skill.ONE_HANDED)
+                    val suffix = if (level == 0) "" else "-$level"
+                    ImageIO.write(picture, "png", File("build/skills-notebook$suffix.png"))
                 }
                 return bytes.contentHashCode()
             }
             assertNotEquals(render(false), render(true))
+            var progress = CharacterProgress.START
+            for (strength in 2..9) progress = progress.raise(game.shared.Attribute.STRENGTH, 10, strength)!!
+            val sword = game.shared.Skill.ONE_HANDED
+            val entries = mutableSetOf(sword.description(progress))
+            repeat(4) {
+                progress = progress.practice(sword, 100)
+                entries.add(sword.description(progress))
+                render(true, progress)
+            }
+            assertEquals(5, entries.size)
         } finally {
             CharacterPanel.showSkills(false)
             Ui.dispose()
