@@ -7,6 +7,8 @@ internal class SwordCombo {
     private var age = Float.POSITIVE_INFINITY
     private var queued = false
     private var pending = false
+    var swingSerial = 0L
+        private set
     var linkedFromPrevious = false
         private set
     var linking = false
@@ -21,6 +23,7 @@ internal class SwordCombo {
     }
 
     private fun start() {
+        swingSerial++
         linkedFromPrevious = linking
         linking = false
         stage = if (age > 0.95f) 1 else stage % 3 + 1

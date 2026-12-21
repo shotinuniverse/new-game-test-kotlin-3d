@@ -14,7 +14,7 @@ internal class Controls(private val path: Path = Path.of(System.getProperty("use
     val actions = linkedMapOf(
         GLFW_KEY_W to "Вперёд", GLFW_KEY_S to "Назад", GLFW_KEY_A to "Влево", GLFW_KEY_D to "Вправо",
         GLFW_KEY_SPACE to "Прыжок", GLFW_KEY_LEFT_SHIFT to "Бег", GLFW_KEY_C to "Присесть",
-        GLFW_KEY_E to "Взаимодействие", ATTACK to "Атака / выстрел", BLOCK to "Блок",
+        GLFW_KEY_E to "Взаимодействие", GLFW_KEY_Q to "Уклонение", ATTACK to "Атака / выстрел", BLOCK to "Блок",
         GLFW_KEY_R to "Перезарядка", GLFW_KEY_F11 to "Полный экран",
         GLFW_KEY_I to "Инвентарь", GLFW_KEY_K to "Атрибуты", GLFW_KEY_J to "Журнал", GLFW_KEY_M to "Карта",
         GLFW_KEY_1 to "Меч / покупка 1", GLFW_KEY_2 to "Пистолет / покупка 2",
@@ -26,7 +26,11 @@ internal class Controls(private val path: Path = Path.of(System.getProperty("use
         runCatching {
             val saved = Properties()
             Files.newInputStream(path).use { saved.load(it) }
-            val loaded = defaults.mapValues { (id, _) -> saved.getProperty(id.toString(), id.toString()).toInt() }
+            val loaded = linkedMapOf<Int,Int>()
+            for (id in defaults.keys) saved.getProperty(id.toString())?.let { loaded[id] = it.toInt() }
+            for (id in defaults.keys.filter { it !in loaded }) {
+                loaded[id] = (listOf(id) + (GLFW_KEY_A..GLFW_KEY_Z)).first { it !in loaded.values }
+            }
             if (loaded.values.distinct().size == loaded.size && loaded.all { (id, key) -> valid(id, key) }) keys = loaded
         }
     }

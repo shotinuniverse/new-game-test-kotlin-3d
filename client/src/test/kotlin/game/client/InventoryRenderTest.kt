@@ -33,10 +33,11 @@ class InventoryRenderTest {
         val player = Player()
         val buttons = mutableListOf<()->Unit>()
         val data = ByteBuffer.allocateDirect(w*h*4)
+        var bagSnapshot: game.shared.WorldSnapshot? = null
         fun render(name: String): Int {
             buttons.clear()
             glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
-            panel.draw(w.toFloat(),h.toFloat(),0f,0f,player,null,{ player.wardrobe=it },{}) { _,_,_,_,_,action ->
+            panel.draw(w.toFloat(),h.toFloat(),0f,0f,player,bagSnapshot,{ player.wardrobe=it },{}) { _,_,_,_,_,action ->
                 buttons.add(action)
             }
             data.clear()
@@ -64,6 +65,13 @@ class InventoryRenderTest {
             buttons[3]()
             assertEquals(Outfit.STEALTH,player.wardrobe.outfit)
             assertNotEquals(armor,render("stealth"))
+            bagSnapshot = game.shared.WorldSnapshot(1,emptyList(),
+                shop = listOf(game.shared.ShopEntry(1,"sword","Меч",150),
+                    game.shared.ShopEntry(2,"pistol_ammo","Пуля для пистолета",5),
+                    game.shared.ShopEntry(3,"book_locks","Трактат о замках",60)),
+                inventory = listOf(game.shared.InventoryEntry(1,1),game.shared.InventoryEntry(2,2),
+                    game.shared.InventoryEntry(3,2),game.shared.InventoryEntry(4,3)))
+            render("inventory-bag")
         } finally {
             Ui.dispose()
             ObjModels.dispose()

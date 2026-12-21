@@ -9,6 +9,8 @@ internal class InventoryPanel {
     var angle = -16f
     var dragging = false
     private var first = 0
+    private var category = BagCategory.ALL
+    private var sort = BagSort.NAME
     fun scroll(delta: Int) { first = (first + delta).coerceAtLeast(0) }
 
     private fun text(value: String, x: Float, y: Float, size: Float, color: Int = 0xF2EEE3, center: Boolean = false) {
@@ -112,21 +114,43 @@ internal class InventoryPanel {
         button(906f,455f,164f,if (look.count == 9) "Снять всё" else "Надеть всё") { wear(look.all(look.count != 9)) }
         Ui.rect(30f,560f,1040f,1f,0.7f,0.78f,0.8f,0.23f)
         text("Рюкзак   •   ${bag.size}",30f,575f,20f,gold)
-
-        first = first.coerceIn(0,max(0,bag.size-4))
-        if (bag.isEmpty()) {
-            text("Пока пусто. Покупки у торговца появятся здесь.",30f,625f,17f,gray)
+        for ((i,choice) in BagCategory.entries.withIndex()) {
+            val x = 225f+i*100f
+            val hot = region(x,568f,96f,31f) { category = choice; first = 0 }
+            text(choice.title,x+48f,576f,15f,if (category == choice || hot) gold else gray,true)
+            if (category == choice) Ui.rect(x+4f,597f,88f,1f,0.47f,0.12f,0.08f,0.9f)
+        }
+        region(790f,568f,210f,31f) {
+            sort = BagSort.entries[(sort.ordinal+1)%BagSort.entries.size]
+            first = 0
+        }
+        text(sort.title,895f,576f,16f,gold,true)
+        val stacks = BagView.stacks(bag,snapshot?.shop.orEmpty(),category,sort)
+        first = first.coerceIn(0,max(0,stacks.size-4))
+        if (stacks.isEmpty()) {
+            text(if (bag.isEmpty()) "Рюкзак пуст." else "В этой категории пока нет предметов.",30f,625f,17f,gray)
         } else {
-
-            bag.drop(first).take(4).forEachIndexed { i,row ->
-                val item = snapshot?.shop?.find { it.itemId == row.itemId }
+            stacks.drop(first).take(4).forEachIndexed { i,stack ->
+                val row = stack.representative
+                val item = stack.item
                 val x = 30f+i*262f
                 val hot = region(x,610f,254f,66f,row.invId) {}
                 Ui.rect(x,610f,254f,66f,0.66f,0.42f,0.25f,if (hot) 0.3f else 0.16f)
-                val name = item?.name ?: "Предмет"
+                val name = (item?.name ?: "Предмет") + if (stack.rows.size > 1) " ×${stack.rows.size}" else ""
                 val fontSize = minOf(17f, 228f / Ui.textWidth(name, 1f).coerceAtLeast(1f))
                 text(name, x+13f, 617f, fontSize)
-                text(GameItems.descriptionOf(item?.type.orEmpty()),x+13f,645f,15f,gray)
+                val description = GameItems.descriptionOf(item?.type.orEmpty())
+                val descriptionSize = minOf(15f,228f/Ui.textWidth(description,1f).coerceAtLeast(1f))
+                text(description,x+13f,645f,descriptionSize,gray)
+            }
+            if (first > 0) {
+                region(30f,677f,90f,20f) { first = (first-4).coerceAtLeast(0) }
+                text("‹ Назад",30f,679f,14f,gold)
+            }
+            text("${first+1}–${minOf(first+4,stacks.size)} / ${stacks.size}",550f,679f,14f,gray,true)
+            if (first+4 < stacks.size) {
+                region(975f,677f,95f,20f) { first += 4 }
+                text("Далее ›",1070f,679f,14f,gold,true)
             }
         }
         region(30f,18f,130f,40f) { navigate("attributes") }

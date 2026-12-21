@@ -19,23 +19,29 @@ internal class BattleFeedback {
     private val active = ArrayDeque<Entry>()
     private val log = ArrayDeque<CombatEvent>()
 
-    fun record(event: CombatEvent) {
+    fun record(event: CombatEvent, listener: Vector3f? = null) {
         if (active.size == 32) active.removeFirst()
         if (log.size == 20) log.removeFirst()
         active.addLast(Entry(event))
         log.addLast(event)
-        BattleSound.play(event.kind)
+        val distance = listener?.distance(event.x,event.y,event.z) ?: 0f
+        val volume = (1f-distance/40f).coerceIn(0f,1f)
+        if (event.kind == CombatKind.HURT && event.amount > 0) GameAudio.damage(volume*0.65f)
+        else BattleSound.play(event.kind, volume)
     }
 
     fun update(dt: Float) {
         active.forEach { it.elapsed += dt }
-        while (active.firstOrNull()?.elapsed?.let { it >= 1.2f } == true) active.removeFirst()
+        active.removeAll { it.elapsed >= if (it.event.kind == CombatKind.SHOT) 3.6f else 1.2f }
     }
 
     fun draw(camera: Vector3f) {
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glDepthMask(false)
+        for (entry in active.filter { it.event.kind == CombatKind.SHOT }
+            .sortedByDescending { camera.distanceSquared(it.event.x,it.event.y,it.event.z) })
+            smoke(entry.event,entry.elapsed,camera)
         for ((event, elapsed) in active) {
             drawEffect(event, elapsed)
             if (event.amount <= 0) continue
@@ -73,7 +79,7 @@ internal class BattleFeedback {
     }
 
     private fun drawEffect(event: CombatEvent, time: Float) {
-        if (event.kind == CombatKind.SHOT && time < 0.55f) {
+        if (event.kind == CombatKind.SHOT && time < 0.075f) {
             val haze = time / 0.55f
             glPointSize(if (time < 0.075f) 8f else 4f)
             glBegin(GL_POINTS)
@@ -92,6 +98,33 @@ internal class BattleFeedback {
             ring(event.x, event.y - 1.2f + time, event.z, 0.55f + time * 0.35f,
                 color(event.kind), 0.85f - time)
         }
+    }
+
+    private fun smoke(event: CombatEvent, time: Float, camera: Vector3f) {
+        val age = (time/3.6f).coerceIn(0f,1f)
+        glPushAttrib(GL_ENABLE_BIT or GL_CURRENT_BIT)
+        glDisable(GL_TEXTURE_2D)
+        for (i in 0..8) {
+            val angle = i*2.4f
+            val x = event.x + cos(angle)*(0.08f+age*0.75f) + age*0.35f
+            val y = event.y + age*(0.5f+i*0.04f)
+            val z = event.z + sin(angle)*(0.08f+age*0.75f)
+            val radius = 0.12f+age*(0.55f+i*0.02f)
+            glPushMatrix()
+            glTranslatef(x,y,z)
+            glRotatef(atan2(camera.x-x,camera.z-z)*180f/PI.toFloat(),0f,1f,0f)
+            glBegin(GL_TRIANGLE_FAN)
+            glColor4f(0.66f,0.64f,0.59f,(1f-age)*0.19f)
+            glVertex3f(0f,0f,0f)
+            glColor4f(0.66f,0.64f,0.59f,0f)
+            for (segment in 0..20) {
+                val a = segment*2f*PI.toFloat()/20
+                glVertex3f(cos(a)*radius,sin(a)*radius,0f)
+            }
+            glEnd()
+            glPopMatrix()
+        }
+        glPopAttrib()
     }
 
     private fun ring(x: Float, y: Float, z: Float, radius: Float, color: TerrainColor, alpha: Float) {
@@ -126,7 +159,9 @@ private object BattleSound {
         { job -> Thread(job, "game-audio").apply { isDaemon = true } }, ThreadPoolExecutor.DiscardPolicy())
     @Volatile private var available = true
 
-    fun play(kind: CombatKind) {
+    fun play(kind: CombatKind, volume: Float = 1f) {
+        val volume = volume*AudioSettings.current.gain(SoundChannel.MASTER)
+        if (volume <= 0f) return
         if (!available) return
         val hz = when (kind) {
             CombatKind.HIT, CombatKind.HURT -> 145.0
@@ -138,13 +173,18 @@ private object BattleSound {
         executor.execute {
             if (!available) return@execute
             runCatching {
-                val format = AudioFormat(22050f, 8, 1, true, false)
+                val format = AudioFormat(22050f, 16, 1, true, false)
                 val line = AudioSystem.getSourceDataLine(format)
                 try {
                     line.open(format)
-                    val pcm = ByteArray(1800) { i ->
-                        (sin(2 * PI * hz * i / format.sampleRate) * (1 - i / 1800.0) * 22).toInt().toByte()
-                    }
+                    val pcm = if (kind == CombatKind.SHOT) FlintlockSound.pcm(volume) else
+                        ByteArray(3600).also { bytes ->
+                            repeat(1800) { i ->
+                                val sample = (sin(2*PI*hz*i/format.sampleRate)*(1-i/1800.0)*5600*volume).toInt()
+                                bytes[i*2] = sample.toByte()
+                                bytes[i*2+1] = (sample shr 8).toByte()
+                            }
+                        }
                     line.start()
                     line.write(pcm, 0, pcm.size)
                     line.drain()

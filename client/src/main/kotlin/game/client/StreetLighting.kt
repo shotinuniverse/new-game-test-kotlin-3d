@@ -61,13 +61,13 @@ internal object StreetLighting {
                 }
                 glEnd()
             }
-            for (x in listOf(-10f, 11f)) for (side in listOf(-1f,1f))
-                glow(x+side*1.68f,2.43f,39.38f,0.55f,brightness*0.55f)
+            for (building in game.shared.WorldCollision.Building.entries) for (side in listOf(-1f,1f))
+                glow(building.x+side*1.68f,2.43f,39.38f,0.55f,brightness*0.55f)
             glBegin(GL_QUADS)
             glColor4f(1f,0.53f,0.16f,brightness*0.46f)
-            for (x in listOf(-10f,11f)) for (side in listOf(-1f,1f))
+            for (building in game.shared.WorldCollision.Building.entries) for (side in listOf(-1f,1f))
                 for (i in 0..2) for (j in 0..2) {
-                    val left = x+side*2.65f+(i-1)*0.57f-0.25f
+                    val left = building.x+side*2.65f+(i-1)*0.57f-0.25f
                     val bottom = 0.85f+j*0.69f
                     glVertex3f(left,bottom,39.68f)
                     glVertex3f(left+0.5f,bottom,39.68f)

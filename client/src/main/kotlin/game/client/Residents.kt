@@ -19,6 +19,7 @@ internal class Residents {
         var yaw = 0f
         var walking = false
         var speaking: String? = null
+        internal val steps = StepCadence()
         private var next = 0
         fun reply() = "$name — " + lines[next++ % lines.size]
     }
@@ -36,7 +37,7 @@ internal class Residents {
         "Видел вчерашний указ?" to "Да. Сны теперь сдают под расписку."
     )
 
-    fun update(seconds: Double) {
+    fun update(seconds: Double, listener: Vector3f? = null) {
         people.forEachIndexed { i, p ->
             val side = if (i%2 == 0) -1f else 1f
             val t = ((seconds + i/2*24) % 72).toFloat().coerceAtMost(71.99999f)
@@ -46,7 +47,9 @@ internal class Residents {
             val fraction = (t-a.time)/(b.time-a.time)
             val dx = side*(b.x-a.x)
             val dz = b.z-a.z
-            p.pos.set(side*a.x+fraction*dx,0f,a.z+fraction*dz)
+            val x = side*a.x+fraction*dx
+            val z = a.z+fraction*dz
+            p.pos.set(x,0f,z)
             p.walking = dx != 0f || dz != 0f
             p.yaw = when {
                 p.walking -> Math.toDegrees(atan2(dx,dz).toDouble()).toFloat()

@@ -52,6 +52,12 @@ class LandscapeRenderTest {
                 Player().apply { position.set(20f,0f,20f) }, listOf(player),emptyList(),emptyList())
             else drawActors(terrain,time,eye,player,emptyList(),emptyList(),emptyList())
             if (name == "street-night") StreetLighting.draw(eye,0f,time)
+            if (name == "powder-smoke") {
+                val feedback = BattleFeedback()
+                feedback.record(game.shared.CombatEvent(1,game.shared.CombatKind.SHOT,0,-2f,1.1f,-7f),eye)
+                feedback.update(0.8f)
+                feedback.draw(eye)
+            }
             if (name in listOf("street-night", "menu", "atlas", "controls")) {
                 Ui.init()
                 glMatrixMode(GL_PROJECTION)
@@ -110,6 +116,8 @@ class LandscapeRenderTest {
             shot("spawn",Vector3f(0f,2.2f,4f),Vector3f(0f,1.24f,0f),1f)
             val hero = Player().apply { position.set(-2f,0f,-7f) }
             val local = shot("lake-bars",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)
+            val smoke = shot("powder-smoke",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)
+            assertTrue((180..390).any { y -> (300..700).any { x -> local.getRGB(x,y) != smoke.getRGB(x,y) } })
             val bars = shot("remote-bars",Vector3f(0f,2.64f,-4f),Vector3f(-2f,1.76f,-7f),5f,hero)
             hero.blocking = true
             shot("guard",Vector3f(-1.3f,1.4f,-5.3f),Vector3f(-2f,0.92f,-7f),5f,hero)
