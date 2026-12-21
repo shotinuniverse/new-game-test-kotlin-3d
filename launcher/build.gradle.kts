@@ -38,7 +38,7 @@ application {
 val publishUpdate by tasks.registering {
     group = "distribution"
     description = "Собирает лаунчер и игру в архив версии и публикует его для лаунчера (архив + manifest.txt)"
-    dependsOn(":client:installDist", "installDist")
+    dependsOn(":client:installDist", "installDist", ":server:bootJar")
 
     val clientLib = project(":client").layout.buildDirectory.dir("install/client/lib")
     val launcherLib = layout.buildDirectory.dir("install/launcher/lib")
@@ -69,7 +69,7 @@ val publishUpdate by tasks.registering {
         // Лаунчер и игра делят один lib: общие jar-файлы (shared, kotlin-stdlib) кладутся один раз
         val jars = listOf(clientLib.get().asFile, launcherLib.get().asFile)
             .flatMap { it.listFiles { file: File -> file.extension == "jar" }!!.toList() }
-            .associateBy { it.name }
+            .associateBy { it.name } + ("server.jar" to project(":server").layout.buildDirectory.file("libs/server.jar").get().asFile)
 
         val publishDir = output.get().asFile.apply { mkdirs() }
         val partial = publishDir.resolve("game-$version.zip.part")

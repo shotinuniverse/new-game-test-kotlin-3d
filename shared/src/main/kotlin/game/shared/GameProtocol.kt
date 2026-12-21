@@ -78,6 +78,7 @@ data class WorldSnapshot(
     val progress: CharacterProgress? = null,
     val projectiles: List<ProjectileView> = emptyList(),
     val supportsWeapons: Boolean = true,
+    val worldTimeMillis: Long? = null,
 )
 
 sealed class ClientCommand {
@@ -363,6 +364,7 @@ object GameProtocol {
             // The original quest record has reserved slots for the retired abilities.
             append("\nA 0 0 0 0 ${state.questStep} ${state.questCount} 0 0 0 0 0 0 0 0")
         }
+        snapshot.worldTimeMillis?.let { append("\nD $it") }
         snapshot.progress?.let { append("\nP ${it.encode()}") }
         for (event in snapshot.combat) with(event) {
             append("\nB $id $kind $amount")
@@ -385,10 +387,14 @@ object GameProtocol {
         val gear = mutableMapOf<Long, Triple<Weapon, Boolean, Float>>()
         val projectiles = mutableListOf<ProjectileView>()
         var progress: CharacterProgress? = null
+        var worldTimeMillis: Long? = null
         val combat = mutableListOf<CombatEvent>()
         for (line in lines.drop(2)) {
             val parts = line.split(' ')
-            if (parts.firstOrNull() == "A") {
+            if (parts.firstOrNull() == "D") {
+                require(parts.size == 2) { "Bad world time" }
+                worldTimeMillis = parts[1].toLong()
+            } else if (parts.firstOrNull() == "A") {
                 require(parts.size == 15) { "Bad adventure line" }
                 adventure = AdventureSnapshot(parts[5].toInt(), parts[6].toInt())
             } else if (parts.firstOrNull() == "P") {
@@ -480,7 +486,8 @@ object GameProtocol {
             actor.copy(weapon = weapon, pistolLoaded = loaded, reloadSeconds = reload)
         }
         return WorldSnapshot(selfId, armed, entities, shop, inventory, chests, adventure, combat, progress, projectiles,
-            supportsWeapons = selfId in gear || players.none { it.id == selfId })
+            supportsWeapons = selfId in gear || players.none { it.id == selfId },
+            worldTimeMillis = worldTimeMillis)
     }
 
     private fun snapshotVersion(line: String): Int {

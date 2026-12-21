@@ -19,6 +19,8 @@ import kotlin.math.atan2
  * Отрисовывается как маленький зелёный куб с полоской HP.
  */
 class CombatEntity {
+    var lootGold = 0
+    var looted = false
     var guardian = false
         private set
     var bandit = false
@@ -136,6 +138,8 @@ class CombatEntity {
             // Через RESPAWN_TIME секунд крип возрождается
             if (deathTime >= RESPAWN_TIME) {
                 isDead = false
+                looted = false
+                lootGold = 0
                 navigation.reset()
                 position.set(home)
                 yaw = 0f
