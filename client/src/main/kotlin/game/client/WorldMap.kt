@@ -117,19 +117,11 @@ internal class WorldMap {
         centerZ = centerZ.coerceIn(-limitZ, limitZ)
     }
 
-    fun drawMini(x: Float, z: Float, markers: List<Point>) {
-        drawView(12f, 12f, 178f, 178f, x, z, 178f / 36f, markers)
-        drawNorth(20f, 16f)
-    }
-
     fun drawFull(width: Float, height: Float, markers: List<Point>) {
         boundCenter(width, height)
         drawView(0f, 0f, width, height, centerX, centerZ, scale(width, height, zoom), markers)
-        Ui.rect(12f, 12f, 255f, 110f, 0.04f, 0.06f, 0.09f, 0.91f)
+        Ui.rect(12f, 12f, 194f, 46f, 0.04f, 0.06f, 0.09f, 0.91f)
         Ui.text("Карта мира", 24f, 20f, 24f, 1f, 1f, 1f)
-        Ui.text("M / Esc: закрыть", 24f, 49f, 15f, 0.85f, 0.9f, 1f)
-        Ui.text("Колесо: масштаб", 24f, 71f, 15f, 0.85f, 0.9f, 1f)
-        Ui.text("ЛКМ: перемещение", 24f, 93f, 15f, 0.85f, 0.9f, 1f)
         drawNorth(width - 30f, 16f)
 
         val legend = listOf("Вы" to Marker.SELF, "Игроки" to Marker.PLAYER,

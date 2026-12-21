@@ -14,9 +14,9 @@ internal object AdventureHud {
         val x = w - 258f
         Ui.rect(x, 102f, 246f, 77f, 0.035f, 0.055f, 0.09f, 0.88f)
         Ui.rect(x, 102f, 3f, 77f, 0.92f, 0.71f, 0.32f, 1f)
-        Ui.text("J   ${FirstQuest.title}", x + 13f, 109f, 16f, 1f, 0.83f, 0.42f)
+        Ui.text(FirstQuest.title, x + 13f, 109f, 16f, 1f, 0.83f, 0.42f)
         Ui.text(objectiveText(state), x + 13f, 131f, 14f, 0.93f, 0.95f, 1f)
-        val label = points?.let { "K   Атрибуты     Очки: $it" } ?: "K   Атрибуты"
+        val label = points?.let { "Атрибуты     Очки: $it" } ?: "Атрибуты"
         Ui.text(label, x + 13f, 154f, 15f, 0.65f, 0.84f, 1f)
     }
 
@@ -62,7 +62,6 @@ internal object AdventureHud {
             else "Награда: ${FirstQuest.GOLD} золота и ${FirstQuest.XP} опыта", 44f, 321f, 18f)
         ink(game.shared.BellQuest.TITLE, 600f, 110f, 27f, true)
         ink(game.shared.BellQuest.objective(bellStage), 600f, 166f, 20f)
-        ink("J / Esc — закрыть", 856f, 586f, 16f)
         org.lwjgl.opengl.GL11.glPopMatrix()
     }
 

@@ -26,7 +26,7 @@ fun main(args: Array<String>) {
     }
 
     var activeToken = token
-    var mainMenu = false
+    var mainMenu = true
     val graphics = GraphicsOptions()
     while (true) {
         val link = if (mainMenu) null else connect(endpoint, activeToken, tokenStoreFor(endpoint)).link

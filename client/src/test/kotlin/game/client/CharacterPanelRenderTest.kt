@@ -39,10 +39,13 @@ class CharacterPanelRenderTest {
                 requireNotNull(ImageIO.read(File("../server/src/main/resources/static-images/$it.png")))
             }
             CharacterPanel.showSkills(true)
+            // A missing atlas falls back to the same bundled artwork. Use a transparent
+            // atlas as a negative control to check that the supplied pixels are drawn.
+            val blank = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
             fun render(withImages: Boolean): Int {
                 glClear(GL_COLOR_BUFFER_BIT)
                 CharacterPanel.draw(CharacterProgress.START, 1, width.toFloat(), height.toFloat(), 0f, 0f,
-                    image = { if (withImages) images[it] else null }) { _, _, _, _, _, _ -> }
+                    image = { if (withImages) images[it] else blank }) { _, _, _, _, _, _ -> }
                 val pixels = ByteBuffer.allocateDirect(width * height * 4)
                 glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
                 assertEquals(GL_NO_ERROR, glGetError())

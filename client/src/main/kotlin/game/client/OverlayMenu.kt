@@ -12,6 +12,7 @@ internal class OverlayMenu(
     private val onChangeResolution: () -> Unit,
     private val onToggleFullscreen: () -> Unit,
 ) {
+    val controls = ControlsMenu(Controls())
     private var settingsOpen = false
 
     private data class Button(val label: String, val action: () -> Unit)
@@ -25,6 +26,7 @@ internal class OverlayMenu(
                 Button("Полноэкранный режим: $mode", onToggleFullscreen),
                 Button("Разрешение: $resolution", onChangeResolution),
                 Button("Чувствительность: $sensitivity%", graphics::nextSensitivity),
+                Button("Управление", controls::show),
                 Button("Назад") { settingsOpen = false },
             )
         } else {
@@ -39,6 +41,7 @@ internal class OverlayMenu(
 
     fun escape() {
         when {
+            controls.open -> controls.back()
             settingsOpen -> settingsOpen = false
             mainMenu -> onExit()
             else -> onContinue()
@@ -56,6 +59,7 @@ internal class OverlayMenu(
     }
 
     fun draw(w: Float, h: Float, mouseX: Float, mouseY: Float) {
+        if (controls.open) return controls.layout(w, h, mouseX, mouseY, click = false)
         val rows = buttons
         val k = scale(w,h)
         val x = w*0.074f
@@ -90,6 +94,7 @@ internal class OverlayMenu(
     }
 
     fun click(w: Float, h: Float, mouseX: Float, mouseY: Float) {
+        if (controls.open) return controls.layout(w, h, mouseX, mouseY, click = true)
         val rows = buttons
         rows.getOrNull(rowAt(w,h,mouseX,mouseY,rows.size))?.action?.invoke()
     }
