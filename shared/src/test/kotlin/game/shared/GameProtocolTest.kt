@@ -192,6 +192,31 @@ class GameProtocolTest {
     }
 
     @Test
+    fun `wound timers travel in snapshots`() {
+        val wounded = PlayerSnapshot(1, 0f, 0f, 0f, 0f, legWound = 12.5f, armWound = 4f)
+        val healthy = PlayerSnapshot(2, 0f, 0f, 0f, 0f)
+        val parsed = GameProtocol.parseSnapshot(
+            GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(wounded, healthy))),
+        )
+        assertEquals(12.5f, parsed.players[0].legWound, 0.0001f)
+        assertEquals(4f, parsed.players[0].armWound, 0.0001f)
+        assertEquals(0f, parsed.players[1].legWound)
+        assertEquals(0f, parsed.players[1].armWound)
+        val legacy = GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n1 0 0 0 0").players.single()
+        assertEquals(0f, legacy.legWound)
+        assertEquals(0f, legacy.armWound)
+    }
+
+    @Test
+    fun `a wounded sword miss travels as a combat event`() {
+        val miss = CombatEvent(9, CombatKind.MISS, 0, 1.5f, 0.95f, -2f, 1.5f, 0.95f, -2f, 4L, 1000L)
+        val parsed = GameProtocol.parseSnapshot(
+            GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f)), combat = listOf(miss))),
+        )
+        assertEquals(miss, parsed.combat.single())
+    }
+
+    @Test
     fun `pose sprint and block flags parse together and separately`() {
         fun parsed(blocking: Boolean, sprinting: Boolean) =
             GameProtocol.parseRequest(GameProtocol.poseRequest(7, 1f, 2f, 3f, 0.5f, 2, blocking, sprinting))

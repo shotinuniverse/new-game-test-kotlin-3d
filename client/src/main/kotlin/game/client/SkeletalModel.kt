@@ -23,6 +23,7 @@ class SkeletalModel {
     private val bones = listOf(leftElbow, leftKnee, rightKnee, leftFoot, rightFoot, root, spine, chest, head, leftArm, rightArm, elbow, wrist, blade, leftLeg, rightLeg)
     private val children = mutableMapOf<Bone, MutableList<Bone>>()
     var wardrobe = game.shared.Wardrobe()
+    var rightArmFlush = 0f
 
     init {
         place(root, null, 0f, 0.54f)
@@ -84,8 +85,10 @@ class SkeletalModel {
                 Clothing.head(wardrobe)
             }
             spine -> Clothing.body(wardrobe)
-            leftArm, rightArm -> Clothing.shoulder(wardrobe)
-            elbow, leftElbow -> Clothing.forearm(wardrobe)
+            leftArm -> Clothing.shoulder(wardrobe)
+            rightArm -> Clothing.shoulder(wardrobe, rightArmFlush)
+            leftElbow -> Clothing.forearm(wardrobe)
+            elbow -> Clothing.forearm(wardrobe, rightArmFlush)
             leftLeg, rightLeg -> Clothing.thigh(wardrobe)
             leftKnee, rightKnee -> {
                 glTranslatef(0f,0.26f,0f)

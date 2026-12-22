@@ -33,7 +33,7 @@ internal class BattleFeedback {
         val distance = listener?.distance(event.x,event.y,event.z) ?: 0f
         val volume = (1f-distance/40f).coerceIn(0f,1f)
         if (event.kind == CombatKind.HURT && event.amount > 0) GameAudio.damage(volume*0.65f)
-        else BattleSound.play(event.kind, volume)
+        else if (event.kind != CombatKind.MISS) BattleSound.play(event.kind, volume)
     }
 
     fun update(dt: Float) {
@@ -245,10 +245,11 @@ internal class BattleFeedback {
     }
 
     fun drawLog(w: Float, h: Float) {
-        if (log.isEmpty() || h < 420f) return
+        if (h < 420f) return
+        val entries = log.filter { it.kind != CombatKind.MISS }.takeLast(4)
+        if (entries.isEmpty()) return
         val x = (w - 218f).coerceAtLeast(0f)
         val y = h - 192f
-        val entries = log.takeLast(4)
         Ui.rect(x, y, 206f, 26f + entries.size * 20f, 0.045f, 0.065f, 0.095f, 0.85f)
         Ui.text("Боевой журнал", x + 10f, y + 6f, 16f, 0.93f, 0.94f, 1f)
         entries.forEachIndexed { index, event ->
@@ -294,6 +295,7 @@ internal class BattleFeedback {
         CombatKind.HEAL -> TerrainColor(0.34f, 0.95f, 0.50f)
         CombatKind.PARRY -> TerrainColor(1f, 0.8f, 0.3f)
         CombatKind.ABSORBED -> TerrainColor(0.70f, 0.74f, 0.80f)
+        CombatKind.MISS -> TerrainColor(0.86f, 0.28f, 0.24f)
         else -> TerrainColor(0.98f, 0.98f, 1f)
     }
 
@@ -306,6 +308,7 @@ internal class BattleFeedback {
         CombatKind.PARRY -> "Парирование"
         CombatKind.ABSORBED -> "Блок"
         CombatKind.SHOT -> "Выстрел"
+        CombatKind.MISS -> "Срыв"
     }
 }
 
@@ -349,6 +352,7 @@ private object BattleSound {
             CombatKind.PARRY -> 760.0
             CombatKind.ABSORBED -> 380.0
             CombatKind.SHOT -> 90.0
+            CombatKind.MISS -> 210.0
         }
         executor.execute {
             if (!available) return@execute

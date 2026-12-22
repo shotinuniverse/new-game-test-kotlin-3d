@@ -198,6 +198,7 @@ object WorldCollision {
         toZ: Float,
         elapsedSeconds: Float,
         budget: PoseBudget? = null,
+        maxHorizontalSpeed: Float = MAX_HORIZONTAL_SPEED,
     ): Triple<Float, Float, Float> {
         val elapsed = elapsedSeconds.coerceIn(0f, POSE_BUDGET_SECONDS)
         val cappedX = toX.coerceIn(-MAP_LIMIT, MAP_LIMIT)
@@ -207,7 +208,7 @@ object WorldCollision {
         val dy = cappedY - fromY
         val dz = cappedZ - fromZ
         val horizontal = sqrt(dx * dx + dz * dz)
-        val maxHorizontal = MAX_HORIZONTAL_SPEED * elapsed + (budget?.horizontal ?: 0f)
+        val maxHorizontal = maxHorizontalSpeed * elapsed + (budget?.horizontal ?: 0f)
         val maxVertical = MAX_VERTICAL_SPEED * elapsed + (budget?.vertical ?: 0f)
         var scale = 1f
         if (horizontal > maxHorizontal && horizontal > 0f) scale = minOf(scale, maxHorizontal / horizontal)

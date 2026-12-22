@@ -26,8 +26,21 @@ internal object Clothing {
     private val dx = FloatArray(N+1) { sin(it*2*PI/N).toFloat() }
     private val dz = FloatArray(N+1) { cos(it*2*PI/N).toFloat() }
 
-    private fun paint(rgb: Int, l: Float) =
-        glColor3f((rgb shr 16)*l/255f, ((rgb shr 8) and 255)*l/255f, (rgb and 255)*l/255f)
+    private var woundFlush = 0f
+
+    private fun paint(rgb: Int, l: Float) {
+        var r = (rgb shr 16)*l/255f
+        var g = ((rgb shr 8) and 255)*l/255f
+        var b = (rgb and 255)*l/255f
+        val t = woundFlush.coerceIn(0f, 1f)
+        if (t > 0f) {
+            val shade = l.coerceAtMost(1.15f)
+            r += (0.78f * shade - r) * t
+            g += (0.15f * shade - g) * t
+            b += (0.12f * shade - b) * t
+        }
+        glColor3f(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
+    }
 
     private fun band(y: Float, top: Float, width: Float, depth: Float, rgb: Int,
                      taper: Float = 1f, shift: Float = 0f, cut: Int = 0) {
@@ -162,42 +175,55 @@ internal object Clothing {
         }
     }
 
-    fun shoulder(w: Wardrobe) = with(w) {
-        band(-0.196f,0.01f,0.063f,0.071f,sleeve,1.31f)
-        band(0.01f,0.054f,0.083f,0.094f,sleeve,0f)
-        if (wearing(SHOULDERS)) {
-            val cap = if (plate) STEEL else cloth
-            if (!plate && !shadow) {
-                band(-0.037f,0.029f,0.096f,0.112f,cloth,0.92f)
-                band(0.029f,0.059f,0.091f,0.106f,trim,0.59f)
-                band(0.059f,0.063f,0.055f,0.064f,trim,0f)
-                return@with
-            }
-            band(-0.113f,-0.035f,0.101f,0.112f,cap,1.13f)
-            band(-0.035f,0.03f,0.115f,0.128f,cap,0.92f)
-            band(0.03f,0.079f,0.106f,0.119f,cap,0.45f)
-            band(0.079f,0.084f,0.049f,0.055f,trim,0f)
-            band(-0.118f,-0.102f,0.105f,0.116f,trim)
-            if (plate) {
-                band(-0.057f,-0.042f,0.118f,0.131f,MAIL)
-                stud(0f,-0.012f,0.131f,0.017f,GOLD)
+    fun shoulder(w: Wardrobe, flush: Float = 0f) = withWoundFlush(flush) {
+        with(w) {
+            band(-0.196f,0.01f,0.063f,0.071f,sleeve,1.31f)
+            band(0.01f,0.054f,0.083f,0.094f,sleeve,0f)
+            if (wearing(SHOULDERS)) {
+                val cap = if (plate) STEEL else cloth
+                if (!plate && !shadow) {
+                    band(-0.037f,0.029f,0.096f,0.112f,cloth,0.92f)
+                    band(0.029f,0.059f,0.091f,0.106f,trim,0.59f)
+                    band(0.059f,0.063f,0.055f,0.064f,trim,0f)
+                    return@withWoundFlush
+                }
+                band(-0.113f,-0.035f,0.101f,0.112f,cap,1.13f)
+                band(-0.035f,0.03f,0.115f,0.128f,cap,0.92f)
+                band(0.03f,0.079f,0.106f,0.119f,cap,0.45f)
+                band(0.079f,0.084f,0.049f,0.055f,trim,0f)
+                band(-0.118f,-0.102f,0.105f,0.116f,trim)
+                if (plate) {
+                    band(-0.057f,-0.042f,0.118f,0.131f,MAIL)
+                    stud(0f,-0.012f,0.131f,0.017f,GOLD)
+                }
             }
         }
     }
 
-    fun forearm(w: Wardrobe) = with(w) {
-        band(-0.141f,0.014f,0.048f,0.055f,sleeve,1.33f)
-        if (wearing(WRISTS)) {
-            band(-0.124f,0.008f,0.061f,0.065f,if (plate) STEEL else hide,1.24f)
-            band(-0.126f,-0.11f,0.065f,0.07f,trim)
-            band(-0.02f,0f,0.077f,0.082f,trim)
+    fun forearm(w: Wardrobe, flush: Float = 0f) = withWoundFlush(flush) {
+        with(w) {
+            band(-0.141f,0.014f,0.048f,0.055f,sleeve,1.33f)
+            if (wearing(WRISTS)) {
+                band(-0.124f,0.008f,0.061f,0.065f,if (plate) STEEL else hide,1.24f)
+                band(-0.126f,-0.11f,0.065f,0.07f,trim)
+                band(-0.02f,0f,0.077f,0.082f,trim)
+            }
+            val glove = if (wearing(HANDS)) hide else SKIN
+            band(-0.189f,-0.212f,0.053f,0.058f,glove,0f)
+            band(-0.189f,-0.12f,0.054f,0.06f,glove,1.06f)
+            if (wearing(HANDS)) {
+                band(-0.14f,-0.108f,0.063f,0.073f,if (plate) MAIL else hide,1.1f)
+                if (plate) for (i in 0..2) band(-0.191f+i*0.018f,-0.178f+i*0.018f,0.059f,0.067f,STEEL)
+            }
         }
-        val glove = if (wearing(HANDS)) hide else SKIN
-        band(-0.189f,-0.212f,0.053f,0.058f,glove,0f)
-        band(-0.189f,-0.12f,0.054f,0.06f,glove,1.06f)
-        if (wearing(HANDS)) {
-            band(-0.14f,-0.108f,0.063f,0.073f,if (plate) MAIL else hide,1.1f)
-            if (plate) for (i in 0..2) band(-0.191f+i*0.018f,-0.178f+i*0.018f,0.059f,0.067f,STEEL)
+    }
+
+    private inline fun withWoundFlush(flush: Float, draw: () -> Unit) {
+        woundFlush = flush.coerceIn(0f, 1f)
+        try {
+            draw()
+        } finally {
+            woundFlush = 0f
         }
     }
 

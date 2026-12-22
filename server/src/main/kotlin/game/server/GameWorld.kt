@@ -46,6 +46,9 @@ import game.shared.CombatStance
 import game.shared.StanceRules
 import game.shared.Weapon
 import game.shared.Flintlock
+import game.shared.WoundKind
+import game.shared.WoundRules
+import game.shared.Wounds
 import game.shared.ShotPoint
 import game.shared.ShotTarget
 import game.shared.BanditArms
@@ -91,6 +94,9 @@ class GameWorld(
     private val players = LinkedHashMap<Long, SimPlayer>()
     private val sessionByPlayer = HashMap<Long, String>()
     private val random = SecureRandom()
+    private var woundChanceRoll: () -> Float = { random.nextFloat() }
+    private var woundKindRoll: () -> Float = { random.nextFloat() }
+    private var swordHitRoll: () -> Float = { random.nextFloat() }
     private val creeps = (CreepCamp.slots + Flintlock.bandit).map(::SimCreep)
     private class WatchGuard(val id: Long, val homeX: Float) {
         val navigation = CreepNavigation()
@@ -321,6 +327,8 @@ class GameWorld(
             pistolLoaded = dbPlayer.pistolLoaded,
             staminaAt = now,
             lastMovedAt = now - IDLE_AFTER_NANOS,
+            wounds = Wounds(dbPlayer.legWound.coerceAtLeast(0f), dbPlayer.armWound.coerceAtLeast(0f)),
+            woundsAt = now,
         )
         players[player.id] = player
         inventories[player.id] = items
@@ -336,7 +344,7 @@ class GameWorld(
         val dt = player.consumeMovementTime(now)
         val yaw = player.yaw + turn * TURN_SPEED * dt
         val length = kotlin.math.hypot(forward.toFloat(), strafe.toFloat()).coerceAtLeast(1f)
-        val step = WorldCollision.WALK_SPEED * dt / length
+        val step = WorldCollision.WALK_SPEED * WoundRules.speedFactor(player.wounds) * dt / length
         val nx = player.x + (sin(yaw) * forward + cos(yaw) * strafe) * step
         val nz = player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * step
         val grounded = player.y <= Terrain.walkingHeight(player.x, player.z) + 0.02f
@@ -376,7 +384,10 @@ class GameWorld(
         val elapsed = player.consumeMovementTime(now)
         val fromX = player.x
         val fromZ = player.z
-        val (nx, ny, nz) = WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget)
+        val (nx, ny, nz) = WorldCollision.resolvePose(
+            player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget,
+            WoundRules.maxHorizontalSpeed(player.wounds),
+        )
         updatePosition(player, nx, ny, nz, yaw)
         val moved = kotlin.math.hypot(nx - fromX, nz - fromZ)
         if (moved > 0.0005f) player.lastMovedAt = now
@@ -384,7 +395,8 @@ class GameWorld(
         // за ту же долю времени, только если шаг действительно быстрее ходьбы.
         // Рывок уклонения уже оплачен и отдельным бегом не считается.
         if (sprinting && elapsed > 0f && moved > 0f && !player.dodging(now) && !player.exhausted &&
-            moved / elapsed > WorldCollision.WALK_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD
+            moved / elapsed > (WorldCollision.WALK_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD) *
+                WoundRules.speedFactor(player.wounds)
         ) {
             drainSprint(player, elapsed, now)
         }
@@ -459,6 +471,22 @@ class GameWorld(
         player.stance = stance
         player.stanceReadyAt = StanceRules.readyAt(now)
         return Outcome.Ok(snapshot(playerId))
+    }
+
+    /** Ранения тикают по часам сервера, пока герой в мире. Срок пишется при смене целой секунды. */
+    private fun updateWounds(player: SimPlayer, now: Long) {
+        val from = player.woundsAt
+        if (now <= from) return
+        player.woundsAt = now
+        if (!player.wounds.active) return
+        val dt = ((now - from) / 1_000_000_000.0).toFloat().coerceAtLeast(0f)
+        val before = player.wounds
+        player.wounds = WoundRules.tick(before, dt, player.progress)
+        val expired = before.active && !player.wounds.active
+        if (expired ||
+            before.legSeconds.toInt() != player.wounds.legSeconds.toInt() ||
+            before.armSeconds.toInt() != player.wounds.armSeconds.toInt()
+        ) saveProgress(player)
     }
 
     /** Восстановление и одышка идут по часам сервера, пока игрок в мире. */
@@ -567,6 +595,21 @@ class GameWorld(
     private fun applySwordHit(attacker: SimPlayer, creep: SimCreep, now: Long) {
         if (attacker.lastHitSwingSerial == attacker.swingSerial) return
         val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
+        if (!WoundRules.swordHits(attacker.wounds, swordHitRoll())) {
+            attacker.pendingAttackAt = null
+            attacker.pendingAttackTargetId = null
+            attacker.pendingAttackSerial = null
+            attacker.lastAttackAt = now
+            attacker.lastHitSwingSerial = attacker.swingSerial
+            attacker.counterAt = null
+            broadcastCombat(attacker, CombatEvent(
+                ++nextCombatEvent, CombatKind.MISS, 0,
+                attacker.x, attacker.y + 0.95f, attacker.z,
+                attacker.x, attacker.y + 0.95f, attacker.z,
+                attacker.id, creep.slot.id,
+            ))
+            return
+        }
         val kind = CombatRules.swordHit(attacker.progress, counter)
         val power = StanceRules.outgoingDamage(
             CombatRules.meleeDamage(
@@ -743,7 +786,10 @@ class GameWorld(
         saveProgress(player.copy(pistolLoaded = false))
         player.pistolLoaded = false
         startShot(player.feet(), player.yaw, pitch,
-            Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)),
+            WoundRules.pistolSpread(
+                Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)),
+                player.wounds,
+            ),
             player, player.stance)
         return Outcome.Ok(snapshot(id))
     }
@@ -1001,8 +1047,15 @@ class GameWorld(
             return Outcome.Ok(snapshot(playerId))
         }
         if (!GameItems.isConsumable(item.type)) return Outcome.Refused("Item is not consumable")
+        if (GameItems.treatsWounds(item.type) && !player.wounds.active)
+            return Outcome.Refused("Ранений нет")
 
         takeItem(playerId, invId)
+        if (GameItems.treatsWounds(item.type)) {
+            player.wounds = WoundRules.treat(player.wounds)
+            saveProgress(player)
+            return Outcome.Ok(snapshot(playerId))
+        }
         val amount = minOf(player.maxHp - player.hp, GameItems.statsOf(item.type).heal)
         player.hp += amount
         if (amount > 0) record(player, CombatKind.HEAL, amount)
@@ -1090,7 +1143,10 @@ class GameWorld(
         respawnPlayers(now)
         markPositionCheckpoint(now)
         finishReloads(now)
-        for (player in players.values) updateStamina(player, now)
+        for (player in players.values) {
+            updateStamina(player, now)
+            updateWounds(player, now)
+        }
         resolvePendingSwordHits(now)
         updateCamp(now)
         markLogPrune(now)
@@ -1350,6 +1406,12 @@ class GameWorld(
         val hp = player.hp - dealt
         saveProgress(player.copy(hp = hp))
         player.hp = hp
+        val wounded = WoundRules.consider(dealt, player.wounds, player.progress, woundChanceRoll(), woundKindRoll())
+        if (wounded != player.wounds) {
+            player.wounds = wounded
+            player.woundsAt = now
+            saveProgress(player)
+        }
         if (hp == 0) {
             player.isDead = true
             cancelSwordSwing(player)
@@ -1455,6 +1517,22 @@ class GameWorld(
 
     internal fun setClockForTest(clock: () -> Long) {
         this.clock = clock
+    }
+
+    internal fun setWoundRollsForTest(chance: Float, kind: Float) {
+        woundChanceRoll = { chance }
+        woundKindRoll = { kind }
+    }
+
+    internal fun setSwordHitRollForTest(roll: Float) {
+        swordHitRoll = { roll }
+    }
+
+    internal fun inflictWoundForTest(playerId: Long, kind: WoundKind) {
+        val player = players[playerId] ?: return
+        player.wounds = WoundRules.apply(player.wounds, kind, player.progress)
+        player.woundsAt = clock()
+        saveProgress(player)
     }
 
     /** Память процесса пропала, база — нет. Так тест изображает аварийную остановку. */
@@ -1786,6 +1864,8 @@ class GameWorld(
                 xp = row.xp,
                 characterProgress = row.characterProgress,
                 pistolLoaded = row.pistolLoaded,
+                legWound = row.legWound,
+                armWound = row.armWound,
                 wardrobe = row.wardrobe,
                 questStep = row.questStep,
                 questCount = row.questCount,
@@ -1820,6 +1900,8 @@ class GameWorld(
         xp = player.xp,
         characterProgress = player.progress.encode(includeRighteousness = true),
         pistolLoaded = player.pistolLoaded,
+        legWound = player.wounds.legSeconds,
+        armWound = player.wounds.armSeconds,
         wardrobe = player.wardrobe.code,
         questStep = player.adventure.questStep,
         questCount = player.adventure.questCount,
@@ -1864,6 +1946,8 @@ class GameWorld(
                 dodgeDirX = player.dodgeDirX,
                 dodgeDirZ = player.dodgeDirZ,
                 stance = player.stance,
+                legWound = player.wounds.legSeconds,
+                armWound = player.wounds.armSeconds,
             )
         },
         entities = creeps.map { creep ->
@@ -1908,6 +1992,8 @@ class GameWorld(
         val xp: Int,
         val characterProgress: String,
         val pistolLoaded: Boolean,
+        val legWound: Float,
+        val armWound: Float,
         val wardrobe: Int,
         val questStep: Int,
         val questCount: Int,
@@ -2004,6 +2090,8 @@ class GameWorld(
         var pistolLoaded: Boolean = true,
         var reloadAt: Long? = null,
         var weaponReadyAt: Long = Long.MIN_VALUE,
+        var wounds: Wounds = Wounds.NONE,
+        var woundsAt: Long = 0L,
     ) {
         fun feet() = ShotPoint(x, y, z)
         fun receive(event: CombatEvent) {

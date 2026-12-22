@@ -39,4 +39,6 @@ data class Player(
     @Column(nullable = false) val yaw: Float = 0f,
     // Секрет, без которого JOIN по id не доказывает, что это тот же игрок
     @Column(name = "session_token", length = 64) val sessionToken: String? = null,
+    @Column(name = "leg_wound", nullable = false) val legWound: Float = 0f,
+    @Column(name = "arm_wound", nullable = false) val armWound: Float = 0f,
 )

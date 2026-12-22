@@ -40,7 +40,12 @@ data class PlayerSnapshot(
     val dodgeDirZ: Float = 0f,
     /** Боевая стойка героя. Сервер — источник истины, клиент только отображает её. */
     val stance: CombatStance = CombatStance.NEUTRAL,
-)
+    /** Оставшиеся секунды ранения ноги и руки. Считает и хранит сервер. */
+    val legWound: Float = 0f,
+    val armWound: Float = 0f,
+) {
+    val wounds: Wounds get() = Wounds(legWound, armWound)
+}
 
 data class EntitySnapshot(
     val id: Long,
@@ -180,8 +185,8 @@ object GameProtocol {
      * Версия текстового протокола. Меняется вместе с раскладкой снимка или команд:
      * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
      */
-    // Version 4: server-owned combat stance (STANCE command and G snapshot line).
-    const val VERSION = 4
+    // Version 5: wound state (N snapshot line) for leg and arm injuries.
+    const val VERSION = 6
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
     const val VERSION_HEADER = "X-Game-Protocol"
@@ -405,6 +410,9 @@ object GameProtocol {
                 "${actor.dodgeSerial} ${format(actor.dodgeAge)} ${format(actor.dodgeDirX)} ${format(actor.dodgeDirZ)}")
         }
         for (actor in snapshot.players) append("\nG ${actor.id} ${actor.stance.name}")
+        for (actor in snapshot.players) {
+            append("\nN ${actor.id} ${format(actor.legWound)} ${format(actor.armWound)}")
+        }
         for (entity in snapshot.entities) {
             append('\n')
             append("E")
@@ -496,6 +504,7 @@ object GameProtocol {
         val combat = mutableListOf<CombatEvent>()
         val maneuvers = mutableMapOf<Long, Maneuver>()
         val stances = mutableMapOf<Long, CombatStance>()
+        val wounds = mutableMapOf<Long, Wounds>()
         for (line in lines.drop(2)) {
             val parts = line.split(' ')
             if (parts.firstOrNull() == "D") {
@@ -587,6 +596,11 @@ object GameProtocol {
                 val stance = CombatStance.entries.firstOrNull { it.name == parts[2] }
                     ?: error("Unknown combat stance: $line")
                 stances[parts[1].toLong()] = stance
+            } else if (parts.firstOrNull() == "N") {
+                require(parts.size == 4) { "Bad wound line: $line" }
+                val leg = coordinate(parts[2])?.coerceAtLeast(0f) ?: error("Bad leg wound: $line")
+                val arm = coordinate(parts[3])?.coerceAtLeast(0f) ?: error("Bad arm wound: $line")
+                wounds[parts[1].toLong()] = Wounds(leg, arm)
             } else {
                 // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount [wardrobe]]]]
                 require(parts.size >= 5) { "Bad player line: $line" }
@@ -638,6 +652,9 @@ object GameProtocol {
                 )
             }
             stances[actor.id]?.let { stance -> updated = updated.copy(stance = stance) }
+            wounds[actor.id]?.let { state ->
+                updated = updated.copy(legWound = state.legSeconds, armWound = state.armSeconds)
+            }
             updated
         }
         return WorldSnapshot(selfId, armed, entities, shop, inventory, chests, adventure, combat, progress, projectiles,
