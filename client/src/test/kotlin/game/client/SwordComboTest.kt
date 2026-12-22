@@ -142,6 +142,62 @@ class SwordComboTest {
     }
 
     @Test
+    fun `swing sound fires once at windup end and cancel suppresses it`() {
+        val combo = SwordCombo()
+        combo.press()
+        assertFalse(combo.consumeSwingSound())
+        combo.advance(0.1f)
+        assertFalse(combo.consumeSwingSound())
+        combo.advance(0.05f)
+        assertTrue(combo.consumeSwingSound())
+        assertFalse(combo.consumeSwingSound())
+        assertFalse(combo.advance(0.05f))
+        assertFalse(combo.consumeSwingSound())
+
+        combo.cancel()
+        assertFalse(combo.consumeSwingSound())
+        combo.press()
+        combo.advance(0.1f)
+        combo.cancel()
+        assertFalse(combo.consumeSwingSound())
+        assertFalse(combo.advance(0.2f))
+        assertFalse(combo.consumeSwingSound())
+    }
+
+    @Test
+    fun `cancel resets recovery and lets the next overhead start without a stale impact`() {
+        val combo = SwordCombo()
+        combo.press()
+        combo.advance(0.15f)
+        combo.cancel()
+        assertEquals(0f, combo.cooldown)
+        assertEquals(0f, combo.progress)
+        combo.press()
+        assertEquals(1, combo.stage)
+        assertEquals(2L, combo.swingSerial)
+        assertFalse(combo.advance(0.1f))
+        assertTrue(combo.advance(0.15f))
+        assertFalse(combo.advance(0.25f))
+    }
+
+    @Test
+    fun `remote swing sound fires once when the visible blade passes windup`() {
+        val remote = Player()
+        val initial = game.shared.PlayerSnapshot(2, 0f, 0f, 0f, 0f, swordSkill = 75)
+        remote.adopt(initial)
+        val swing = initial.copy(swordSwing = 1, swordSwingAge = 0.05f, swordSwingStartsAtWindup = true)
+        remote.adopt(swing)
+        assertFalse(remote.consumeSwingSound())
+        remote.updateAnimations(0.08f)
+        assertFalse(remote.consumeSwingSound())
+        remote.updateAnimations(0.05f)
+        assertTrue(remote.consumeSwingSound())
+        assertFalse(remote.consumeSwingSound())
+        remote.updateAnimations(0.05f)
+        assertFalse(remote.consumeSwingSound())
+    }
+
+    @Test
     fun `held second swing flows into rising cut without moving the grip at the seam`() {
         val combo = SwordCombo()
         combo.press()

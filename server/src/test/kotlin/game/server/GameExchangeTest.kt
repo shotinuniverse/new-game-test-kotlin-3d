@@ -1582,6 +1582,56 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `early attack command waits for contact and hits once for all observers`() {
+        val me = joinWithProgress()
+        walkIntoAttackRange(me)
+        val observer = joinCampObserver()
+        fun creepHp(id: Long) = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+            .entities.single { it.id == 1000L }.hp
+        val initial = creepHp(me)
+        exchange(GameProtocol.swordWindupRequest(me, 0, 1, false))
+        clock.addAndGet(50_000_000L)
+        exchange(GameProtocol.attackRequest(me))
+        assertEquals(initial, creepHp(me))
+        assertEquals(initial, creepHp(observer))
+        clock.addAndGet(200_000_000L)
+        val afterContact = creepHp(me)
+        assertTrue(afterContact < initial)
+        assertEquals(afterContact, creepHp(observer))
+        exchange(GameProtocol.attackRequest(me))
+        assertEquals(afterContact, creepHp(me))
+        val seen = snapshot(exchange(GameProtocol.snapshotRequest(observer)))
+        assertTrue(seen.combat.any { it.kind == game.shared.CombatKind.HIT && it.amount == initial - afterContact })
+    }
+
+    @Test
+    fun `block and weapon change cancel a pending sword hit`() {
+        val blocked = joinWithProgress()
+        walkIntoAttackRange(blocked)
+        fun creepHp(id: Long) = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+            .entities.single { it.id == 1000L }.hp
+        val blockedStart = creepHp(blocked)
+        exchange(GameProtocol.swordWindupRequest(blocked, 0, 1, false))
+        clock.addAndGet(50_000_000L)
+        exchange(GameProtocol.attackRequest(blocked))
+        val pose = snapshot(exchange(GameProtocol.snapshotRequest(blocked))).self()
+        exchange(GameProtocol.poseRequest(blocked, pose.x, pose.y, pose.z, pose.yaw, 0, true))
+        clock.addAndGet(250_000_000L)
+        assertEquals(blockedStart, creepHp(blocked))
+
+        val switched = joinWithProgress()
+        walkIntoAttackRange(switched)
+        val switchedStart = creepHp(switched)
+        exchange(GameProtocol.swordWindupRequest(switched, 0, 1, false))
+        clock.addAndGet(50_000_000L)
+        exchange(GameProtocol.attackRequest(switched))
+        exchange(GameProtocol.equipRequest(switched, Weapon.HOLSTERED))
+        clock.addAndGet(250_000_000L)
+        assertEquals(switchedStart, creepHp(switched))
+        refuse(GameProtocol.attackRequest(switched))
+    }
+
+    @Test
     fun `dodge adds no range at any pose packet rate and no distance without time`() {
         val distances = listOf(10, 30, 120).map { rate ->
             val me = snapshot(exchange("JOIN")).selfId
