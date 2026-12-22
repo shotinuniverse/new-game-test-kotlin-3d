@@ -106,6 +106,7 @@ class GameWorld(
         var missingSince: Long? = null
     }
     private val watch = listOf(WatchGuard(2100,-4f),WatchGuard(2101,4f))
+    private val townResidents = TownResidents()
     private val bullets = mutableListOf<FlyingShot>()
     private var nextCombatEvent = 0L
     private var chestOpen: Boolean? = null
@@ -662,6 +663,7 @@ class GameWorld(
 
     private fun startShot(feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, shooter: SimPlayer?) {
         val muzzle = Flintlock.muzzle(feet)
+        townResidents.shot(muzzle, clock())
         bullets += FlyingShot(Flintlock.fire(muzzle, yaw, pitch, spread), shooter)
         for (observer in players.values) {
             if (observer.feet().distanceSquared(muzzle) < 28f * 28f)
@@ -1001,6 +1003,8 @@ class GameWorld(
     private fun updateCamp(now: Long) {
         val dt = lastTickAt?.let { ((now - it) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT) } ?: 0f
         lastTickAt = now
+        townResidents.update(now, now/1_000_000_000.0, dt,
+            players.values.filter { !it.isDead && sessionIsActive(it,now) && it.weapon != Weapon.HOLSTERED }.map { it.feet() })
         advanceShots(now, dt)
         for (creep in creeps) {
             val before = listOf(creep.hp,creep.x,creep.z,creep.yaw)
@@ -1754,7 +1758,7 @@ class GameWorld(
                 weapon = if (guard.warnings >= 3) Weapon.SWORD else Weapon.HOLSTERED,
                 attackProgress = if (now < guard.attackEndsAt)
                     ((now - (guard.attackEndsAt - 500_000_000L)) / 500_000_000f).coerceIn(0f, 1f) else -1f)
-        },
+        } + townResidents.snapshots(),
         chests = listOf(chest.copy(isOpen = isChestOpen())),
         // Каталог лавки — всем, инвентарь — только тому, кто спросил
         shop = shopItems().map { ShopEntry(it.id, it.type, it.name, it.price) },

@@ -986,6 +986,7 @@ class GameWindow(
         }
         remotePlayers.keys.retainAll(frame.players.map { it.id }.toSet())
         residents.applyGuards(frame.entities.filter { it.type == WorldRules.CITY_GUARD_TYPE })
+        residents.applyCivilians(frame.entities.filter { it.type == WorldRules.TOWN_RESIDENT_TYPE })
 
         val creeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE || it.type == Flintlock.BANDIT_TYPE }
         for (saved in creeps) serverCreeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)

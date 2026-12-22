@@ -54,6 +54,27 @@ internal class Residents {
     )
     private var lastWeaponAlarm = Double.NEGATIVE_INFINITY
     private var serverGuards = false
+    private var serverCivilians = false
+    fun applyCivilians(saved: List<EntitySnapshot>) {
+        serverCivilians = saved.isNotEmpty()
+        saved.forEach { state ->
+            people.getOrNull((state.id - 2200L).toInt())?.takeIf { !it.guard }?.let { p ->
+                if (!p.receivedPosition) p.pos.set(state.x,state.y,state.z)
+                p.receivedPosition = true
+                p.guardTarget.set(state.x,state.y,state.z)
+                p.yaw = Math.toDegrees(state.yaw.toDouble()).toFloat()
+                p.walking = state.hp != 0
+                p.fleeing = state.windup
+                p.speaking = when (state.maxHp) {
+                    1 -> if (p.fleeing) "Уберите оружие!" else null
+                    2 -> if (p.fleeing) "Выстрел! Берегитесь!" else null
+                    3 -> gossip[(state.id - 2200L).toInt()/2].first
+                    4 -> gossip[(state.id - 2200L).toInt()/2].second
+                    else -> null
+                }
+            }
+        }
+    }
     fun applyGuards(guards: List<EntitySnapshot>, seconds: Double = System.currentTimeMillis()/1000.0) {
         serverGuards = guards.isNotEmpty()
         guards.forEach { saved ->
@@ -93,7 +114,7 @@ internal class Residents {
         people.filter { it.pos.distanceSquared(x,y,z) < 144f }.forEach {
             it.alarmUntil = seconds + 5.0
             it.alarmText = if (it.guard) "Выстрел! Прекратить стрельбу!" else "Выстрел! Берегитесь!"
-            if (!it.guard && it.civilianInitialized) {
+            if (!it.guard && !serverCivilians && it.civilianInitialized) {
                 it.threat.set(x,y,z)
                 it.fleeUntil = seconds + 5.0
                 it.returningToRoute = true
@@ -137,6 +158,15 @@ internal class Residents {
                 p.walking = true
                 p.stridePhase += dt * 8f
                 p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
+                return@forEachIndexed
+            }
+            if (serverCivilians) {
+                val beforeX = p.pos.x; val beforeZ = p.pos.z
+                val fraction = 1f - exp(-14f * dt)
+                p.pos.x += (p.guardTarget.x-p.pos.x)*fraction
+                p.pos.z += (p.guardTarget.z-p.pos.z)*fraction
+                p.pos.y = Terrain.walkingHeight(p.pos.x,p.pos.z)
+                if (p.walking) p.stridePhase += hypot(p.pos.x-beforeX,p.pos.z-beforeZ)*6f
                 return@forEachIndexed
             }
             val side = if (i%2 == 0) -1f else 1f
