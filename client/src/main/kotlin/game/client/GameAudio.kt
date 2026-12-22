@@ -12,7 +12,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Overlap the end with the beginning so each side of the seam follows the source waveform. */
-internal fun crossfadeWindLoop(format: AudioFormat, pcm: ByteArray): ByteArray {
+internal fun crossfadeLoop(format: AudioFormat, pcm: ByteArray): ByteArray {
     val frames = pcm.size / format.frameSize
     val overlap = minOf((format.sampleRate * 1.5f).roundToInt(), frames / 3)
     if (overlap < 2) return pcm
@@ -34,11 +34,25 @@ internal fun crossfadeWindLoop(format: AudioFormat, pcm: ByteArray): ByteArray {
     return loop
 }
 
+/** Some ambience recordings arrive very quiet; lift them before handing them to the mixer. */
+internal fun amplifyPcm16(format: AudioFormat, pcm: ByteArray, factor: Float): ByteArray {
+    if (factor == 1f) return pcm
+    val bytes = pcm.copyOf()
+    val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    while (samples.remaining() >= 2) {
+        val value = (samples.getShort().toInt() * factor).roundToInt()
+            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        samples.putShort(samples.position() - 2, value.toShort())
+    }
+    return bytes
+}
+
 /** Audio work is confined to one daemon thread. World updates only replace the desired mix. */
 internal object GameAudio {
     data class Mix(val active: Boolean = false, val walking: String? = null,
         val quiet: Boolean = false, val exhausted: Boolean = false,
-        val night: Float = 0f, val leaves: Float = 0f, val npcSteps: Map<Int,Float> = emptyMap())
+        val night: Float = 0f, val leaves: Float = 0f, val npcSteps: Map<Int,Float> = emptyMap(),
+        val swimming: Boolean = false, val lake: Float = 0f)
     private val mix = AtomicReference(Mix())
     private val shots = ArrayBlockingQueue<Pair<String,Float>>(24)
     private val loops = mutableMapOf<String,Clip>()
@@ -46,6 +60,12 @@ internal object GameAudio {
     private val ones = mutableListOf<Clip>()
     private val pool = mutableMapOf<String,Clip>()
     private val injury = InjuryVoiceCounter()
+    private var pageTurns = 0
+    private val loopedRecordings = setOf(
+        "wind.wav", "strong wind.wav", "swim.wav", "a sound near the lake.wav",
+    )
+    private val recordingBoosts = mapOf("a sound near the lake.wav" to 12f)
+    private val synthesizedFormat = AudioFormat(22050f, 16, 1, true, false)
     fun damage(volume: Float) { if (injury.hit()) play("damage_person.wav",volume) }
     private val worker = Executors.newSingleThreadScheduledExecutor { job ->
         Thread(job,"recorded-game-audio").apply { isDaemon = true }
@@ -57,6 +77,10 @@ internal object GameAudio {
 
     fun setMix(value: Mix) { mix.set(value) }
     fun play(name: String, volume: Float = 0.65f) { shots.offer(name to volume) }
+    fun pageTurn() {
+        val variant = if (pageTurns++ % 2 == 0) "flip_page.wav" else "flip_page_var2.wav"
+        play(variant, 0.65f)
+    }
     fun weaponChange(from: game.shared.Weapon,to: game.shared.Weapon) {
         if (from == to) return
         if (from == game.shared.Weapon.SWORD) play("sheathing the sword.wav")
@@ -80,9 +104,19 @@ internal object GameAudio {
     private fun open(name: String): Clip? {
         if (name in failed) return null
         return runCatching {
-            val (format,recording) = decode(name)
-            val bytes = if (name == "wind.wav" || name == "strong wind.wav")
-                crossfadeWindLoop(format, recording) else recording
+            val generated = SynthSfx.generators[name]?.invoke()
+            val format: AudioFormat
+            val decoded: ByteArray
+            if (generated != null) {
+                format = synthesizedFormat
+                decoded = generated
+            } else {
+                val (fileFormat, fileBytes) = decode(name)
+                format = fileFormat
+                decoded = fileBytes
+            }
+            val recording = amplifyPcm16(format, decoded, recordingBoosts[name] ?: 1f)
+            val bytes = if (name in loopedRecordings) crossfadeLoop(format, recording) else recording
             val clip = AudioSystem.getClip()
             try { clip.open(format,bytes,0,bytes.size); clip }
             catch (error: Exception) { clip.close(); throw error }
@@ -103,6 +137,8 @@ internal object GameAudio {
             if (state.leaves > 0f) put("rustling of leaves.wav",0.12f*state.leaves)
             if (state.night > 0f) put("twilight.wav",0.20f*state.night)
             if (state.exhausted) put("shortness.wav",0.75f)
+            if (state.swimming) put("swim.wav",0.5f)
+            if (state.lake > 0f) put("a sound near the lake.wav",0.35f*state.lake)
             state.walking?.let {
                 val base = if (state.quiet) 0.25f else 0.7f
                 put(it,base * if (it == "step_on_concrete.wav") 1.5f else 1f)

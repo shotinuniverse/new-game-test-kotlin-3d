@@ -800,7 +800,8 @@ class GameWorld(
                 players[id]?.takeUnless { it.isDead }?.let { hurtPlayer(it, damage, now) }
             } else {
                 creeps.firstOrNull { it.slot.id == id && !it.isDead }?.let {
-                    hitCreep(it, owner, StanceRules.outgoingDamage(damage, shot.stance), Skill.PISTOLS, now)
+                    hitCreep(it, owner, StanceRules.outgoingDamage(damage, shot.stance), Skill.PISTOLS, now,
+                        CombatKind.SHOT_HIT)
                 }
             }
         }

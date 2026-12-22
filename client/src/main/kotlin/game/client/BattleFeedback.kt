@@ -306,6 +306,7 @@ internal class BattleFeedback {
         CombatKind.PARRY -> "Парирование"
         CombatKind.ABSORBED -> "Блок"
         CombatKind.SHOT -> "Выстрел"
+        CombatKind.SHOT_HIT -> "Попадание"
     }
 }
 
@@ -336,8 +337,26 @@ private object BattleSound {
     private val executor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue(3),
         { job -> Thread(job, "game-audio").apply { isDaemon = true } }, ThreadPoolExecutor.DiscardPolicy())
     @Volatile private var available = true
+    private val recordings = mapOf(
+        CombatKind.HIT to "hitting with a sword.wav",
+        CombatKind.CRITICAL to "hitting with a sword.wav",
+        CombatKind.COUNTER to "hitting with a sword.wav",
+        CombatKind.PARRY to "parrying a blow.wav",
+        CombatKind.ABSORBED to "sword_block.wav",
+        CombatKind.HEAL to SynthSfx.POTION,
+        CombatKind.SHOT_HIT to "damage_person.wav",
+    )
 
     fun play(kind: CombatKind, volume: Float = 1f) {
+        recordings[kind]?.let {
+            val attenuation = when (kind) {
+                CombatKind.SHOT_HIT -> 0.8f
+                CombatKind.HEAL -> 0.9f
+                else -> 1f
+            }
+            GameAudio.play(it, (volume * attenuation).coerceIn(0f, 1f))
+            return
+        }
         val volume = volume*AudioSettings.current.gain(SoundChannel.MASTER)
         if (volume <= 0f) return
         if (!available) return
@@ -349,6 +368,7 @@ private object BattleSound {
             CombatKind.PARRY -> 760.0
             CombatKind.ABSORBED -> 380.0
             CombatKind.SHOT -> 90.0
+            CombatKind.SHOT_HIT -> 185.0
         }
         executor.execute {
             if (!available) return@execute

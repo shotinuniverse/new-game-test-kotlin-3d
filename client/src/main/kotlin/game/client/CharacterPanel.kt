@@ -35,6 +35,7 @@ internal object CharacterPanel {
         image: (String) -> BufferedImage? = { null },
         onControl: (Float, Float, Float, Float, () -> Unit) -> Unit = { _, _, _, _, _ -> },
         onNavigate: (String) -> Unit = {},
+        onPageTurn: () -> Unit = {},
         onButton: (Float, Float, Float, Float, Attribute, Int) -> Unit,
     ) {
         if (width <= 24f || height <= 24f) return
@@ -59,8 +60,8 @@ internal object CharacterPanel {
             text(label, x, 24f, 21f, if ((i == 0 && !skillsOpen) || (i == 1 && skillsOpen)) RED else INK)
             control(x, 20f, widths[i], 34f) {
                 when (i) {
-                    0 -> skillsOpen = false
-                    1 -> skillsOpen = true
+                    0 -> if (skillsOpen) { skillsOpen = false; onPageTurn() }
+                    1 -> if (!skillsOpen) { skillsOpen = true; onPageTurn() }
                     2 -> onNavigate("journal")
                     3 -> onNavigate("inventory")
                 }
@@ -71,7 +72,7 @@ internal object CharacterPanel {
             tx += widths[i]
         }
         if (skillsOpen) {
-            drawSkills(progress, mx, my, ::control, image)
+            drawSkills(progress, mx, my, ::control, image, onPageTurn)
         } else {
             val points = progress.attributePoints(level)
             text("Уровень героя  $level", 43f, 72f, 21f, INK)
@@ -109,7 +110,8 @@ internal object CharacterPanel {
 
     private fun drawSkills(p: CharacterProgress, mx: Float, my: Float,
                            control: (Float, Float, Float, Float, () -> Unit) -> Unit,
-                           image: (String) -> BufferedImage?) {
+                           image: (String) -> BufferedImage?,
+                           onPageTurn: () -> Unit) {
         val all = Skill.entries
         val size = 8
         val start = skillPage * size
@@ -127,8 +129,8 @@ internal object CharacterPanel {
         }
         text("‹ Назад", 50f, 548f, 20f, if (skillPage > 0) RED else 0xA68F77)
         text("Вперёд ›", 402f, 548f, 20f, if (start + size < all.size) RED else 0xA68F77)
-        if (skillPage > 0) control(45f, 543f, 110f, 35f) { skillPage-- }
-        if (start + size < all.size) control(395f, 543f, 125f, 35f) { skillPage++ }
+        if (skillPage > 0) control(45f, 543f, 110f, 35f) { skillPage--; onPageTurn() }
+        if (start + size < all.size) control(395f, 543f, 125f, 35f) { skillPage++; onPageTurn() }
         val skill = all[skillIndex.coerceIn(all.indices)]
         text(skill.title, 600f, 80f, 26f, RED)
         text("${p.skillStage(skill).title}   ${p.skillLevel(skill)} / ${p.skillCap(skill)}", 600f, 129f, 22f, INK)

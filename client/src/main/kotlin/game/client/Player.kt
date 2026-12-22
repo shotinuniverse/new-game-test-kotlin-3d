@@ -77,6 +77,7 @@ class Player {
 
     // Таймер эффекта повышения уровня
     private var levelUpEffectTime = 0f
+    private var levelUpSoundPending = false
 
     // Атака
     var weapon = Weapon.SWORD
@@ -284,12 +285,15 @@ class Player {
             maxHp = Leveling.maxHp(level) + hpBonus
             if (!isDead) hp = maxHp
             levelUpEffectTime = LEVEL_UP_EFFECT_TIME
+            levelUpSoundPending = true
         }
     }
 
     fun initializeLocal(saved: PlayerSnapshot) {
         applyServerState(saved)
         adoptPose(saved)
+        // Entering an existing character is not a fresh level-up.
+        levelUpSoundPending = false
     }
 
     fun adopt(saved: PlayerSnapshot) {
@@ -336,7 +340,10 @@ class Player {
         stance = saved.stance
         equip(saved.weapon)
         pistolReloading = saved.reloadSeconds > 0f
-        if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
+        if (saved.level > level) {
+            levelUpEffectTime = LEVEL_UP_EFFECT_TIME
+            if (!remote) levelUpSoundPending = true
+        }
         if (saved.respawnCount != respawnCount || (saved.isDead && !isDead)) {
             adoptPose(saved)
             resetMovement()
@@ -354,6 +361,13 @@ class Player {
         respawnTimer = saved.respawnTimer
         respawnCount = saved.respawnCount
         if (!remote) syncServerManeuver(saved)
+    }
+
+    /** True once after a level-up, so the view can play its cue exactly once. */
+    fun consumeLevelUpSound(): Boolean {
+        val pending = levelUpSoundPending
+        levelUpSoundPending = false
+        return pending
     }
 
     /**
