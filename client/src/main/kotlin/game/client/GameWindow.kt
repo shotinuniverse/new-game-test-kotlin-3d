@@ -504,6 +504,13 @@ class GameWindow(
                     player.updateAnimations(dt)
                     serverCreeps.values.forEach { it.updateVisuals(dt) }
                     remotePlayers.values.forEach { it.updateAnimations(dt) }
+                    for (remote in remotePlayers.values) {
+                        if (remote.consumeSwingSound()) {
+                            val gain = (0.55f * (1f - player.position.distance(remote.position) / 28f))
+                                .coerceIn(0f, 0.55f)
+                            if (gain > 0f) GameAudio.play("swing_sword.wav", gain)
+                        }
+                    }
                 }
 
                 val canFight = detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead && !player.dodging && uiMode == UiMode.NONE
@@ -526,11 +533,11 @@ class GameWindow(
                     if (player.combo.advance(dt, held, paySwing)) {
                         if (link == null) attackOffline() else link.attack(player.respawnCount)
                     }
+                    if (player.combo.consumeSwingSound()) GameAudio.play("swing_sword.wav", 0.55f)
                     if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press(paySwing)
                     if (!wasLinking && player.combo.linking) link?.swordLink(player.respawnCount)
                     if (player.combo.swingSerial != previousSwing) {
                         link?.swordWindup(player.respawnCount, player.combo.stage, player.combo.linkedFromPrevious)
-                        GameAudio.play("swing_sword.wav",0.55f)
                     }
                 }
                 if (canFight && attackPressed && player.weapon == Weapon.PISTOL) firePistol()

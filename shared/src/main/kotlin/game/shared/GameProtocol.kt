@@ -62,6 +62,13 @@ object WorldRules {
     const val TOWN_RESIDENT_TYPE = "town_resident"
     const val CREEP_TYPE = "creep"
     const val ATTACK_COOLDOWN = 0.5f
+    /** Доли длительности взмаха: замах, момент попадания, начало связки и восстановление. */
+    const val SWORD_WINDUP_FRACTION = 0.29f
+    const val SWORD_CONTACT_FRACTION = 0.5f
+    const val SWORD_LINK_FRACTION = 0.68f
+    /** Пауза между взмахами, после которой серия начинается заново с первого удара. */
+    const val SWORD_CHAIN_RESET_SECONDS = 0.95f
+    const val SWORD_CONTACT_SECONDS = ATTACK_COOLDOWN * SWORD_CONTACT_FRACTION
     /** 120 degree forward arc. Round remaining damage up so a hit always costs at least one HP. */
     fun facingAttack(yaw: Float, dx: Float, dz: Float): Boolean {
         val forward = dx * kotlin.math.sin(yaw) - dz * kotlin.math.cos(yaw)

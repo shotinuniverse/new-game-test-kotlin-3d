@@ -201,6 +201,8 @@ class Player {
         private set
     private var remoteSwingLinked = false
     private var remoteSwingLinking = false
+    private var remoteSwingSoundPlayed = true
+    private var remoteSwingSoundDue = false
     private var jumpQueued = false
 
     fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
@@ -275,8 +277,14 @@ class Player {
             val offset = if (saved.swordSwingStartsAtWindup) 0f else 0.5f
             val progress = offset + saved.swordSwingAge / WorldRules.ATTACK_COOLDOWN
             remoteSwingProgress = if (progress < 1f) progress.coerceAtLeast(0.0001f) else 0f
+            remoteSwingSoundPlayed = remoteSwingProgress >= WorldRules.SWORD_WINDUP_FRACTION
+            remoteSwingSoundDue = false
         }
-        if (snap) remoteSwingProgress = 0f
+        if (snap) {
+            remoteSwingProgress = 0f
+            remoteSwingSoundPlayed = true
+            remoteSwingSoundDue = false
+        }
         remoteSwingLinking = saved.swordSwingLinking
         blocking = saved.blocking
         if (snap) remoteDodgeElapsed = -1f
@@ -470,8 +478,12 @@ class Player {
         recoil = (recoil - 6f * dt).coerceAtLeast(0f)
         if (remote) {
             if (remoteSwingProgress > 0f) {
-                remoteSwingProgress += dt / WorldRules.ATTACK_COOLDOWN
-                if (remoteSwingProgress >= 1f) remoteSwingProgress = 0f
+                val previous = remoteSwingProgress
+                val next = previous + dt / WorldRules.ATTACK_COOLDOWN
+                if (!remoteSwingSoundPlayed && previous < WorldRules.SWORD_WINDUP_FRACTION &&
+                    next >= WorldRules.SWORD_WINDUP_FRACTION) remoteSwingSoundDue = true
+                if (next >= WorldRules.SWORD_WINDUP_FRACTION) remoteSwingSoundPlayed = true
+                remoteSwingProgress = if (next >= 1f) 0f else next
             }
             remoteTarget?.let { target ->
                 val weight = 1f - kotlin.math.exp(-18f * dt)
@@ -493,6 +505,13 @@ class Player {
     }
 
     fun getAttackAnimProgress() = if (remote) remoteSwingProgress else combo.progress
+
+    /** Сигнал звука взмаха для удалённого героя: один раз в начале движения клинка. */
+    fun consumeSwingSound(): Boolean {
+        val due = remoteSwingSoundDue
+        remoteSwingSoundDue = false
+        return due
+    }
 
     /** Прогресс эффекта повышения уровня: 0 — эффекта нет, дальше 0..1. */
     fun getLevelUpEffectProgress(): Float =

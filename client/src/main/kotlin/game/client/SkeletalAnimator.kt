@@ -1,6 +1,7 @@
 package game.client
 
 import game.shared.Weapon
+import game.shared.WorldRules
 import kotlin.math.sin
 
 object SkeletalAnimator {
@@ -138,16 +139,18 @@ object SkeletalAnimator {
                linkedFromPrevious: Boolean = false, linking: Boolean = false) {
         val frames = cuts[(stage - 1).coerceIn(0,2)]
         val i = when {
-            progress < 0.29f -> 0
-            progress < 0.5f -> 1
-            progress < 0.68f -> 2
+            progress < WorldRules.SWORD_WINDUP_FRACTION -> 0
+            progress < WorldRules.SWORD_CONTACT_FRACTION -> 1
+            progress < WorldRules.SWORD_LINK_FRACTION -> 2
             else -> 3
         }
         val t = when (i) {
-            0 -> progress / 0.29f
-            1 -> (progress - 0.29f) / 0.21f
-            2 -> (progress - 0.5f) / 0.18f
-            else -> (progress - 0.68f) / 0.32f
+            0 -> progress / WorldRules.SWORD_WINDUP_FRACTION
+            1 -> (progress - WorldRules.SWORD_WINDUP_FRACTION) /
+                (WorldRules.SWORD_CONTACT_FRACTION - WorldRules.SWORD_WINDUP_FRACTION)
+            2 -> (progress - WorldRules.SWORD_CONTACT_FRACTION) /
+                (WorldRules.SWORD_LINK_FRACTION - WorldRules.SWORD_CONTACT_FRACTION)
+            else -> (progress - WorldRules.SWORD_LINK_FRACTION) / (1f - WorldRules.SWORD_LINK_FRACTION)
         }.coerceIn(0f,1f)
         val weight = when (i) {
             1 -> t*t

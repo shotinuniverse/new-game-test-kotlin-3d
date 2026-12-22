@@ -367,6 +367,8 @@ class GameWorld(
         if (!player.blocking(now)) player.guard.update(false, now)
         // Во время уклонения нельзя поднять блок: сначала нужно закончить манёвр.
         val wantsBlock = blocking && !player.dodging(now)
+        // Поднятый блок отменяет ещё не разрешённый удар текущего взмаха.
+        if (wantsBlock) cancelSwordSwing(player)
         player.guardAt = if (wantsBlock && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD && now >= player.weaponReadyAt) now else null
         player.guard.update(player.guardAt != null, now)
         val elapsed = player.consumeMovementTime(now)
@@ -425,7 +427,7 @@ class GameWorld(
         // Уклонение отменяет стойку и незавершённую связку, как и на клиенте.
         player.guardAt = null
         player.guard.update(false, now)
-        player.swingLinking = false
+        cancelSwordSwing(player)
         return snapshot(playerId)
     }
 
@@ -514,6 +516,60 @@ class GameWorld(
             .filter { it.second <= range * range }
             .minByOrNull { it.second }?.first
 
+    private fun cancelSwordSwing(player: SimPlayer) {
+        player.pendingAttackAt = null
+        player.pendingAttackTargetId = null
+        player.pendingAttackSerial = null
+        player.swingLinking = false
+    }
+
+    private fun resetSwordSwing(player: SimPlayer) {
+        cancelSwordSwing(player)
+        player.lastSwingAt = null
+        player.lastAttackAt = null
+        player.lastHitSwingSerial = -1L
+        player.swingStartsAtWindup = false
+        player.swingStage = 1
+        player.swingLinked = false
+        player.paidSwingSerial = -1L
+    }
+
+    private fun applySwordHit(attacker: SimPlayer, creep: SimCreep, now: Long) {
+        if (attacker.lastHitSwingSerial == attacker.swingSerial) return
+        val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
+        val kind = CombatRules.swordHit(attacker.progress, counter)
+        val power = CombatRules.meleeDamage(
+            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), kind,
+        )
+        attacker.pendingAttackAt = null
+        attacker.pendingAttackTargetId = null
+        attacker.pendingAttackSerial = null
+        hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, kind)
+        attacker.lastAttackAt = now
+        attacker.lastHitSwingSerial = attacker.swingSerial
+        attacker.counterAt = null
+    }
+
+    /**
+     * Отложенный удар взмаха исполняется ровно в момент попадания по серверным
+     * часам. Если до него игрок умер, поднял блок, уклонился или сменил оружие,
+     * отложенное действие уже отменено и урон не появится задним числом.
+     */
+    private fun resolvePendingSwordHits(now: Long) {
+        for (player in players.values) {
+            val due = player.pendingAttackAt ?: continue
+            if (now < due) continue
+            val serial = player.pendingAttackSerial ?: player.swingSerial
+            val targetId = player.pendingAttackTargetId
+            cancelSwordSwing(player)
+            if (player.isDead || player.weapon != Weapon.SWORD || player.dodging(now) || player.blocking(now) ||
+                player.swingSerial != serial || player.lastHitSwingSerial == serial) continue
+            if (player.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE } == true) continue
+            val creep = nearestCreep(player, CombatRules.PLAYER_ATTACK_RANGE, targetId) ?: continue
+            applySwordHit(player, creep, now)
+        }
+    }
+
     fun attack(playerId: Long, targetId: Long?): Boolean {
         val attacker = activePlayer(playerId) ?: return false
         val now = clock()
@@ -531,6 +587,7 @@ class GameWorld(
             if (!spendMeleeStamina(attacker, now)) return false
         }
         if (newSwing) {
+            cancelSwordSwing(attacker)
             attacker.swingSerial++
             attacker.lastSwingAt = now
             attacker.swingStartsAtWindup = false
@@ -541,16 +598,21 @@ class GameWorld(
         attacker.paidSwingSerial = attacker.swingSerial
         if (creep == null) return true
         if (attacker.lastHitSwingSerial == attacker.swingSerial ||
-            attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE } == true) return true
-        val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
-        val kind = CombatRules.swordHit(attacker.progress, counter)
-        val power = CombatRules.meleeDamage(
-            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), kind,
-        )
-        hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, kind)
-        attacker.lastAttackAt = now
-        attacker.lastHitSwingSerial = attacker.swingSerial
-        attacker.counterAt = null
+            attacker.pendingAttackSerial == attacker.swingSerial) return true
+        if (attacker.swingStartsAtWindup) {
+            val contactAt = (attacker.lastSwingAt ?: now) +
+                (WorldRules.SWORD_CONTACT_SECONDS * 1_000_000_000L).toLong()
+            if (now < contactAt) {
+                // Команда пришла раньше видимого попадания из-за задержки сети:
+                // удар случится в единый момент контакта, а не в начале замаха.
+                attacker.pendingAttackAt = contactAt
+                attacker.pendingAttackTargetId = targetId
+                attacker.pendingAttackSerial = attacker.swingSerial
+                return true
+            }
+        }
+        if (attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE } == true) return true
+        applySwordHit(attacker, creep, now)
         return true
     }
 
@@ -566,6 +628,7 @@ class GameWorld(
             if (age < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE || stage != nextStage) return true
         }
         if (!spendMeleeStamina(player, now)) return false
+        cancelSwordSwing(player)
         player.swingSerial++
         player.paidSwingSerial = player.swingSerial
         player.lastSwingAt = now
@@ -605,18 +668,17 @@ class GameWorld(
         if (creep.isDead) creep.respawnAt = System.currentTimeMillis() + CREEP_RESPAWN_NANOS/1_000_000
         queueCreep(creep, attacker.id)
         val hitY = Terrain.walkingHeight(creep.x, creep.z) + 0.85f
-        if (kind != CombatKind.HIT) {
-            broadcastCombat(attacker, CombatEvent(
-                ++nextCombatEvent, kind, dealt, creep.x, hitY, creep.z,
-                attacker.x, attacker.y + 0.95f, attacker.z,
-            ))
-        } else record(attacker, CombatKind.HIT, dealt, creep.x, hitY, creep.z)
+        broadcastCombat(attacker, CombatEvent(
+            ++nextCombatEvent, kind, dealt, creep.x, hitY, creep.z,
+            attacker.x, attacker.y + 0.95f, attacker.z, attacker.id, creep.slot.id,
+        ))
     }
 
     fun equip(id: Long, weapon: Weapon): Outcome {
         val player = activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
         if (player.isDead) return Outcome.Refused("Дождитесь возрождения")
         if (player.weapon != weapon) {
+            resetSwordSwing(player)
             player.weapon = weapon
             player.weaponReadyAt = clock() + (Flintlock.DRAW_SECONDS * 1_000_000_000L).toLong()
             player.reloadAt = null
@@ -749,6 +811,7 @@ class GameWorld(
             if (guard.target != playerId || guard.warnings < 3 || guard.hostile ||
                 distanceTo(player,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) > 9f)
                 return Outcome.Refused("Задержание недоступно")
+            resetSwordSwing(player)
             player.weapon = Weapon.HOLSTERED
             player.weaponReadyAt = clock() + (Flintlock.DRAW_SECONDS*1_000_000_000L).toLong()
             player.gold = (player.gold-300).coerceAtLeast(0)
@@ -989,6 +1052,7 @@ class GameWorld(
         markPositionCheckpoint(now)
         finishReloads(now)
         for (player in players.values) updateStamina(player, now)
+        resolvePendingSwordHits(now)
         updateCamp(now)
         markLogPrune(now)
     }
@@ -1241,6 +1305,7 @@ class GameWorld(
         player.hp = hp
         if (hp == 0) {
             player.isDead = true
+            cancelSwordSwing(player)
             player.counterAt = null
             player.guardAt = null
             player.reloadAt = null
@@ -1292,12 +1357,13 @@ class GameWorld(
                 player.dodgeReadyAt = Long.MIN_VALUE
                 player.dodgeDirX = 0f
                 player.dodgeDirZ = 0f
+                cancelSwordSwing(player)
                 player.lastSwingAt = null
                 player.swingSerial = 0
                 player.paidSwingSerial = -1L
                 player.swingStartsAtWindup = false
+                player.swingStage = 1
                 player.swingLinked = false
-                player.swingLinking = false
             }
         }
     }
@@ -1844,6 +1910,9 @@ class GameWorld(
         var diedAt: Long,
         var lastAttackAt: Long? = null,
         var lastHitSwingSerial: Long = -1L,
+        var pendingAttackAt: Long? = null,
+        var pendingAttackTargetId: Long? = null,
+        var pendingAttackSerial: Long? = null,
         var swingSerial: Long = 0,
         var lastSwingAt: Long? = null,
         var swingStartsAtWindup: Boolean = false,
