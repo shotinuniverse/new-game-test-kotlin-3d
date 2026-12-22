@@ -1,6 +1,7 @@
 package game.server.entities
 
 import game.shared.Leveling
+import game.shared.Durability
 import jakarta.persistence.*
 import java.time.ZonedDateTime
 import org.hibernate.annotations.JdbcTypeCode
@@ -45,4 +46,6 @@ data class Player(
     @Column(name = "arm_bleed", nullable = false) val armBleed: Float = 0f,
     @Column(name = "leg_bleed_rate", nullable = false) val legBleedRate: Float = 0f,
     @Column(name = "arm_bleed_rate", nullable = false) val armBleedRate: Float = 0f,
+    @Column(name = "sword_durability", nullable = false) val swordDurability: Int = Durability.MAX,
+    @Column(name = "pistol_durability", nullable = false) val pistolDurability: Int = Durability.MAX,
 )

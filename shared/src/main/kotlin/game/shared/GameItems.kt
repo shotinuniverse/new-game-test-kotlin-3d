@@ -22,6 +22,7 @@ object GameItems {
 
     const val ARMOR = "armor"
     const val SWORD = "sword"
+    const val PISTOL = "pistol"
     const val POTION = "potion"
     const val BANDAGE = "bandage"
     const val PISTOL_AMMO = "pistol_ammo"
@@ -36,6 +37,15 @@ object GameItems {
 
     fun statsOf(type: String): Stats = STATS[type] ?: Stats.NONE
 
+    fun isWeapon(type: String): Boolean = type == SWORD || type == PISTOL
+
+    /** Бонус оружия слабеет вместе с прочностью этого экземпляра. */
+    fun statsOf(type: String, durability: Int): Stats {
+        val base = statsOf(type)
+        if (!isWeapon(type)) return base
+        return base.copy(damage = (base.damage * Durability.factor(durability)).toInt())
+    }
+
     /** Короткое описание для подсказки в интерфейсе. */
     fun descriptionOf(type: String): String = when (type) {
         ARMOR -> "защита +5"
@@ -49,6 +59,10 @@ object GameItems {
 
     /** Сумма бонусов по набору типов предметов (каждый предмет считается отдельно). */
     fun bonusOf(types: Iterable<String>): Stats = types.fold(Stats.NONE) { sum, type -> sum + statsOf(type) }
+
+    /** Сумма бонусов по конкретным экземплярам: типу и его прочности. */
+    fun bonusOfInstances(items: Iterable<Pair<String, Int>>): Stats =
+        items.fold(Stats.NONE) { sum, (type, durability) -> sum + statsOf(type, durability) }
 
     /** Расходник — исчезает при использовании. */
     fun isConsumable(type: String): Boolean = statsOf(type).heal > 0 || type == BANDAGE

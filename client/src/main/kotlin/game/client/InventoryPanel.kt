@@ -23,6 +23,8 @@ internal class InventoryPanel {
              wear: (Wardrobe) -> Unit, close: () -> Unit,
              progress: CharacterProgress? = snapshot?.progress,
              navigate: (String) -> Unit = {},
+             swordDurability: Int = snapshot?.let { s -> s.players.firstOrNull { it.id == s.selfId }?.swordDurability } ?: Durability.MAX,
+             pistolDurability: Int = snapshot?.let { s -> s.players.firstOrNull { it.id == s.selfId }?.pistolDurability } ?: Durability.MAX,
              hit: (Float,Float,Float,Float,Long?,()->Unit) -> Unit) {
         val scale = min(w/1140f,h/752f)
         val ox = (w-1100*scale)/2
@@ -106,7 +108,14 @@ internal class InventoryPanel {
             text(if (equipped) "–" else "+",x+298f,y+19f,24f,if (hot) gold else gray,true)
         }
         val bag = snapshot?.inventory.orEmpty()
-        val bonus = GameItems.bonusOf(bag.mapNotNull { row -> snapshot?.shop?.find { it.itemId == row.itemId }?.type })
+        val bonus = GameItems.bonusOfInstances(bag.mapNotNull { row ->
+            snapshot?.shop?.find { it.itemId == row.itemId }?.type?.let { it to row.durability }
+        })
+        text(
+            "Оружие героя: меч $swordDurability/100 (${Durability.condition(swordDurability).title}) · " +
+                "пистолет $pistolDurability/100 (${Durability.condition(pistolDurability).title})",
+            30f, 540f, 13f, gray,
+        )
         text("Надето  ${look.count} / 9",750f,471f,17f,gold)
         text("Защита  +${look.protection+bonus.defense}",750f,502f,16f)
         val detectionRange = progress?.detectionRange(look.detectionRange) ?: look.detectionRange
@@ -136,10 +145,16 @@ internal class InventoryPanel {
                 val x = 30f+i*262f
                 val hot = region(x,610f,254f,66f,row.invId) {}
                 Ui.rect(x,610f,254f,66f,0.66f,0.42f,0.25f,if (hot) 0.3f else 0.16f)
-                val name = (item?.name ?: "Предмет") + if (stack.rows.size > 1) " ×${stack.rows.size}" else ""
+                val weapon = item?.type?.let(GameItems::isWeapon) == true
+                val durability = if (weapon) Durability.clamp(row.durability) else null
+                val name = (item?.name ?: "Предмет") +
+                    (durability?.let { " · $it/100" } ?: "") +
+                    if (stack.rows.size > 1) " ×${stack.rows.size}" else ""
                 val fontSize = minOf(17f, 228f / Ui.textWidth(name, 1f).coerceAtLeast(1f))
                 text(name, x+13f, 617f, fontSize)
-                val description = GameItems.descriptionOf(item?.type.orEmpty())
+                val description = if (item != null && durability != null) {
+                    "${Durability.condition(durability).title} • урон +${GameItems.statsOf(item.type, durability).damage}"
+                } else GameItems.descriptionOf(item?.type.orEmpty())
                 val descriptionSize = minOf(15f,228f/Ui.textWidth(description,1f).coerceAtLeast(1f))
                 text(description,x+13f,645f,descriptionSize,gray)
             }

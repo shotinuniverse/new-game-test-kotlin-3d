@@ -22,7 +22,12 @@ internal data class BagStack(val rows: List<InventoryEntry>, val item: ShopEntry
 internal object BagView {
     fun stacks(rows: List<InventoryEntry>, catalog: List<ShopEntry>, category: BagCategory, sort: BagSort): List<BagStack> {
         val items = catalog.associateBy { it.itemId }
-        val stacks = rows.groupBy { it.itemId }.map { (id, entries) -> BagStack(entries,items[id]) }
+        // Оружие с разной прочностью — разные стопки: игрок видит и продаёт нужный экземпляр.
+        val stacks = rows.groupBy { row ->
+            val type = items[row.itemId]?.type.orEmpty()
+            val durability = if (GameItems.isWeapon(type)) Durability.clamp(row.durability) else Durability.MAX
+            row.itemId to durability
+        }.map { (key, entries) -> BagStack(entries, items[key.first]) }
             .filter { category.includes(it.item?.type.orEmpty()) }
         val order = when (sort) {
             BagSort.NAME -> compareBy<BagStack> { it.item?.name?.lowercase().orEmpty() }

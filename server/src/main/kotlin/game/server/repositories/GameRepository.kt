@@ -19,6 +19,10 @@ interface PurchaseRequestRepository : JpaRepository<PurchaseRequest, PurchaseReq
 interface InventoryRepository : JpaRepository<Inventory, Long> {
     fun findByPlayerId(playerId: Long): List<Inventory>
     fun findByPlayerIdAndSlot(playerId: Long, slot: Int): List<Inventory>
+    @Modifying
+    @Transactional
+    @Query("UPDATE Inventory i SET i.durability = :durability WHERE i.id = :id")
+    fun updateDurability(@Param("id") id: Long, @Param("durability") durability: Int): Int
 }
 
 @Repository

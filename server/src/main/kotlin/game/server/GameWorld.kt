@@ -49,6 +49,7 @@ import game.shared.Flintlock
 import game.shared.WoundKind
 import game.shared.WoundRules
 import game.shared.Wounds
+import game.shared.Durability
 import game.shared.StealthRules
 import game.shared.ShotPoint
 import game.shared.ShotTarget
@@ -131,6 +132,7 @@ class GameWorld(
     private val departed = mutableListOf<SimPlayer>()
     private val pendingInventoryInserts = mutableListOf<Pair<Long, SimItem>>()
     private val pendingInventoryDeletes = mutableListOf<Pair<Long, Long>>()
+    private val pendingInventoryUpdates = mutableListOf<Pair<Long, SimItem>>()
     // Отрицательные id живут только до первой успешной записи: ноль столкнул бы две покупки
     // и дал бы finishReloads списать патрон, который writePersistJob потом не удалит.
     private var nextTempInvId = -1L
@@ -259,7 +261,9 @@ class GameWorld(
         // Инвентарь игрока из базы; бонусы к характеристикам выводятся из его предметов
         val catalog = shopItems()
         val items = inventoryRepo.findByPlayerId(dbPlayer.id).mapNotNull { row ->
-            catalog.find { it.id == row.itemId }?.let { SimItem(row.id, it.id, it.type) }
+            catalog.find { it.id == row.itemId }?.let {
+                SimItem(row.id, it.id, it.type, Durability.clamp(row.durability))
+            }
         }.toMutableList()
         return locked { attachJoined(dbPlayer, session, items) }
     }
@@ -342,6 +346,8 @@ class GameWorld(
                 dbPlayer.armBleedRate.coerceAtLeast(0f),
             ),
             woundsAt = now,
+            swordDurability = Durability.clamp(dbPlayer.swordDurability),
+            pistolDurability = Durability.clamp(dbPlayer.pistolDurability),
         )
         players[player.id] = player
         inventories[player.id] = items
@@ -397,7 +403,8 @@ class GameWorld(
         val wantsBlock = blocking && !player.dodging(now)
         // Поднятый блок отменяет ещё не разрешённый удар текущего взмаха.
         if (wantsBlock) cancelSwordSwing(player)
-        player.guardAt = if (wantsBlock && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD && now >= player.weaponReadyAt) now else null
+        player.guardAt = if (wantsBlock && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD &&
+            !Durability.isBroken(player.swordDurability) && now >= player.weaponReadyAt) now else null
         player.guard.update(player.guardAt != null, now)
         val elapsed = player.consumeMovementTime(now)
         val fromX = player.x
@@ -687,7 +694,11 @@ class GameWorld(
             attacker.progress.attribute(Attribute.DEXTERITY),
             attacker.progress.skillLevel(Skill.STEALTH),
         ) else base
-        val power = StanceRules.outgoingDamage(raw, attacker.swingStance)
+        val power = StanceRules.outgoingDamage(
+            Durability.meleeDamage(raw, attacker.swordDurability),
+            attacker.swingStance,
+        )
+        wearSword(attacker)
         attacker.pendingAttackAt = null
         attacker.pendingAttackTargetId = null
         attacker.pendingAttackSerial = null
@@ -723,7 +734,8 @@ class GameWorld(
         val attacker = activePlayer(playerId) ?: return false
         val now = clock()
         updateStamina(attacker, now)
-        if (attacker.isDead || attacker.weapon != Weapon.SWORD || now < attacker.weaponReadyAt ||
+        if (attacker.isDead || attacker.weapon != Weapon.SWORD || Durability.isBroken(attacker.swordDurability) ||
+            now < attacker.weaponReadyAt ||
             attacker.blocking(now) || attacker.dodging(now)) return false
         watch.filter { it.target == playerId && it.warnings >= 3 }.forEach { it.hostile = true }
 
@@ -771,6 +783,7 @@ class GameWorld(
         val now = clock()
         updateStamina(player, now)
         if (player.isDead || player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
+            Durability.isBroken(player.swordDurability) ||
             now < player.weaponReadyAt || player.blocking(now) || player.dodging(now)) return false
         val age = player.lastSwingAt?.let { now - it }
         if (age != null && age < ATTACK_COOLDOWN_NANOS) {
@@ -856,9 +869,13 @@ class GameWorld(
         if (player.isDead || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
             return Outcome.Refused("Пистолет ещё не готов")
         if (!player.pistolLoaded) return Outcome.Refused("Пистолет не заряжен")
+        if (Durability.isBroken(player.pistolDurability)) return Outcome.Refused("Пистолет сломан")
         watch.filter { it.target == id && it.warnings >= 3 }.forEach { it.hostile = true }
-        saveProgress(player.copy(pistolLoaded = false))
+        val damageFactor = Durability.factor(player.pistolDurability)
+        val spreadFactor = Durability.spreadMultiplier(player.pistolDurability)
         player.pistolLoaded = false
+        player.pistolDurability = Durability.wear(player.pistolDurability, Durability.PISTOL_SHOT_WEAR)
+        saveProgress(player)
         // Заряд расходуется в любом случае. Осечка не создаёт пулю, дым и выстрел;
         // повторный FIRE до перезарядки отклоняется до броска, поэтому не переигрывает исход.
         if (Flintlock.misfires(player.progress.skillLevel(Skill.PISTOLS), fireRoll())) {
@@ -869,8 +886,8 @@ class GameWorld(
             WoundRules.pistolSpread(
                 Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)),
                 player.wounds,
-            ),
-            player, player.stance)
+            ) * spreadFactor,
+            player, player.stance, damageFactor)
         return Outcome.Ok(snapshot(id))
     }
 
@@ -894,10 +911,11 @@ class GameWorld(
     private fun startShot(
         feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, shooter: SimPlayer?,
         stance: CombatStance = CombatStance.NEUTRAL,
+        damageFactor: Float = 1f,
     ) {
         val muzzle = Flintlock.muzzle(feet)
         townResidents.shot(muzzle, clock())
-        bullets += FlyingShot(Flintlock.fire(muzzle, yaw, pitch, spread), shooter, stance)
+        bullets += FlyingShot(Flintlock.fire(muzzle, yaw, pitch, spread), shooter, stance, damageFactor)
         for (observer in players.values) {
             if (observer.feet().distanceSquared(muzzle) < 28f * 28f)
                 record(observer, CombatKind.SHOT, 0, muzzle.x, muzzle.y, muzzle.z)
@@ -934,7 +952,7 @@ class GameWorld(
             val result = shot.projectile.advance(dt, if (owner == null) playerTargets else hostileTargets) ?: continue
             iterator.remove()
             val id = result.targetId ?: continue
-            val damage = Flintlock.damage(result.elapsed, owner == null)
+            val damage = maxOf(1, (Flintlock.damage(result.elapsed, owner == null) * shot.damageFactor).toInt())
             if (owner == null) {
                 players[id]?.takeUnless { it.isDead }?.let { hurtPlayer(it, damage, now) }
             } else {
@@ -1072,7 +1090,32 @@ class GameWorld(
     private fun distanceTo(player: SimPlayer, x: Float, y: Float, z: Float) =
         WorldRules.distanceSquared(x - player.x, y - player.y, z - player.z)
 
-    private fun itemBonuses(playerId: Long) = GameItems.bonusOf(inventories[playerId].orEmpty().map { it.type })
+    private fun itemBonuses(playerId: Long) =
+        GameItems.bonusOfInstances(inventories[playerId].orEmpty().map { it.type to it.durability })
+
+    private fun activeSwordItem(playerId: Long): SimItem? =
+        inventories[playerId].orEmpty()
+            .filter { it.type == GameItems.SWORD }
+            .maxWithOrNull(compareBy<SimItem> { it.durability }.thenByDescending { it.id })
+
+    /** Износ клинка после удара или принятого блока: свой клинок и лучший запасной из рюкзака. */
+    private fun wearSword(player: SimPlayer) {
+        player.swordDurability = Durability.wear(player.swordDurability, Durability.SWORD_HIT_WEAR)
+        activeSwordItem(player.id)?.let { item ->
+            val next = Durability.wear(item.durability, Durability.SWORD_HIT_WEAR)
+            if (next != item.durability) {
+                item.durability = next
+                markInventoryUpdate(player.id, item)
+            }
+        }
+        saveProgress(player)
+    }
+
+    private fun markInventoryUpdate(playerId: Long, item: SimItem) {
+        if (item.id <= 0L) return
+        pendingInventoryUpdates.removeAll { (_, row) -> row === item }
+        pendingInventoryUpdates += playerId to item
+    }
 
     private fun reward(player: SimPlayer, gold: Int, xp: Int, progress: SimPlayer = player) {
         val updated = progress.copy(
@@ -1158,14 +1201,16 @@ class GameWorld(
         return Outcome.Ok(snapshot(playerId))
     }
 
-    /** Продать предмет торговцу за половину цены. */
+    /** Продать предмет торговцу: цена зависит от прочности конкретного экземпляра. */
     fun sell(playerId: Long, invId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
         if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
         val item = takeItem(playerId, invId) ?: return Outcome.Refused("No such item")
 
-        player.gold += GameItems.sellPrice(shopItems().find { it.id == item.itemId }?.price ?: 0)
+        val basePrice = shopItems().find { it.id == item.itemId }?.price ?: 0
+        val durability = if (GameItems.isWeapon(item.type)) item.durability else Durability.MAX
+        player.gold += Durability.sellPrice(basePrice, durability)
         updateMaxHp(player)
         saveProgress(player)
         return Outcome.Ok(snapshot(playerId))
@@ -1177,6 +1222,47 @@ class GameWorld(
         takeItem(playerId, invId) ?: return Outcome.Refused("No such item")
 
         updateMaxHp(player)
+        saveProgress(player)
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    /**
+     * Ремонт у мастера: торговец чинит конкретный экземпляр из рюкзака или
+     * собственное оружие героя. Цена растёт с недостающей прочностью.
+     */
+    fun repair(playerId: Long, invId: Long? = null, weapon: Weapon? = null): Outcome {
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
+        if (player.isDead) return Outcome.Refused("Player is dead")
+        if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Мастер слишком далеко")
+        if (weapon != null) {
+            val current = when (weapon) {
+                Weapon.SWORD -> player.swordDurability
+                Weapon.PISTOL -> player.pistolDurability
+                Weapon.HOLSTERED -> return Outcome.Refused("Неизвестное оружие")
+            }
+            if (current >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")
+            val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
+            val cost = Durability.repairCost(current, basePrice)
+            if (player.gold < cost) return Outcome.Refused("Не хватает золота")
+            player.gold -= cost
+            when (weapon) {
+                Weapon.SWORD -> player.swordDurability = Durability.MAX
+                Weapon.PISTOL -> player.pistolDurability = Durability.MAX
+                Weapon.HOLSTERED -> Unit
+            }
+            saveProgress(player)
+            return Outcome.Ok(snapshot(playerId))
+        }
+        val item = inventories[playerId]?.find { it.id == invId } ?: return Outcome.Refused("No such item")
+        if (!GameItems.isWeapon(item.type)) return Outcome.Refused("Это не оружие")
+        if (item.durability >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")
+        val basePrice = shopItems().find { it.id == item.itemId }?.price ?: 0
+        val cost = Durability.repairCost(item.durability, basePrice)
+        if (cost <= 0) return Outcome.Refused("Ремонт недоступен")
+        if (player.gold < cost) return Outcome.Refused("Не хватает золота")
+        player.gold -= cost
+        item.durability = Durability.MAX
+        markInventoryUpdate(playerId, item)
         saveProgress(player)
         return Outcome.Ok(snapshot(playerId))
     }
@@ -1193,6 +1279,7 @@ class GameWorld(
     /** Пока строки нет в базе, расход снимает отложенную вставку; иначе в очередь удаления идёт текущий id. */
     private fun queueInventoryDelete(playerId: Long, item: SimItem) {
         if (item.id > 0L) {
+            pendingInventoryUpdates.removeAll { (_, row) -> row === item || row.id == item.id }
             pendingInventoryDeletes += playerId to item.id
             return
         }
@@ -1208,6 +1295,10 @@ class GameWorld(
         for (i in pendingInventoryDeletes.indices) {
             val (owner, id) = pendingInventoryDeletes[i]
             if (id == from) pendingInventoryDeletes[i] = owner to to
+        }
+        for (i in pendingInventoryUpdates.indices) {
+            val (owner, item) = pendingInventoryUpdates[i]
+            if (item.id == from) pendingInventoryUpdates[i] = owner to item
         }
     }
 
@@ -1351,6 +1442,7 @@ class GameWorld(
                     target.guard.absorb(damage, target.yaw, guard.x-target.x, guard.z-target.z,
                         now, strikeAt - 250_000_000L, target.progress, target.stance) else 0
                 if (blocked > 0) {
+                    wearSword(target)
                     val parried = blocked == damage
                     broadcastCombat(target, CombatEvent(++nextCombatEvent,
                         if (parried) CombatKind.PARRY else CombatKind.ABSORBED, blocked,
@@ -1513,6 +1605,7 @@ class GameWorld(
             player.guard.absorb(damage, player.yaw, creep.x-player.x, creep.z-player.z, now, windupAt,
                 player.progress, player.stance) else 0
         if (blocked > 0) {
+            wearSword(player)
             val parried = blocked == damage
             val event = CombatEvent(
                 ++nextCombatEvent, if (parried) CombatKind.PARRY else CombatKind.ABSORBED,
@@ -1717,6 +1810,19 @@ class GameWorld(
         saveProgress(player)
     }
 
+    internal fun setGearDurabilityForTest(playerId: Long, sword: Int? = null, pistol: Int? = null) {
+        val player = players[playerId] ?: return
+        if (sword != null) player.swordDurability = Durability.clamp(sword)
+        if (pistol != null) player.pistolDurability = Durability.clamp(pistol)
+        saveProgress(player)
+    }
+
+    internal fun setItemDurabilityForTest(playerId: Long, invId: Long, durability: Int) {
+        val item = inventories[playerId]?.find { it.id == invId } ?: return
+        item.durability = Durability.clamp(durability)
+        markInventoryUpdate(playerId, item)
+    }
+
     /** Память процесса пропала, база — нет. Так тест изображает аварийную остановку. */
     internal fun discardMemoryForTest() {
         awaitPersistence()
@@ -1727,6 +1833,7 @@ class GameWorld(
         departed.clear()
         pendingInventoryInserts.clear()
         pendingInventoryDeletes.clear()
+        pendingInventoryUpdates.clear()
         pendingPurchases.clear()
         memoryPurchases.clear()
         pendingChestOpen = false
@@ -1900,6 +2007,7 @@ class GameWorld(
     private fun hasPendingPersist(): Boolean = pendingCreeps.isNotEmpty() ||
         dirtyProgress.isNotEmpty() || departed.isNotEmpty() ||
             pendingInventoryInserts.isNotEmpty() || pendingInventoryDeletes.isNotEmpty() ||
+            pendingInventoryUpdates.isNotEmpty() ||
             pendingPurchases.isNotEmpty() || pendingChestOpen || logPruneBefore != null ||
             positionCheckpointDue
 
@@ -1910,6 +2018,7 @@ class GameWorld(
         owners += departed.map { it.id }
         owners += pendingInventoryInserts.map { it.first }
         owners += pendingInventoryDeletes.map { it.first }
+        owners += pendingInventoryUpdates.map { it.first }
         owners += pendingPurchases.map { it.id.playerId }
         if (positionCheckpointDue) owners += dirtyPositions
         if (pendingChestOpen || logPruneBefore != null) owners += GLOBAL_OWNER
@@ -1930,10 +2039,11 @@ class GameWorld(
         }
         val inserts = pendingInventoryInserts.toList()
         val deletes = pendingInventoryDeletes.toList()
+        val updates = pendingInventoryUpdates.toList()
         val purchases = pendingPurchases.toList()
         val openChest = pendingChestOpen
         val pruneBefore = logPruneBefore
-        if (progress.isEmpty() && positions.isEmpty() && inserts.isEmpty() && deletes.isEmpty() &&
+        if (progress.isEmpty() && positions.isEmpty() && inserts.isEmpty() && deletes.isEmpty() && updates.isEmpty() &&
             purchases.isEmpty() && !openChest && pruneBefore == null
         ) {
             if (positionCheckpointDue) {
@@ -1949,10 +2059,12 @@ class GameWorld(
         departed.clear()
         pendingInventoryInserts.clear()
         pendingInventoryDeletes.clear()
+        pendingInventoryUpdates.clear()
         pendingPurchases.clear()
         pendingChestOpen = false
         logPruneBefore = null
-        return PersistJob(progress, positions, inserts, deletes, purchases, openChest, pruneBefore, leaving)
+        return PersistJob(progress, positions, inserts, deletes, purchases, openChest, pruneBefore, leaving,
+            updates = updates)
     }
 
     private fun captureOwnerJob(owner: Long): PersistJob? {
@@ -1982,13 +2094,15 @@ class GameWorld(
         } else null
         val inserts = pendingInventoryInserts.filter { it.first == owner }
         val deletes = pendingInventoryDeletes.filter { it.first == owner }
+        val updates = pendingInventoryUpdates.filter { it.first == owner }
         val purchases = pendingPurchases.filter { it.id.playerId == owner }
         if (checkpointDue && owner in dirtyPositions) {
             dirtyPositions.remove(owner)
             if (dirtyPositions.isEmpty()) positionCheckpointDue = false
         }
         val states = pendingCreeps.values.filter { it.first == owner }
-        if (states.isEmpty() && progress == null && position == null && inserts.isEmpty() && deletes.isEmpty() && purchases.isEmpty()) {
+        if (states.isEmpty() && progress == null && position == null && inserts.isEmpty() && deletes.isEmpty() &&
+            updates.isEmpty() && purchases.isEmpty()) {
             return null
         }
         if (wasDirtyProgress) dirtyProgress.remove(owner)
@@ -1999,11 +2113,12 @@ class GameWorld(
         } else emptyList()
         if (inserts.isNotEmpty()) pendingInventoryInserts.removeAll { it.first == owner }
         if (deletes.isNotEmpty()) pendingInventoryDeletes.removeAll { it.first == owner }
+        if (updates.isNotEmpty()) pendingInventoryUpdates.removeAll { it.first == owner }
         if (purchases.isNotEmpty()) pendingPurchases.removeAll { it.id.playerId == owner }
         return PersistJob(
             progress?.let(::listOf) ?: emptyList(),
             position?.let(::listOf) ?: emptyList(),
-            inserts, deletes, purchases, false, null, leaving, creeps = states,
+            inserts, deletes, purchases, false, null, leaving, creeps = states, updates = updates,
         )
     }
 
@@ -2021,6 +2136,7 @@ class GameWorld(
         }
         pendingInventoryInserts += job.inserts
         pendingInventoryDeletes += job.deletes
+        pendingInventoryUpdates += job.updates
         pendingPurchases += job.purchases
         if (job.openChest) pendingChestOpen = true
         if (job.pruneBefore != null) logPruneBefore = job.pruneBefore
@@ -2052,6 +2168,8 @@ class GameWorld(
                 armBleed = row.armBleed,
                 legBleedRate = row.legBleedRate,
                 armBleedRate = row.armBleedRate,
+                swordDurability = row.swordDurability,
+                pistolDurability = row.pistolDurability,
                 wardrobe = row.wardrobe,
                 questStep = row.questStep,
                 questCount = row.questCount,
@@ -2069,8 +2187,13 @@ class GameWorld(
             playerRepo.savePosition(row.id, row.x, row.y, row.z, row.yaw)
         }
         for ((playerId, item) in job.inserts) {
-            val saved = inventoryRepo.save(Inventory(playerId = playerId, itemId = item.itemId))
+            val saved = inventoryRepo.save(Inventory(
+                playerId = playerId, itemId = item.itemId, durability = Durability.clamp(item.durability),
+            ))
             job.insertedIds += item to saved.id
+        }
+        for ((_, item) in job.updates) {
+            if (item.id > 0L) inventoryRepo.updateDurability(item.id, Durability.clamp(item.durability))
         }
         for ((_, id) in job.deletes) {
             if (id > 0L) inventoryRepo.deleteById(id)
@@ -2092,6 +2215,8 @@ class GameWorld(
         armBleed = player.wounds.armBleedSeconds,
         legBleedRate = player.wounds.legBleedRate,
         armBleedRate = player.wounds.armBleedRate,
+        swordDurability = Durability.clamp(player.swordDurability),
+        pistolDurability = Durability.clamp(player.pistolDurability),
         wardrobe = player.wardrobe.code,
         questStep = player.adventure.questStep,
         questCount = player.adventure.questCount,
@@ -2142,6 +2267,8 @@ class GameWorld(
                 armBleed = player.wounds.armBleedSeconds,
                 legBleedRate = player.wounds.legBleedRate,
                 armBleedRate = player.wounds.armBleedRate,
+                swordDurability = Durability.clamp(player.swordDurability),
+                pistolDurability = Durability.clamp(player.pistolDurability),
                 crouching = player.crouching,
             )
         },
@@ -2168,7 +2295,7 @@ class GameWorld(
         chests = listOf(chest.copy(isOpen = isChestOpen())),
         // Каталог лавки — всем, инвентарь — только тому, кто спросил
         shop = shopItems().map { ShopEntry(it.id, it.type, it.name, it.price) },
-        inventory = inventories[selfId]?.map { InventoryEntry(it.id, it.itemId) } ?: emptyList(),
+        inventory = inventories[selfId]?.map { InventoryEntry(it.id, it.itemId, it.durability) } ?: emptyList(),
         adventure = players[selfId]?.let { it.adventure.snapshot() },
         combat = players[selfId]?.combat?.toList().orEmpty(),
         progress = players[selfId]?.progress,
@@ -2179,6 +2306,7 @@ class GameWorld(
 
     private data class FlyingShot(
         val projectile: Flintlock.Projectile, val owner: SimPlayer?, val stance: CombatStance = CombatStance.NEUTRAL,
+        val damageFactor: Float = 1f,
     )
 
     private data class ProgressWrite(
@@ -2193,6 +2321,8 @@ class GameWorld(
         val armBleed: Float,
         val legBleedRate: Float,
         val armBleedRate: Float,
+        val swordDurability: Int,
+        val pistolDurability: Int,
         val wardrobe: Int,
         val questStep: Int,
         val questCount: Int,
@@ -2218,10 +2348,16 @@ class GameWorld(
         val pruneBefore: ZonedDateTime?,
         val departed: List<SimPlayer> = emptyList(),
         val creeps: List<Pair<Long, game.server.repositories.CreepState>> = emptyList(),
+        val updates: List<Pair<Long, SimItem>> = emptyList(),
         val insertedIds: MutableList<Pair<SimItem, Long>> = mutableListOf(),
     )
 
-    private class SimItem(var id: Long, val itemId: Long, val type: String)
+    private class SimItem(
+        var id: Long,
+        val itemId: Long,
+        val type: String,
+        var durability: Int = Durability.MAX,
+    )
 
     private class SimShopItem(val id: Long, val type: String, val name: String, val price: Int)
 
@@ -2293,6 +2429,8 @@ class GameWorld(
         var wounds: Wounds = Wounds.NONE,
         var woundsAt: Long = 0L,
         var bleedCarry: Float = 0f,
+        var swordDurability: Int = Durability.MAX,
+        var pistolDurability: Int = Durability.MAX,
         var crouching: Boolean = false,
     ) {
         fun feet() = ShotPoint(x, y, z)
