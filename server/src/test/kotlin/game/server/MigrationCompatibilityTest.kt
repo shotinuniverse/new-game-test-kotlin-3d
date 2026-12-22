@@ -27,6 +27,7 @@ class MigrationCompatibilityTest {
             "V13__character_progress.sql",
             "V14__flintlock.sql",
             "V17__wounds.sql",
+            "V18__bleeding.sql",
         )) {
             assertSameBytes("db/migration/$name", "db/postgresql/$name")
         }
@@ -50,10 +51,10 @@ class MigrationCompatibilityTest {
             flyway(url, "classpath:db/migration", null).migrate()
             val after = checksums(url)
             assertEquals(applied, after.take(6))
-            assertEquals((7..17).map { it.toString() }, after.drop(6).map { it.first })
+            assertEquals((7..18).map { it.toString() }, after.drop(6).map { it.first })
             DriverManager.getConnection(url, "sa", "").use { conn ->
                 conn.createStatement().executeQuery("SELECT request_key FROM purchase_requests").close()
-                conn.createStatement().executeQuery("SELECT session_token, learned_skills, quest_step, quest_count, laboratory, bell_quest, character_progress, pistol_loaded, leg_wound, arm_wound FROM players").close()
+                conn.createStatement().executeQuery("SELECT session_token, learned_skills, quest_step, quest_count, laboratory, bell_quest, character_progress, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate FROM players").close()
             }
         }
     }
@@ -68,9 +69,9 @@ class MigrationCompatibilityTest {
                 flyway(h2Url, "classpath:db/migration", "1").migrate()
                 assertEquals(checksums(h2Url).single(), checksums(postgresUrl).single())
                 flyway(postgresUrl, "classpath:db/postgresql", null).migrate()
-                assertEquals((1..17).map { it.toString() }, checksums(postgresUrl).map { it.first })
+                assertEquals((1..18).map { it.toString() }, checksums(postgresUrl).map { it.first })
                 DriverManager.getConnection(postgresUrl, "sa", "").use { conn ->
-                    conn.createStatement().executeQuery("SELECT bell_quest, character_progress, pistol_loaded, leg_wound, arm_wound FROM players").close()
+                    conn.createStatement().executeQuery("SELECT bell_quest, character_progress, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate FROM players").close()
                     conn.createStatement().executeQuery("SELECT COUNT(*) FROM items").use { rows ->
                         assertTrue(rows.next())
                         assertEquals(9, rows.getInt(1))

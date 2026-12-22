@@ -18,7 +18,7 @@ import java.util.HexFormat
 @Component
 class StaticImages(private val jdbc: JdbcTemplate) : ApplicationRunner {
     override fun run(args: ApplicationArguments) {
-        for (key in listOf("heart-hp", "lung-stamina", "hotbar-saber", "hotbar-pistol", "skills-atlas", "skills-revised-atlas")) {
+        for (key in listOf("heart-hp", "lung-stamina", "wound-arm", "wound-leg", "hotbar-saber", "hotbar-pistol", "skills-atlas", "skills-revised-atlas")) {
             val exists = jdbc.queryForObject("SELECT COUNT(*) FROM static_images WHERE image_key = ?", Int::class.java, key) ?: 0
             if (exists == 0) {
                 val image = checkNotNull(javaClass.getResourceAsStream("/static-images/$key.png")).use { it.readBytes() }

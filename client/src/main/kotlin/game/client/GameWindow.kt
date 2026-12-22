@@ -143,6 +143,7 @@ class GameWindow(
         }
     private var offlineProgress = CharacterProgress.START
     private var offlineWounds = Wounds.NONE
+    private var offlineBleedCarry = 0f
     private val characterProgress
         get() = if (link == null) offlineProgress else lastServerSnapshot?.progress
     private val adventure: AdventureSnapshot?
@@ -259,6 +260,8 @@ class GameWindow(
             if (!mainMenu) {
                 staticImages.load("heart-hp")
                 staticImages.load("lung-stamina")
+                staticImages.load("wound-arm")
+                staticImages.load("wound-leg")
                 staticImages.load("hotbar-saber")
                 staticImages.load("hotbar-pistol")
                 staticImages.load("skills-atlas")
@@ -611,8 +614,17 @@ class GameWindow(
                     }
                     player.wounds = offlineWounds
                     updateOfflineCombat(dt)
+                    val bleedingBefore = offlineWounds
                     offlineWounds = WoundRules.tick(offlineWounds, dt, offlineProgress)
                     player.wounds = offlineWounds
+                    if (!player.isDead && bleedingBefore.bleeding) {
+                        val drained = WoundRules.drain(bleedingBefore, dt, offlineBleedCarry)
+                        offlineBleedCarry = drained.second
+                        if (drained.first > 0) {
+                            player.hp = maxOf(0, player.hp - drained.first)
+                            hurtOfflinePlayer(0)
+                        }
+                    }
                 }
                 if (!isOverlayOpen) battleFeedback.update(dt)
 
@@ -947,6 +959,7 @@ class GameWindow(
             offlineWounds = WoundRules.consider(
                 taken, offlineWounds, offlineProgress,
                 kotlin.random.Random.nextFloat(), kotlin.random.Random.nextFloat(),
+                kotlin.random.Random.nextFloat(), kotlin.random.Random.nextFloat(),
             )
             player.wounds = offlineWounds
             WoundRules.notice(before, offlineWounds)?.let { showNotice(it, 4f) }
@@ -1228,7 +1241,7 @@ class GameWindow(
             }
             Ui.text("Стойка: ${player.stance.title}", 22f, vitalsBottom - 186f, 17f, tone[0], tone[1], tone[2])
         }
-        if (!player.isDead && uiMode == UiMode.NONE && player.wounds.active) {
+        if (!player.isDead && uiMode == UiMode.NONE && player.wounds.afflicted) {
             val woundText = WoundRules.notebookLines(player.wounds).joinToString(" · ")
             Ui.text(woundText, 22f, vitalsBottom - 210f, 16f, 0.86f, 0.32f, 0.24f)
         }
@@ -1324,9 +1337,20 @@ class GameWindow(
         val mid = 14f
         val width = inset + vitalsW + mid + slotsW + rightInset
         val height = 114f
-        val x = kotlin.math.floor(((w - width) / 2f).coerceAtLeast(12f))
+        val centeredX = ((w - width) / 2f).coerceAtLeast(12f)
+        val woundSpace = 96f
+        val x = kotlin.math.floor(if (player.wounds.afflicted)
+            centeredX.coerceAtLeast(woundSpace + 12f).coerceAtMost((w - width - 12f).coerceAtLeast(12f))
+            else centeredX)
         val y = kotlin.math.floor(windowHeight - height - 28f)
         drawBrassPlate(x, y, width, height)
+
+        val woundSize = minOf(40f, ((x - 24f - 6f) / 2f).coerceAtLeast(0f))
+        val woundY = kotlin.math.floor(y + (height - woundSize) / 2f)
+        if (woundSize > 0f) {
+            if (player.wounds.hasArm || player.wounds.hasArmBleed) Ui.icon("wound-arm", staticImages.image("wound-arm"), "Р", x - 12f - 2f * woundSize - 6f, woundY, woundSize)
+            if (player.wounds.hasLeg || player.wounds.hasLegBleed) Ui.icon("wound-leg", staticImages.image("wound-leg"), "Н", x - 12f - woundSize, woundY, woundSize)
+        }
 
         val vx = x + inset
         val vy = kotlin.math.floor(y + (height - vitalsH) / 2f)

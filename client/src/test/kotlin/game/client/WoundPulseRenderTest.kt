@@ -37,7 +37,7 @@ class WoundPulseRenderTest {
             val rest = Player().apply { position.set(0f, 0f, 0f); onGround = true }
             val flushed = Player().apply { position.set(0f, 0f, 0f); onGround = true }
             flushed.pulseWoundedArm()
-            flushed.updateAnimations(0.08f)
+            flushed.updateAnimations(0.12f)
             val eye = Vector3f(1.35f, 1.08f, 0.18f)
             val look = Vector3f(0.18f, 0.92f, 0f)
             val restImage = draw(width, height, rest, eye, look)

@@ -41,4 +41,8 @@ data class Player(
     @Column(name = "session_token", length = 64) val sessionToken: String? = null,
     @Column(name = "leg_wound", nullable = false) val legWound: Float = 0f,
     @Column(name = "arm_wound", nullable = false) val armWound: Float = 0f,
+    @Column(name = "leg_bleed", nullable = false) val legBleed: Float = 0f,
+    @Column(name = "arm_bleed", nullable = false) val armBleed: Float = 0f,
+    @Column(name = "leg_bleed_rate", nullable = false) val legBleedRate: Float = 0f,
+    @Column(name = "arm_bleed_rate", nullable = false) val armBleedRate: Float = 0f,
 )
