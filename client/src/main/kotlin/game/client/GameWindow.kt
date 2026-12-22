@@ -668,6 +668,7 @@ class GameWindow(
             GameAudio.stop()
             if (window != 0L) {
                 terrain.dispose()
+                battleFeedback.dispose()
                 worldMap.dispose()
                 ObjModels.dispose()
                 Ui.dispose()
@@ -1074,8 +1075,10 @@ class GameWindow(
             glVertex3f(point.x, point.y, point.z)
         }
         glEnd()
-        battleFeedback.draw(cameraPos)
-        StreetLighting.draw(cameraPos, daylight(), time)
+        val daylight = daylight()
+        battleFeedback.draw(cameraPos, daylight)
+        StreetLighting.draw(cameraPos, daylight, time)
+        battleFeedback.drawVeil(cameraPos, daylight)
     }
 
     private fun drawUI(windowWidth: Int, windowHeight: Int) {

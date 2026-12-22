@@ -2,7 +2,10 @@ package game.client
 
 import game.shared.CombatEvent
 import game.shared.CombatKind
+import game.shared.Flintlock
+import game.shared.ShotPoint
 import org.joml.Vector3f
+import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11.*
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -12,12 +15,15 @@ import javax.sound.sampled.AudioSystem
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 internal class BattleFeedback {
     private data class Entry(val event: CombatEvent, var elapsed: Float = 0f)
     private val active = ArrayDeque<Entry>()
     private val log = ArrayDeque<CombatEvent>()
+    private var smokeTexture = 0
 
     fun record(event: CombatEvent, listener: Vector3f? = null) {
         if (active.size == 32) active.removeFirst()
@@ -31,36 +37,211 @@ internal class BattleFeedback {
     }
 
     fun update(dt: Float) {
-        active.forEach { it.elapsed += dt }
-        active.removeAll { it.elapsed >= if (it.event.kind == CombatKind.SHOT) 3.6f else 1.2f }
+        val step = dt.coerceAtLeast(0f)
+        active.forEach { it.elapsed += step }
+        active.removeAll {
+            it.elapsed >= if (it.event.kind == CombatKind.SHOT) PowderSmoke.LIFETIME else 1.2f
+        }
     }
 
-    fun draw(camera: Vector3f) {
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        glDepthMask(false)
-        for (entry in active.filter { it.event.kind == CombatKind.SHOT }
-            .sortedByDescending { camera.distanceSquared(it.event.x,it.event.y,it.event.z) })
-            smoke(entry.event,entry.elapsed,camera)
-        for ((event, elapsed) in active) {
-            drawEffect(event, elapsed)
-            if (event.amount <= 0) continue
-            val color = color(event.kind)
-            val value = when (event.kind) {
-                CombatKind.HEAL -> "+${event.amount}"
-                else -> event.amount.toString()
-            }
-            val yaw = atan2(camera.x - event.x, camera.z - event.z)
-            glPushMatrix()
-            glTranslatef(event.x, event.y + 0.25f + elapsed * 0.6f, event.z)
-            glRotatef(Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
-            glColor4f(color.r, color.g, color.b, (1.2f - elapsed).coerceIn(0f, 1f))
-            val px = if (event.kind == CombatKind.CRITICAL) 0.045f else 0.034f
-            PixelFont.draw(value, -PixelFont.width(value, px) / 2f, 0f, px)
-            glPopMatrix()
+    /** Вызывать при закрытии окна: текстура дыма принадлежит текущему контексту OpenGL. */
+    fun dispose() {
+        if (smokeTexture != 0) {
+            glDeleteTextures(smokeTexture)
+            smokeTexture = 0
         }
-        glDepthMask(true)
-        glDisable(GL_BLEND)
+    }
+
+    /** Все облака рисуются одним проходом, дальние лоскуты раньше ближних. */
+    internal fun orderedSmoke(camera: Vector3f): List<SmokeSprite> {
+        val puffs = ArrayList<SmokeSprite>(active.size * PowderSmoke.PUFF_COUNT)
+        for (entry in active) {
+            if (entry.event.kind == CombatKind.SHOT) puffs += PowderSmoke.sprites(entry.event, entry.elapsed)
+        }
+        puffs.sortByDescending {
+            val dx = it.x-camera.x
+            val dy = it.y-camera.y
+            val dz = it.z-camera.z
+            dx*dx + dy*dy + dz*dz
+        }
+        return puffs
+    }
+
+    /**
+     * Кратковременная завеса, когда камера оказывается внутри облака. Стены её перекрывают:
+     * учитываются только лоскуты, до которых от глаза есть прямой путь.
+     */
+    internal fun obscuration(
+        camera: Vector3f,
+        lineOfSight: (ShotPoint, ShotPoint) -> Boolean = Flintlock::clearLine,
+    ): Float {
+        val eye = ShotPoint(camera.x, camera.y, camera.z)
+        var density = 0f
+        for (entry in active) {
+            if (entry.event.kind != CombatKind.SHOT) continue
+            for (puff in PowderSmoke.sprites(entry.event, entry.elapsed)) {
+                val reach = maxOf(0.34f, puff.radius * 1.25f)
+                val dx = puff.x-camera.x
+                val dy = puff.y-camera.y
+                val dz = puff.z-camera.z
+                val distance2 = dx*dx + dy*dy + dz*dz
+                if (distance2 >= reach*reach) continue
+                val near = 1f - sqrt(distance2)/reach
+                val contribution = puff.alpha * near * near
+                if (contribution < 0.002f) continue
+                if (distance2 > 0.0004f && !lineOfSight(eye, ShotPoint(puff.x, puff.y, puff.z))) continue
+                density += contribution
+            }
+        }
+        return (density*0.95f).coerceIn(0f, PowderSmoke.MAX_HAZE)
+    }
+
+    fun draw(camera: Vector3f, daylight: Float = 1f) {
+        if (active.isEmpty()) return
+        glPushAttrib(GL_ENABLE_BIT or GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT or
+            GL_CURRENT_BIT or GL_TEXTURE_BIT or GL_POINT_BIT)
+        try {
+            glDisable(GL_ALPHA_TEST)
+            glDisable(GL_FOG)
+            glDisable(GL_LIGHTING)
+            glDisable(GL_CULL_FACE)
+            glDisable(GL_TEXTURE_2D)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glDepthMask(false)
+            drawSmoke(camera, daylight)
+            for ((event, elapsed) in active) {
+                drawEffect(event, elapsed)
+                if (event.amount <= 0) continue
+                val color = color(event.kind)
+                val value = when (event.kind) {
+                    CombatKind.HEAL -> "+${event.amount}"
+                    else -> event.amount.toString()
+                }
+                val yaw = atan2(camera.x - event.x, camera.z - event.z)
+                glPushMatrix()
+                glTranslatef(event.x, event.y + 0.25f + elapsed * 0.6f, event.z)
+                glRotatef(Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
+                glColor4f(color.r, color.g, color.b, (1.2f - elapsed).coerceIn(0f, 1f))
+                val px = if (event.kind == CombatKind.CRITICAL) 0.045f else 0.034f
+                PixelFont.draw(value, -PixelFont.width(value, px) / 2f, 0f, px)
+                glPopMatrix()
+            }
+        } finally {
+            glPopAttrib()
+        }
+    }
+
+    /** Рисуется после уличных огней, чтобы дым на мгновение закрывал и их, но не интерфейс. */
+    fun drawVeil(camera: Vector3f, daylight: Float = 1f) {
+        val amount = obscuration(camera)
+        if (amount < 0.001f) return
+        val tint = PowderSmoke.tint(daylight)
+        glPushAttrib(GL_ENABLE_BIT or GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT or GL_CURRENT_BIT)
+        try {
+            glDisable(GL_ALPHA_TEST)
+            glDisable(GL_FOG)
+            glDisable(GL_LIGHTING)
+            glDisable(GL_CULL_FACE)
+            glDisable(GL_TEXTURE_2D)
+            glDisable(GL_DEPTH_TEST)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glDepthMask(false)
+            glMatrixMode(GL_PROJECTION)
+            glPushMatrix()
+            glLoadIdentity()
+            glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
+            glMatrixMode(GL_MODELVIEW)
+            glPushMatrix()
+            glLoadIdentity()
+            glColor4f(tint.r, tint.g, tint.b, amount)
+            glBegin(GL_QUADS)
+            glVertex2f(-1f, -1f)
+            glVertex2f(1f, -1f)
+            glVertex2f(1f, 1f)
+            glVertex2f(-1f, 1f)
+            glEnd()
+            glMatrixMode(GL_PROJECTION)
+            glPopMatrix()
+            glMatrixMode(GL_MODELVIEW)
+            glPopMatrix()
+        } finally {
+            glPopAttrib()
+        }
+    }
+
+    private fun drawSmoke(camera: Vector3f, daylight: Float) {
+        val puffs = orderedSmoke(camera)
+        if (puffs.isEmpty()) return
+        val tint = PowderSmoke.tint(daylight)
+        glEnable(GL_TEXTURE_2D)
+        glBindTexture(GL_TEXTURE_2D, smokeTexture())
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE)
+        try {
+            for (puff in puffs) {
+                glPushMatrix()
+                glTranslatef(puff.x, puff.y, puff.z)
+                glRotatef(atan2(camera.x - puff.x, camera.z - puff.z) * 180f / PI.toFloat(), 0f, 1f, 0f)
+                glRotatef(puff.roll * 180f / PI.toFloat(), 0f, 0f, 1f)
+                glScalef(puff.radius * puff.aspect, puff.radius, 1f)
+                glColor4f((tint.r * puff.shade).coerceIn(0f, 1f),
+                    (tint.g * puff.shade).coerceIn(0f, 1f),
+                    (tint.b * puff.shade).coerceIn(0f, 1f), puff.alpha)
+                glBegin(GL_QUADS)
+                glTexCoord2f(0f, 0f)
+                glVertex3f(-1f, -1f, 0f)
+                glTexCoord2f(1f, 0f)
+                glVertex3f(1f, -1f, 0f)
+                glTexCoord2f(1f, 1f)
+                glVertex3f(1f, 1f, 0f)
+                glTexCoord2f(0f, 1f)
+                glVertex3f(-1f, 1f, 0f)
+                glEnd()
+                glPopMatrix()
+            }
+        } finally {
+            glBindTexture(GL_TEXTURE_2D, 0)
+            glDisable(GL_TEXTURE_2D)
+        }
+    }
+
+    /** Мягкая клочковатая маска: край рваный, середина плотнее, за границей квадрата альфа нулевая. */
+    private fun smokeTexture(): Int {
+        if (smokeTexture != 0) return smokeTexture
+        val size = 96
+        val pixels = BufferUtils.createByteBuffer(size * size * 4)
+        for (y in 0 until size) for (x in 0 until size) {
+            val nx = ((x + 0.5f) / size) * 2f - 1f
+            val ny = ((y + 0.5f) / size) * 2f - 1f
+            val radius = sqrt(nx * nx + ny * ny)
+            val cloud = valueNoise(nx * 2.6f + 11.3f, ny * 2.6f + 5.7f, 7) * 0.6f +
+                valueNoise(nx * 6.1f - 3.2f, ny * 6.1f + 8.4f, 29) * 0.4f
+            val edge = 1f - radius + (cloud - 0.5f) * 0.80f
+            val t = (edge / 0.78f).coerceIn(0f, 1f)
+            val body = t * t * (3f - 2f * t)
+            val border = ((1f - radius) / 0.08f).coerceIn(0f, 1f)
+            val density = body * (0.70f + 0.30f * cloud) * border
+            val shade = (0.82f + 0.18f * cloud).coerceIn(0f, 1f)
+            val tone = (shade * 255f).toInt().coerceIn(0, 255)
+            pixels.put(tone.toByte()).put(tone.toByte()).put(tone.toByte())
+                .put((density * 255f).toInt().coerceIn(0, 255).toByte())
+        }
+        pixels.flip()
+        val texture = glGenTextures()
+        check(texture != 0) { "Could not allocate the powder-smoke texture" }
+        glBindTexture(GL_TEXTURE_2D, texture)
+        try {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP)
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+        } finally {
+            glBindTexture(GL_TEXTURE_2D, 0)
+        }
+        smokeTexture = texture
+        return texture
     }
 
     fun drawLog(w: Float, h: Float) {
@@ -81,50 +262,21 @@ internal class BattleFeedback {
     private fun drawEffect(event: CombatEvent, time: Float) {
         if (event.kind == CombatKind.SHOT && time < 0.075f) {
             val haze = time / 0.55f
-            glPointSize(if (time < 0.075f) 8f else 4f)
+            glPointSize(8f)
             glBegin(GL_POINTS)
             for (i in 0..7) {
                 val angle = i * (PI / 4)
                 val opacity = (1f - haze) * 0.78f
-                if (time < 0.075f) glColor4f(1f, 0.69f, 0.28f, opacity)
-                else glColor4f(0.66f, 0.63f, 0.58f, opacity)
+                glColor4f(1f, 0.69f, 0.28f, opacity)
                 glVertex3f(event.x + cos(angle).toFloat() * haze * 0.32f,
                     event.y + haze * (0.18f + i * 0.014f), event.z + sin(angle).toFloat() * haze * 0.32f)
             }
             glEnd()
-            glPointSize(1f)
         }
         if (event.kind == CombatKind.HEAL && time < 0.85f) {
             ring(event.x, event.y - 1.2f + time, event.z, 0.55f + time * 0.35f,
                 color(event.kind), 0.85f - time)
         }
-    }
-
-    private fun smoke(event: CombatEvent, time: Float, camera: Vector3f) {
-        val age = (time/3.6f).coerceIn(0f,1f)
-        glPushAttrib(GL_ENABLE_BIT or GL_CURRENT_BIT)
-        glDisable(GL_TEXTURE_2D)
-        for (i in 0..8) {
-            val angle = i*2.4f
-            val x = event.x + cos(angle)*(0.08f+age*0.75f) + age*0.35f
-            val y = event.y + age*(0.5f+i*0.04f)
-            val z = event.z + sin(angle)*(0.08f+age*0.75f)
-            val radius = 0.12f+age*(0.55f+i*0.02f)
-            glPushMatrix()
-            glTranslatef(x,y,z)
-            glRotatef(atan2(camera.x-x,camera.z-z)*180f/PI.toFloat(),0f,1f,0f)
-            glBegin(GL_TRIANGLE_FAN)
-            glColor4f(0.66f,0.64f,0.59f,(1f-age)*0.19f)
-            glVertex3f(0f,0f,0f)
-            glColor4f(0.66f,0.64f,0.59f,0f)
-            for (segment in 0..20) {
-                val a = segment*2f*PI.toFloat()/20
-                glVertex3f(cos(a)*radius,sin(a)*radius,0f)
-            }
-            glEnd()
-            glPopMatrix()
-        }
-        glPopAttrib()
     }
 
     private fun ring(x: Float, y: Float, z: Float, radius: Float, color: TerrainColor, alpha: Float) {
@@ -155,6 +307,29 @@ internal class BattleFeedback {
         CombatKind.ABSORBED -> "Блок"
         CombatKind.SHOT -> "Выстрел"
     }
+}
+
+private fun latticeNoise(ix: Int, iy: Int, seed: Int): Float {
+    var hash = ix * 374761393 + iy * 668265263 + seed * 1274126177
+    hash = (hash xor (hash ushr 13)) * 1274126177
+    hash = hash xor (hash ushr 16)
+    return (hash and 0x7fffffff) / 2147483647f
+}
+
+private fun valueNoise(x: Float, y: Float, seed: Int): Float {
+    val ix = floor(x).toInt()
+    val iy = floor(y).toInt()
+    val fx = x - ix
+    val fy = y - iy
+    val ux = fx * fx * (3f - 2f * fx)
+    val uy = fy * fy * (3f - 2f * fy)
+    val a = latticeNoise(ix, iy, seed)
+    val b = latticeNoise(ix + 1, iy, seed)
+    val c = latticeNoise(ix, iy + 1, seed)
+    val d = latticeNoise(ix + 1, iy + 1, seed)
+    val top = a + (b - a) * ux
+    val bottom = c + (d - c) * ux
+    return top + (bottom - top) * uy
 }
 
 private object BattleSound {
