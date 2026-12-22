@@ -30,6 +30,14 @@ data class PlayerSnapshot(
     val swordSwingStage: Int = 1,
     val swordSwingLinked: Boolean = false,
     val swordSwingLinking: Boolean = false,
+    /** Выносливость и состояние последнего уклонения. Считает сервер, клиент предсказывает. */
+    val stamina: Float = StaminaRules.MAX,
+    val exhausted: Boolean = false,
+    val dodgeSerial: Long = 0,
+    /** Секунд с начала текущего уклонения; -1 — манёвр не активен. */
+    val dodgeAge: Float = -1f,
+    val dodgeDirX: Float = 0f,
+    val dodgeDirZ: Float = 0f,
 )
 
 data class EntitySnapshot(
@@ -116,12 +124,19 @@ sealed class ClientCommand {
     data class Move(override val playerId: Long, val forward: Int, val strafe: Int, val turn: Int) : OfPlayer()
     data class Pose(
         override val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
-        val respawnCount: Int? = null, val blocking: Boolean = false,
+        val respawnCount: Int? = null, val blocking: Boolean = false, val sprinting: Boolean = false,
     ) : OfPlayer()
     data class Snapshot(override val playerId: Long) : OfPlayer()
     data class SwordWindup(override val playerId: Long, val respawnCount: Int,
                            val stage: Int = 1, val linked: Boolean = false) : OfPlayer()
     data class SwordLink(override val playerId: Long, val respawnCount: Int) : OfPlayer()
+    /**
+     * Просьба исполнить короткое уклонение в направлении [forward]/[strafe]
+     * (те же оси, что у POSE: -1, 0, 1). Доступность и стоимость проверяет сервер.
+     */
+    data class Dodge(
+        override val playerId: Long, val respawnCount: Int, val forward: Int = 0, val strafe: Int = 0,
+    ) : OfPlayer()
     /**
      * Купить товар у торговца.
      * [requestKey] делает повтор того же запроса бесплатным: ответ мог потеряться.
@@ -150,7 +165,7 @@ object GameProtocol {
      * Версия текстового протокола. Меняется вместе с раскладкой снимка или команд:
      * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
      */
-    const val VERSION = 2
+    const val VERSION = 3
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
     const val VERSION_HEADER = "X-Game-Protocol"
@@ -184,9 +199,15 @@ object GameProtocol {
      * Желаемое положение. Сервер принимает только ту часть шага, которую игрок
      * успевает пройти без пересечения препятствий.
      */
-    fun poseRequest(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int? = null, blocking: Boolean = false): String =
-        "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}" +
-            (if (blocking) " ${respawnCount ?: 0} BLOCK" else respawnCount?.let { " $it" } ?: "")
+    fun poseRequest(
+        playerId: Long, x: Float, y: Float, z: Float, yaw: Float,
+        respawnCount: Int? = null, blocking: Boolean = false, sprinting: Boolean = false,
+    ): String {
+        val head = "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}"
+        if (!blocking && !sprinting) return head + (respawnCount?.let { " $it" } ?: "")
+        val flags = listOfNotNull(if (blocking) "BLOCK" else null, if (sprinting) "SPRINT" else null).joinToString("+")
+        return "$head ${respawnCount ?: 0} $flags"
+    }
 
     fun raiseAttributeRequest(playerId: Long, attribute: Attribute, target: Int): String =
         "ATTRIBUTE $playerId ${attribute.name} $target"
@@ -198,6 +219,11 @@ object GameProtocol {
     fun swordWindupRequest(playerId: Long, respawnCount: Int, stage: Int = 1, linked: Boolean = false): String =
         "SWORD_WINDUP $playerId $respawnCount $stage ${if (linked) 1 else 0}"
     fun swordLinkRequest(playerId: Long, respawnCount: Int): String = "SWORD_LINK $playerId $respawnCount"
+
+    fun dodgeRequest(playerId: Long, respawnCount: Int, forward: Int = 0, strafe: Int = 0): String {
+        require(forward in -1..1 && strafe in -1..1) { "Dodge axes must be -1, 0, or 1" }
+        return "DODGE $playerId $respawnCount $forward $strafe"
+    }
 
     fun buyRequest(playerId: Long, itemId: Long, requestKey: String? = null): String =
         if (requestKey == null) "BUY $playerId $itemId" else "BUY $playerId $itemId $requestKey"
@@ -247,6 +273,14 @@ object GameProtocol {
                 val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
                 val life = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
                 ClientCommand.SwordLink(id, life)
+            }
+            "DODGE" -> {
+                if (parts.size != 5) return null
+                val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val life = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                val forward = axis(parts[3]) ?: return null
+                val strafe = axis(parts[4]) ?: return null
+                ClientCommand.Dodge(id, life, forward, strafe)
             }
             "BUY" -> parseBuy(parts)
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
@@ -341,6 +375,10 @@ object GameProtocol {
             if (player.bellQuest != 0 || swordInfo) append(" ${player.bellQuest}")
             if (swordInfo) append(" ${player.swordSkill} ${player.swordSwing} ${format(player.swordSwingAge)} ${if (player.swordSwingStartsAtWindup) 1 else 0} ${player.swordSwingStage} ${if (player.swordSwingLinked) 1 else 0} ${if (player.swordSwingLinking) 1 else 0}")
         }
+        for (actor in snapshot.players) {
+            append("\nM ${actor.id} ${format(actor.stamina)} ${if (actor.exhausted) 1 else 0} " +
+                "${actor.dodgeSerial} ${format(actor.dodgeAge)} ${format(actor.dodgeDirX)} ${format(actor.dodgeDirZ)}")
+        }
         for (entity in snapshot.entities) {
             append('\n')
             append("E")
@@ -430,6 +468,7 @@ object GameProtocol {
         var progress: CharacterProgress? = null
         var worldTimeMillis: Long? = null
         val combat = mutableListOf<CombatEvent>()
+        val maneuvers = mutableMapOf<Long, Maneuver>()
         for (line in lines.drop(2)) {
             val parts = line.split(' ')
             if (parts.firstOrNull() == "D") {
@@ -497,6 +536,24 @@ object GameProtocol {
                 // Инвентарь: I строкаИнвентаря itemId
                 require(parts.size >= 3) { "Bad inventory line: $line" }
                 inventory.add(InventoryEntry(parts[1].toLong(), parts[2].toLong()))
+            } else if (parts.firstOrNull() == "M") {
+                // Состояние манёвра: M id выносливость одышка серия возраст dx dz
+                require(parts.size == 8) { "Bad maneuver line: $line" }
+                val stamina = coordinate(parts[2])?.coerceIn(0f, StaminaRules.MAX)
+                    ?: error("Bad maneuver stamina: $line")
+                val exhausted = when (parts[3]) {
+                    "0" -> false
+                    "1" -> true
+                    else -> error("Bad maneuver exhaustion: $line")
+                }
+                maneuvers[parts[1].toLong()] = Maneuver(
+                    stamina = stamina,
+                    exhausted = exhausted,
+                    serial = parts[4].toLongOrNull() ?: error("Bad dodge serial: $line"),
+                    age = coordinate(parts[5]) ?: error("Bad dodge age: $line"),
+                    dirX = coordinate(parts[6]) ?: error("Bad dodge direction: $line"),
+                    dirZ = coordinate(parts[7]) ?: error("Bad dodge direction: $line"),
+                )
             } else {
                 // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount [wardrobe]]]]
                 require(parts.size >= 5) { "Bad player line: $line" }
@@ -533,8 +590,21 @@ object GameProtocol {
             }
         }
         val armed = players.map { actor ->
-            val (weapon, loaded, reload) = gear[actor.id] ?: return@map actor
-            actor.copy(weapon = weapon, pistolLoaded = loaded, reloadSeconds = reload)
+            var updated = actor
+            gear[actor.id]?.let { (weapon, loaded, reload) ->
+                updated = updated.copy(weapon = weapon, pistolLoaded = loaded, reloadSeconds = reload)
+            }
+            maneuvers[actor.id]?.let { maneuver ->
+                updated = updated.copy(
+                    stamina = maneuver.stamina,
+                    exhausted = maneuver.exhausted,
+                    dodgeSerial = maneuver.serial,
+                    dodgeAge = maneuver.age,
+                    dodgeDirX = maneuver.dirX,
+                    dodgeDirZ = maneuver.dirZ,
+                )
+            }
+            updated
         }
         return WorldSnapshot(selfId, armed, entities, shop, inventory, chests, adventure, combat, progress, projectiles,
             supportsWeapons = selfId in gear || players.none { it.id == selfId },
@@ -558,14 +628,17 @@ object GameProtocol {
     }
 
     private fun parsePose(parts: List<String>): ClientCommand.Pose? {
-        if (parts.size !in 6..8 || (parts.size == 8 && parts[7] != "BLOCK")) return null
+        if (parts.size !in 6..8) return null
+        val flags = if (parts.size == 8) parts[7].split('+') else emptyList()
+        if (flags.any { it != "BLOCK" && it != "SPRINT" } || flags.size != flags.toSet().size) return null
         return ClientCommand.Pose(
             playerId = parts[1].toLongOrNull() ?: return null,
             x = coordinate(parts[2]) ?: return null,
             y = coordinate(parts[3]) ?: return null,
             z = coordinate(parts[4]) ?: return null,
             yaw = coordinate(parts[5]) ?: return null,
-            blocking = parts.size == 8,
+            blocking = "BLOCK" in flags,
+            sprinting = "SPRINT" in flags,
             respawnCount = if (parts.size >= 7) parts[6].toIntOrNull()?.takeIf { it >= 0 } ?: return null else null,
         )
     }
@@ -603,4 +676,8 @@ object GameProtocol {
     private fun format(value: Float): String = String.format(Locale.US, "%.4f", value)
 
     private val REQUEST_KEY = Regex("^[A-Za-z0-9_-]{8,64}$")
+
+    private data class Maneuver(
+        val stamina: Float, val exhausted: Boolean, val serial: Long, val age: Float, val dirX: Float, val dirZ: Float,
+    )
 }

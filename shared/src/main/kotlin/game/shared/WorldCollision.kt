@@ -167,6 +167,24 @@ object WorldCollision {
     }
 
     /**
+     * Стоит ли игрок ногой на поверхности: на земле или на крышке препятствия.
+     * [tolerance] — допустимый зазор по высоте. Сервер не знает клиентского
+     * флага onGround, поэтому проверяет опору по своему последнему положению.
+     */
+    fun grounded(x: Float, y: Float, z: Float, tolerance: Float = 0.02f): Boolean {
+        if (y <= Terrain.walkingHeight(x.coerceIn(-MAP_LIMIT, MAP_LIMIT), z.coerceIn(-MAP_LIMIT, MAP_LIMIT)) + tolerance) return true
+        val minX = x - BODY_WIDTH / 2f
+        val maxX = x + BODY_WIDTH / 2f
+        val minZ = z - BODY_DEPTH / 2f
+        val maxZ = z + BODY_DEPTH / 2f
+        return nearbyObstacles(x, z).any { solid ->
+            minX < solid.maxX && maxX > solid.minX &&
+                minZ < solid.maxZ && maxZ > solid.minZ &&
+                abs(y - solid.maxY) <= tolerance
+        }
+    }
+
+    /**
      * Ближайшая к запросу точка, до которой игрок успевает дойти за [elapsedSeconds]
      * и которая не оказывается внутри препятствия. Если отрезок пересекает стену,
      * возвращается последняя свободная точка на нём.

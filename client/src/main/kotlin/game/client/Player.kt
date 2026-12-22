@@ -10,6 +10,7 @@ import game.shared.WorldCollision
 import game.shared.WorldRules
 import game.shared.CombatKind
 import game.shared.CombatRules
+import game.shared.StaminaRules
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
@@ -38,6 +39,11 @@ class Player {
         // Здоровье и урон растут с уровнем — правила в game.shared.Leveling
         const val LEVEL_UP_EFFECT_TIME = 1.5f
         private const val LEVEL_TEXT_PIXEL = 0.05f
+        /** Наибольший перенос за одну проверку столкновений: тонкие стены не проскакиваются. */
+        private const val MAX_COLLISION_STEP = 0.12f
+        private const val PREDICTION_GRACE_SECONDS = 0.4f
+        private const val DODGE_ACK_TIMEOUT_SECONDS = 0.9f
+        private const val STAMINA_SYNC_EPSILON = 0.35f
     }
 
     var position = Vector3f(0f, 0f, 0f)
@@ -95,16 +101,30 @@ class Player {
     private var landing = 0f
     var crouchAmount = 0f
         private set
-    var stamina = 100f
+    var stamina = StaminaRules.MAX
         private set
     var exhausted = false
         private set
     private var recoveryDelay = 0f
     private var groundSpeed = 0f
+    /** Клиент сообщает серверу лишь фактический бег: этот флаг идёт в следующем POSE. */
+    var sprintingNow = false
+        private set
     private var dodgeLeft = 0f
     private var dodgeCooldown = 0f
     private var dodgeX = 0f
     private var dodgeZ = 0f
+    private var dodgeForward = 0f
+    private var dodgeStrafe = 0f
+    private var remoteDodgeElapsed = -1f
+    private var remoteDodgeForward = 0f
+    private var remoteDodgeStrafe = 0f
+    private var simTime = 0f
+    private var serverManeuverReady = false
+    private var lastServerDodgeSerial = 0L
+    private var awaitingDodgeAck = false
+    private var awaitingDodgeSince = 0f
+    private var predictSpendUntil = 0f
     val dodging get() = dodgeLeft > 0f
 
     /**
@@ -113,39 +133,54 @@ class Player {
      */
     fun spendAttackStamina(oneHandedSkillLevel: Int): Boolean {
         val cost = CombatRules.meleeStaminaCost(oneHandedSkillLevel)
-        if (isDead || blocking || exhausted || stamina < cost) return false
+        if (isDead || blocking || !StaminaRules.canPay(stamina, exhausted, cost)) return false
         stamina = (stamina - cost).coerceAtLeast(0f)
         exhausted = stamina <= 0f
-        recoveryDelay = CombatRules.MELEE_STAMINA_RECOVERY_DELAY
+        recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
+        predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         return true
     }
 
     fun dodge(input: PlayerInput): Boolean {
         if (isDead || !onGround || isCrouching || blocking || pistolReloading ||
-            !weaponReady || attackCooldown > 0f || dodgeCooldown > 0f || exhausted || stamina < 25f) return false
+            !weaponReady || attackCooldown > 0f || dodgeCooldown > 0f || !StaminaRules.canDodge(stamina, exhausted)) return false
         val forward = input.forward.compareTo(input.backward).toFloat()
         val side = input.right.compareTo(input.left).toFloat()
         val back = if (forward == 0f && side == 0f) -1f else forward
         val length = kotlin.math.hypot(back,side).coerceAtLeast(1f)
         dodgeX = (kotlin.math.sin(yaw)*back-kotlin.math.cos(yaw)*side)/length
         dodgeZ = (-kotlin.math.cos(yaw)*back-kotlin.math.sin(yaw)*side)/length
-        dodgeLeft = 0.28f
-        dodgeCooldown = 0.85f
-        stamina -= 25f
+        dodgeForward = back / length
+        dodgeStrafe = side / length
+        dodgeLeft = StaminaRules.DODGE_SECONDS
+        dodgeCooldown = StaminaRules.DODGE_COOLDOWN_SECONDS
+        stamina = (stamina - StaminaRules.DODGE_COST).coerceAtLeast(0f)
         exhausted = stamina <= 0f
-        recoveryDelay = 1.25f
+        recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
+        predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         combo.cancel()
         return true
+    }
+
+    /** Онлайн-уклонение уже предсказано локально; ждём, что сервер увеличит dodgeSerial. */
+    fun awaitDodgeAck() {
+        awaitingDodgeAck = true
+        awaitingDodgeSince = simTime
     }
 
     private fun resetMovement() {
         dodgeLeft = 0f
         dodgeCooldown = 0f
+        dodgeForward = 0f
+        dodgeStrafe = 0f
         velocity.zero()
-        stamina = 100f
+        stamina = StaminaRules.MAX
         exhausted = false
         recoveryDelay = 0f
         groundSpeed = 0f
+        sprintingNow = false
+        awaitingDodgeAck = false
+        predictSpendUntil = 0f
     }
     private val model = SkeletalModel()
     var wardrobe by model::wardrobe
@@ -244,6 +279,10 @@ class Player {
         if (snap) remoteSwingProgress = 0f
         remoteSwingLinking = saved.swordSwingLinking
         blocking = saved.blocking
+        if (snap) remoteDodgeElapsed = -1f
+        if (!saved.isDead &&
+            ((!snap && saved.dodgeSerial != previous?.dodgeSerial) || (snap && saved.dodgeAge >= 0f))
+        ) startRemoteDodge(saved)
         val dx = saved.x - (previous?.x ?: saved.x)
         val dz = saved.z - (previous?.z ?: saved.z)
         val dy = saved.y - (previous?.y ?: saved.y)
@@ -279,6 +318,83 @@ class Player {
         isDead = saved.isDead
         respawnTimer = saved.respawnTimer
         respawnCount = saved.respawnCount
+        if (!remote) syncServerManeuver(saved)
+    }
+
+    /**
+     * Сервер — источник истины по выносливости и уклонению. Локальный расход
+     * предсказан заранее, поэтому короткое окно не откатываем назад к старому
+     * значению снимка; более низкое значение сервера и истёкшее ожидание
+     * уклонения применяются сразу.
+     */
+    private fun syncServerManeuver(saved: PlayerSnapshot) {
+        if (!serverManeuverReady) {
+            serverManeuverReady = true
+            lastServerDodgeSerial = saved.dodgeSerial
+            stamina = saved.stamina
+            exhausted = saved.exhausted
+            // Переподключились посреди уклонения — доигрываем остаток, как его видит сервер.
+            if (saved.dodgeAge >= 0f && !saved.isDead) {
+                dodgeLeft = (StaminaRules.DODGE_SECONDS - saved.dodgeAge).coerceAtLeast(0f)
+                dodgeX = saved.dodgeDirX
+                dodgeZ = saved.dodgeDirZ
+                dodgeForward = saved.dodgeDirX * sin(saved.yaw) - saved.dodgeDirZ * kotlin.math.cos(saved.yaw)
+                dodgeStrafe = -(saved.dodgeDirX * kotlin.math.cos(saved.yaw) + saved.dodgeDirZ * sin(saved.yaw))
+                dodgeCooldown = (StaminaRules.DODGE_COOLDOWN_SECONDS - saved.dodgeAge).coerceAtLeast(0f)
+            }
+            return
+        }
+        if (saved.dodgeSerial > lastServerDodgeSerial) {
+            lastServerDodgeSerial = saved.dodgeSerial
+            awaitingDodgeAck = false
+        }
+        var force = false
+        if (awaitingDodgeAck && simTime - awaitingDodgeSince > DODGE_ACK_TIMEOUT_SECONDS) {
+            // Сервер не принял манёвр: откатываем предсказанный рывок и берём его запас сил.
+            awaitingDodgeAck = false
+            dodgeLeft = 0f
+            force = true
+        }
+        val predicting = simTime < predictSpendUntil
+        when {
+            force || saved.stamina < stamina - 0.001f -> {
+                stamina = saved.stamina
+                exhausted = saved.exhausted
+            }
+            predicting -> if (saved.exhausted) exhausted = true
+            kotlin.math.abs(saved.stamina - stamina) >= STAMINA_SYNC_EPSILON || saved.exhausted != exhausted -> {
+                stamina = saved.stamina
+                exhausted = saved.exhausted
+            }
+        }
+    }
+
+    private fun startRemoteDodge(saved: PlayerSnapshot) {
+        remoteDodgeForward = saved.dodgeDirX * sin(saved.yaw) - saved.dodgeDirZ * kotlin.math.cos(saved.yaw)
+        remoteDodgeStrafe = -(saved.dodgeDirX * kotlin.math.cos(saved.yaw) + saved.dodgeDirZ * sin(saved.yaw))
+        if (remoteDodgeForward == 0f && remoteDodgeStrafe == 0f) remoteDodgeForward = -1f
+        remoteDodgeElapsed = saved.dodgeAge
+            .takeIf { it >= 0f }
+            ?.coerceIn(0f, StaminaRules.DODGE_SECONDS - 0.01f)
+            ?: 0f
+    }
+
+    internal data class DodgePose(val progress: Float, val forward: Float, val strafe: Float)
+
+    /** Прогресс читаемой позы уклонения: у своего героя — предсказанный, у чужого — из снимка. */
+    internal fun dodgePose(): DodgePose? {
+        if (remote) {
+            if (remoteDodgeElapsed < 0f) return null
+            return DodgePose(
+                (remoteDodgeElapsed / StaminaRules.DODGE_SECONDS).coerceIn(0f, 1f),
+                remoteDodgeForward, remoteDodgeStrafe,
+            )
+        }
+        if (!dodging) return null
+        return DodgePose(
+            (1f - dodgeLeft / StaminaRules.DODGE_SECONDS).coerceIn(0f, 1f),
+            dodgeForward, dodgeStrafe,
+        )
     }
 
     private fun adoptPose(saved: PlayerSnapshot) {
@@ -367,6 +483,10 @@ class Player {
             remoteVertical = (remoteVertical - dt * kotlin.math.sign(remoteVertical)).let {
                 if (it * remoteVertical > 0f) it else 0f
             }
+            if (remoteDodgeElapsed >= 0f) {
+                remoteDodgeElapsed += dt
+                if (remoteDodgeElapsed >= StaminaRules.DODGE_SECONDS) remoteDodgeElapsed = -1f
+            }
             animTime += dt * if (remoteMotion > 0f) 1.6f else 1f
         }
         levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
@@ -397,6 +517,7 @@ class Player {
     }
 
     fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>, churchOpen: Boolean = true) {
+        simTime += dt
         val wasAirborne = !onGround && velocity.y < -2f
         val allSolids = interactables.map { it.collisionBox } + sceneryBoxes +
             if (churchOpen) emptyList() else listOf(ChurchDoors.closedBox)
@@ -433,42 +554,52 @@ class Player {
         val moveX = velocity.x * dt
         val moveZ = velocity.z * dt
 
-        // --- X-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
-        val testX = (position.x + moveX).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-        val stepYForX = maxOf(position.y, Terrain.walkingHeight(testX, position.z) - modelBB.minY)
-        var canMoveX = true
-        for (solid in allSolids) {
-            if (bbCollides3D(testX, stepYForX, position.z, modelBB, solid)) {
-                canMoveX = false
-                break
+        // На 10 FPS рывок переносит за кадр 0.54 м, а перегородка в городе тоньше 0.2 м.
+        // Дробим перенос на короткие проверки со скольжением по осям: тонкая стена
+        // больше не проскакивается целиком, а вдоль неё по-прежнему можно скользить.
+        val steps = kotlin.math.ceil(kotlin.math.hypot(moveX, moveZ) / MAX_COLLISION_STEP).toInt().coerceIn(1, 32)
+        var stepX = moveX / steps
+        var stepZ = moveZ / steps
+        repeat(steps) {
+            if (stepX != 0f) {
+                val testX = (position.x + stepX).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+                val stepYForX = maxOf(position.y, Terrain.walkingHeight(testX, position.z) - modelBB.minY)
+                var canMoveX = true
+                for (solid in allSolids) {
+                    if (bbCollides3D(testX, stepYForX, position.z, modelBB, solid)) {
+                        canMoveX = false
+                        break
+                    }
+                }
+                if (canMoveX) position.x = testX else { stepX = 0f; velocity.x = 0f }
+            }
+            if (stepZ != 0f) {
+                val testZ = (position.z + stepZ).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+                val stepYForZ = maxOf(position.y, Terrain.walkingHeight(position.x, testZ) - modelBB.minY)
+                var canMoveZ = true
+                for (solid in allSolids) {
+                    if (bbCollides3D(position.x, stepYForZ, testZ, modelBB, solid)) {
+                        canMoveZ = false
+                        break
+                    }
+                }
+                if (canMoveZ) position.z = testZ else { stepZ = 0f; velocity.z = 0f }
             }
         }
-        if (canMoveX) position.x = testX
-
-        // --- Z-скольжение: проверяем 3D AABB со ВСЕМИ solids (ground + interactable) ---
-        val testZ = (position.z + moveZ).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-        val stepYForZ = maxOf(position.y, Terrain.walkingHeight(position.x, testZ) - modelBB.minY)
-        var canMoveZ = true
-        for (solid in allSolids) {
-            if (bbCollides3D(position.x, stepYForZ, testZ, modelBB, solid)) {
-                canMoveZ = false
-                break
-            }
-        }
-        if (canMoveZ) position.z = testZ
-        if (!canMoveX || position.x == startX) velocity.x = 0f
-        if (!canMoveZ || position.z == startZ) velocity.z = 0f
+        if (position.x == startX) velocity.x = 0f
+        if (position.z == startZ) velocity.z = 0f
         groundSpeed = kotlin.math.hypot(position.x-startX,position.z-startZ) / dt.coerceAtLeast(0.00001f)
-        if (!dodging && sprint && groundSpeed > MOVE_SPEED + 0.05f) {
-            stamina = (stamina - 12.5f*dt).coerceAtLeast(0f)
-            exhausted = stamina == 0f
-            recoveryDelay = 1.25f
+        sprintingNow = !dodging && sprint && groundSpeed > MOVE_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD
+        if (sprintingNow) {
+            stamina = (stamina - StaminaRules.SPRINT_DRAIN_PER_SECOND*dt).coerceAtLeast(0f)
+            exhausted = stamina <= 0f
+            recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
         } else {
             recoveryDelay = (recoveryDelay-dt).coerceAtLeast(0f)
             if (recoveryDelay == 0f && onGround) {
-                val recovery = if (groundSpeed < 0.1f) 20f else 12f
-                stamina = (stamina + recovery*dt).coerceAtMost(100f)
-                if (stamina >= 30f) exhausted = false
+                val recovery = StaminaRules.recoveryPerSecond(groundSpeed < 0.1f)
+                stamina = (stamina + recovery*dt).coerceAtMost(StaminaRules.MAX)
+                if (stamina >= StaminaRules.EXHAUSTION_CLEAR) exhausted = false
             }
         }
 
@@ -484,7 +615,8 @@ class Player {
         // Прыжок по удержанию (input.jump) или по запомненному короткому нажатию
         val wantsJump = input.jump || jumpQueued
         jumpQueued = false
-        if (wantsJump && onGround) {
+        // Прыжок не начинает манёвр и не обрывает его: сначала докручивается рывок.
+        if (wantsJump && onGround && !dodging) {
             velocity.y = JUMP_FORCE
             onGround = false
         }
@@ -834,6 +966,11 @@ class Player {
         if (animWeapon != Weapon.HOLSTERED && (animWeapon == Weapon.PISTOL || drawLeft > 0f)) {
             val progress = if (weapon == Weapon.HOLSTERED) drawLeft / Flintlock.DRAW_SECONDS else 1f - drawLeft / Flintlock.DRAW_SECONDS
             SkeletalAnimator.readyWeapon(model, animWeapon, progress, pistolReloading, recoil)
+        }
+        // Уклонение читается и у своего героя, и у удалённого игрока: наклон,
+        // присед и выставленная для равновесия рука не зависят от вида оружия.
+        if (!isDead) dodgePose()?.let { dodge ->
+            SkeletalAnimator.dodge(model, dodge.progress, dodge.forward, dodge.strafe)
         }
     }
 }

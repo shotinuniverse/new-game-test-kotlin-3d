@@ -41,6 +41,7 @@ import game.shared.CreepCamp
 import game.shared.WorldRules
 import game.shared.CombatRules
 import game.shared.AdventureRules
+import game.shared.StaminaRules
 import game.shared.Weapon
 import game.shared.Flintlock
 import game.shared.ShotPoint
@@ -315,6 +316,8 @@ class GameWorld(
             progress = CharacterProgress.decode(dbPlayer.characterProgress),
             wardrobe = Wardrobe(dbPlayer.wardrobe),
             pistolLoaded = dbPlayer.pistolLoaded,
+            staminaAt = now,
+            lastMovedAt = now - IDLE_AFTER_NANOS,
         )
         players[player.id] = player
         inventories[player.id] = items
@@ -324,8 +327,10 @@ class GameWorld(
 
     fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
+        val now = clock()
+        updateStamina(player, now)
         if (player.isDead) return snapshot(playerId)
-        val dt = player.consumeMovementTime(clock())
+        val dt = player.consumeMovementTime(now)
         val yaw = player.yaw + turn * TURN_SPEED * dt
         val length = kotlin.math.hypot(forward.toFloat(), strafe.toFloat()).coerceAtLeast(1f)
         val step = WorldCollision.WALK_SPEED * dt / length
@@ -343,23 +348,148 @@ class GameWorld(
             next = walk(nx, player.z)
             if (next.first == player.x) next = walk(player.x, nz)
         }
+        val moved = next.first != player.x || next.third != player.z
         updatePosition(player, next.first, next.second, next.third, yaw)
+        if (moved) player.lastMovedAt = now
 
         return snapshot(playerId)
     }
 
-    fun setPose(playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?, blocking: Boolean = false): WorldSnapshot? {
+    fun setPose(
+        playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?,
+        blocking: Boolean = false, sprinting: Boolean = false,
+    ): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
-        if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
         val now = clock()
+        updateStamina(player, now)
+        if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
         if (!player.blocking(now)) player.guard.update(false, now)
-        player.guardAt = if (blocking && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD && now >= player.weaponReadyAt) now else null
+        // Во время уклонения нельзя поднять блок: сначала нужно закончить манёвр.
+        val wantsBlock = blocking && !player.dodging(now)
+        player.guardAt = if (wantsBlock && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD && now >= player.weaponReadyAt) now else null
         player.guard.update(player.guardAt != null, now)
         val elapsed = player.consumeMovementTime(now)
+        val fromX = player.x
+        val fromZ = player.z
         val (nx, ny, nz) = WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget)
         updatePosition(player, nx, ny, nz, yaw)
+        val moved = kotlin.math.hypot(nx - fromX, nz - fromZ)
+        if (moved > 0.0005f) player.lastMovedAt = now
+        // Бег клиент объявляет флагом SPRINT в POSE. Сервер списывает выносливость
+        // за ту же долю времени, только если шаг действительно быстрее ходьбы.
+        // Рывок уклонения уже оплачен и отдельным бегом не считается.
+        if (sprinting && elapsed > 0f && moved > 0f && !player.dodging(now) && !player.exhausted &&
+            moved / elapsed > WorldCollision.WALK_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD
+        ) {
+            drainSprint(player, elapsed, now)
+        }
 
         return snapshot(playerId)
+    }
+
+    /**
+     * Уклонение исполняет сервер: он проверяет опору, блок, перезарядку, замах,
+     * готовность оружия, свой откат и остаток выносливости. Направление берётся
+     * из осей, которые клиент держал в момент нажатия, и его последнего yaw.
+     * Отказ не тратит силы и не увеличивает серию — клиент сверит снимок и откатит прогноз.
+     */
+    fun dodge(playerId: Long, respawnCount: Int, forward: Int, strafe: Int): WorldSnapshot? {
+        val player = activePlayer(playerId) ?: return null
+        val now = clock()
+        updateStamina(player, now)
+        if (player.isDead || respawnCount != player.respawnCount) return snapshot(playerId)
+        if (player.blocking(now) || player.reloadAt != null || player.dodging(now)) return snapshot(playerId)
+        if (now < player.weaponReadyAt) return snapshot(playerId)
+        val swingAge = player.lastSwingAt?.let { now - it }
+        if (swingAge != null && swingAge < ATTACK_COOLDOWN_NANOS - DODGE_NETWORK_ALLOWANCE_NANOS) return snapshot(playerId)
+        if (now + DODGE_NETWORK_ALLOWANCE_NANOS < player.dodgeReadyAt) return snapshot(playerId)
+        if (!WorldCollision.grounded(player.x, player.y, player.z, DODGE_GROUND_TOLERANCE)) return snapshot(playerId)
+        if (!StaminaRules.canDodge(player.stamina, player.exhausted)) return snapshot(playerId)
+
+        val back = if (forward == 0 && strafe == 0) -1 else forward
+        val length = kotlin.math.hypot(back.toFloat(), strafe.toFloat()).coerceAtLeast(1f)
+        player.dodgeDirX = (sin(player.yaw) * back - cos(player.yaw) * strafe) / length
+        player.dodgeDirZ = (-cos(player.yaw) * back - sin(player.yaw) * strafe) / length
+        player.dodgeSerial++
+        player.dodgeStartedAt = now
+        player.dodgeReadyAt = now + StaminaRules.nanos(StaminaRules.DODGE_COOLDOWN_SECONDS)
+        player.stamina = (player.stamina - StaminaRules.DODGE_COST).coerceAtLeast(0f)
+        if (player.stamina <= 0f) {
+            player.stamina = 0f
+            player.exhausted = true
+        }
+        player.recoveryReadyAt = maxOf(
+            player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
+        )
+        // Уклонение отменяет стойку и незавершённую связку, как и на клиенте.
+        player.guardAt = null
+        player.guard.update(false, now)
+        player.swingLinking = false
+        return snapshot(playerId)
+    }
+
+    /** Восстановление и одышка идут по часам сервера, пока игрок в мире. */
+    private fun updateStamina(player: SimPlayer, now: Long) {
+        val from = player.staminaAt
+        if (now <= from) return
+        player.staminaAt = now
+        if (player.isDead) return
+        var cursor = from
+        while (cursor < now) {
+            val dodgeEnd = player.dodgeStartedAt?.let { it + StaminaRules.nanos(StaminaRules.DODGE_SECONDS) }
+            if (dodgeEnd != null && cursor < dodgeEnd) {
+                // В самом уклонении силы не тратятся на бег и не восстанавливаются.
+                cursor = minOf(now, dodgeEnd)
+                continue
+            }
+            if (cursor < player.recoveryReadyAt) {
+                cursor = minOf(now, player.recoveryReadyAt)
+                continue
+            }
+            if (!WorldCollision.grounded(player.x, player.y, player.z)) {
+                cursor = now
+                continue
+            }
+            val idleAt = player.lastMovedAt + IDLE_AFTER_NANOS
+            val idle = cursor >= idleAt
+            val next = if (idle) now else minOf(now, idleAt)
+            val seconds = (next - cursor) / 1_000_000_000f
+            if (seconds > 0f) {
+                player.stamina = (player.stamina + StaminaRules.recoveryPerSecond(idle) * seconds)
+                    .coerceAtMost(StaminaRules.MAX)
+                if (player.exhausted && player.stamina >= StaminaRules.EXHAUSTION_CLEAR) player.exhausted = false
+            }
+            cursor = next
+        }
+    }
+
+    private fun drainSprint(player: SimPlayer, seconds: Float, now: Long) {
+        if (player.isDead || player.dodging(now)) return
+        player.stamina = (player.stamina - StaminaRules.SPRINT_DRAIN_PER_SECOND * seconds).coerceAtLeast(0f)
+        if (player.stamina <= 0f) {
+            player.stamina = 0f
+            player.exhausted = true
+        }
+        player.recoveryReadyAt = maxOf(
+            player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
+        )
+    }
+
+    private fun meleeStaminaCost(player: SimPlayer): Float =
+        CombatRules.meleeStaminaCost(player.progress.skillLevel(Skill.ONE_HANDED))
+
+    private fun spendMeleeStamina(player: SimPlayer, now: Long): Boolean {
+        val cost = meleeStaminaCost(player)
+        if (!StaminaRules.canPay(player.stamina, player.exhausted, cost)) return false
+        player.stamina = (player.stamina - cost).coerceAtLeast(0f)
+        if (player.stamina <= 0f) {
+            player.stamina = 0f
+            player.exhausted = true
+        }
+        player.recoveryReadyAt = maxOf(
+            player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
+        )
+        return true
     }
 
     private fun updatePosition(player: SimPlayer, x: Float, y: Float, z: Float, yaw: Float) {
@@ -386,12 +516,20 @@ class GameWorld(
     fun attack(playerId: Long, targetId: Long?): Boolean {
         val attacker = activePlayer(playerId) ?: return false
         val now = clock()
-        if (attacker.isDead || attacker.weapon != Weapon.SWORD || now < attacker.weaponReadyAt || attacker.blocking(now)) return false
+        updateStamina(attacker, now)
+        if (attacker.isDead || attacker.weapon != Weapon.SWORD || now < attacker.weaponReadyAt ||
+            attacker.blocking(now) || attacker.dodging(now)) return false
         watch.filter { it.target == playerId && it.warnings >= 3 }.forEach { it.hostile = true }
 
         val creep = nearestCreep(attacker, CombatRules.PLAYER_ATTACK_RANGE, targetId)
         if (creep == null && targetId != null) return false
-        if (attacker.lastSwingAt?.let { now - it < ATTACK_COOLDOWN_NANOS } != true) {
+        val newSwing = attacker.lastSwingAt?.let { now - it < ATTACK_COOLDOWN_NANOS } != true
+        // SWORD_WINDUP платит за взмах в его начале. Прямой ATTACK без замаха
+        // (или повтор после окончания связки) списывает ту же цену один раз за взмах.
+        if (newSwing || attacker.paidSwingSerial != attacker.swingSerial) {
+            if (!spendMeleeStamina(attacker, now)) return false
+        }
+        if (newSwing) {
             attacker.swingSerial++
             attacker.lastSwingAt = now
             attacker.swingStartsAtWindup = false
@@ -399,6 +537,7 @@ class GameWorld(
             attacker.swingLinked = false
             attacker.swingLinking = false
         }
+        attacker.paidSwingSerial = attacker.swingSerial
         if (creep == null) return true
         if (attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
         val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
@@ -415,10 +554,13 @@ class GameWorld(
     fun swordWindup(playerId: Long, respawnCount: Int, stage: Int, linked: Boolean): Boolean {
         val player = activePlayer(playerId) ?: return false
         val now = clock()
+        updateStamina(player, now)
         if (player.isDead || player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
-            now < player.weaponReadyAt || player.blocking(now)) return false
+            now < player.weaponReadyAt || player.blocking(now) || player.dodging(now)) return false
         if (player.lastSwingAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
+        if (!spendMeleeStamina(player, now)) return false
         player.swingSerial++
+        player.paidSwingSerial = player.swingSerial
         player.lastSwingAt = now
         player.swingStartsAtWindup = true
         player.swingStage = stage
@@ -431,7 +573,7 @@ class GameWorld(
         val player = activePlayer(playerId) ?: return false
         val now = clock()
         if (player.isDead || player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
-            player.blocking(now)) return false
+            player.blocking(now) || player.dodging(now)) return false
         if (player.swingStage == 2 &&
             player.lastSwingAt?.let { now - it in 0 until ATTACK_COOLDOWN_NANOS } == true) {
             player.swingLinking = true
@@ -838,6 +980,7 @@ class GameWorld(
         respawnPlayers(now)
         markPositionCheckpoint(now)
         finishReloads(now)
+        for (player in players.values) updateStamina(player, now)
         updateCamp(now)
         markLogPrune(now)
     }
@@ -1091,6 +1234,11 @@ class GameWorld(
             player.counterAt = null
             player.guardAt = null
             player.reloadAt = null
+            player.dodgeStartedAt = null
+            player.stamina = StaminaRules.MAX
+            player.exhausted = false
+            player.staminaAt = now
+            player.recoveryReadyAt = Long.MIN_VALUE
             player.diedAt = now
             player.respawnTimer = Leveling.RESPAWN_SECONDS
         }
@@ -1124,6 +1272,21 @@ class GameWorld(
                 player.counterAt = null
                 player.weapon = Weapon.SWORD
                 player.weaponReadyAt = Long.MIN_VALUE
+                player.stamina = StaminaRules.MAX
+                player.exhausted = false
+                player.staminaAt = now
+                player.recoveryReadyAt = Long.MIN_VALUE
+                player.lastMovedAt = now - IDLE_AFTER_NANOS
+                player.dodgeStartedAt = null
+                player.dodgeReadyAt = Long.MIN_VALUE
+                player.dodgeDirX = 0f
+                player.dodgeDirZ = 0f
+                player.lastSwingAt = null
+                player.swingSerial = 0
+                player.paidSwingSerial = -1L
+                player.swingStartsAtWindup = false
+                player.swingLinked = false
+                player.swingLinking = false
             }
         }
     }
@@ -1540,7 +1703,9 @@ class GameWorld(
         yaw = player.yaw,
     )
 
-    internal fun snapshot(selfId: Long) = WorldSnapshot(
+    internal fun snapshot(selfId: Long): WorldSnapshot {
+        val now = clock()
+        return WorldSnapshot(
         selfId = selfId,
         players = players.values.map { player ->
             PlayerSnapshot(
@@ -1551,16 +1716,23 @@ class GameWorld(
                 isDead = player.isDead, respawnTimer = player.respawnTimer,
                 respawnCount = player.respawnCount,
                 wardrobe = player.wardrobe,
-                blocking = player.blocking(clock()),
+                blocking = player.blocking(now),
                 bellQuest = player.bellQuest, laboratory = player.laboratory,
                 weapon = player.weapon, pistolLoaded = player.pistolLoaded,
-                reloadSeconds = player.reloadAt?.let { ((it - clock()) / 1_000_000_000f).coerceAtLeast(0f) } ?: 0f,
+                reloadSeconds = player.reloadAt?.let { ((it - now) / 1_000_000_000f).coerceAtLeast(0f) } ?: 0f,
                 swordSkill = player.progress.skillLevel(Skill.ONE_HANDED),
                 swordSwing = player.swingSerial,
-                swordSwingAge = player.lastSwingAt?.let { ((clock() - it) / 1_000_000_000f).coerceIn(0f, 1f) } ?: 0f,
+                swordSwingAge = player.lastSwingAt?.let { ((now - it) / 1_000_000_000f).coerceIn(0f, 1f) } ?: 0f,
                 swordSwingStartsAtWindup = player.swingStartsAtWindup,
                 swordSwingStage = player.swingStage, swordSwingLinked = player.swingLinked,
                 swordSwingLinking = player.swingLinking,
+                stamina = player.stamina,
+                exhausted = player.exhausted,
+                dodgeSerial = player.dodgeSerial,
+                dodgeAge = player.dodgeStartedAt?.let { ((now - it) / 1_000_000_000f) }
+                    ?.takeIf { it >= 0f && it < StaminaRules.DODGE_SECONDS } ?: -1f,
+                dodgeDirX = player.dodgeDirX,
+                dodgeDirZ = player.dodgeDirZ,
             )
         },
         entities = creeps.map { creep ->
@@ -1573,15 +1745,15 @@ class GameWorld(
                 windup = creep.strikeAt != null && !creep.isDead,
                 weapon = if (creep.bandit) creep.arms.weapon else Weapon.SWORD,
                 attackProgress = if (creep.bandit && creep.strikeAt != null && !creep.isDead)
-                    (1f - (creep.strikeAt!! - clock()) / CombatRules.WINDUP_NANOS.toFloat()).coerceIn(0f, 1f) else -1f,
+                    (1f - (creep.strikeAt!! - now) / CombatRules.WINDUP_NANOS.toFloat()).coerceIn(0f, 1f) else -1f,
             )
         } + watch.map { guard ->
             EntitySnapshot(guard.id,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z,
                 guard.yaw,WorldRules.CITY_GUARD_TYPE,guard.warnings,3,
                 windup = guard.target == selfId,
                 weapon = if (guard.warnings >= 3) Weapon.SWORD else Weapon.HOLSTERED,
-                attackProgress = if (clock() < guard.attackEndsAt)
-                    ((clock() - (guard.attackEndsAt - 500_000_000L)) / 500_000_000f).coerceIn(0f, 1f) else -1f)
+                attackProgress = if (now < guard.attackEndsAt)
+                    ((now - (guard.attackEndsAt - 500_000_000L)) / 500_000_000f).coerceIn(0f, 1f) else -1f)
         },
         chests = listOf(chest.copy(isOpen = isChestOpen())),
         // Каталог лавки — всем, инвентарь — только тому, кто спросил
@@ -1593,6 +1765,7 @@ class GameWorld(
         projectiles = bullets.map { it.projectile.view() },
         worldTimeMillis = System.currentTimeMillis(),
     )
+    }
 
     private data class FlyingShot(val projectile: Flintlock.Projectile, val owner: SimPlayer?)
 
@@ -1665,6 +1838,17 @@ class GameWorld(
         var swingStage: Int = 1,
         var swingLinked: Boolean = false,
         var swingLinking: Boolean = false,
+        var paidSwingSerial: Long = -1L,
+        var stamina: Float = StaminaRules.MAX,
+        var exhausted: Boolean = false,
+        var staminaAt: Long,
+        var recoveryReadyAt: Long = Long.MIN_VALUE,
+        var lastMovedAt: Long,
+        var dodgeStartedAt: Long? = null,
+        var dodgeReadyAt: Long = Long.MIN_VALUE,
+        var dodgeSerial: Long = 0,
+        var dodgeDirX: Float = 0f,
+        var dodgeDirZ: Float = 0f,
         var respawnCount: Int = 0,
         var adventure: AdventureState = AdventureState(),
         var progress: CharacterProgress = CharacterProgress.START,
@@ -1687,6 +1871,10 @@ class GameWorld(
         }
 
         fun blocking(now: Long) = !isDead && guardAt?.let { now - it in 0L..650_000_000L } == true
+        fun dodging(now: Long): Boolean {
+            val started = dodgeStartedAt ?: return false
+            return now >= started && now - started < StaminaRules.nanos(StaminaRules.DODGE_SECONDS)
+        }
     }
 
     private class SimCreep(val slot: CreepCamp.Spawn) {
@@ -1724,6 +1912,9 @@ class GameWorld(
         const val MAX_DT = 0.1f
         const val POSITION_SAVE_INTERVAL_NANOS = 5_000_000_000L
         const val SESSION_TIMEOUT_NANOS = 30_000_000_000L
+        const val IDLE_AFTER_NANOS = 100_000_000L
+        const val DODGE_NETWORK_ALLOWANCE_NANOS = 100_000_000L
+        const val DODGE_GROUND_TOLERANCE = 0.2f
         // Карта на клиенте — пол от −30 до 30 (Chunk.createGround); дальше её края сервер не пускает
         const val LIMIT = WorldCollision.MAP_LIMIT
 

@@ -137,4 +137,55 @@ class GameProtocolTest {
         assertEquals(null, GameProtocol.parseRequest("SELL 1 x"))
         assertEquals(null, GameProtocol.parseRequest("DROP 1 2 3"))
     }
+
+    @Test
+    fun `maneuver state travels in snapshots for alive and dead players`() {
+        val alive = PlayerSnapshot(
+            1, 0f, 0f, 0f, 0f, stamina = 43.5f, exhausted = true, dodgeSerial = 7,
+            dodgeAge = 0.125f, dodgeDirX = -0.6f, dodgeDirZ = 0.8f,
+        )
+        val dead = PlayerSnapshot(2, 0f, 0f, 0f, 0f, isDead = true, stamina = 100f, dodgeSerial = 2)
+        val parsed = GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(alive, dead))))
+        assertEquals(alive, parsed.players[0])
+        assertEquals(dead, parsed.players[1])
+        // Старый снимок без строки M читается как полный запас без манёвра.
+        val legacy = GameProtocol.parseSnapshot(
+            "V ${GameProtocol.VERSION}\n1\n1 0 0 0 0 100 100 0 0 0 1",
+        ).players.single()
+        assertEquals(StaminaRules.MAX, legacy.stamina)
+        assertEquals(false, legacy.exhausted)
+        assertEquals(0, legacy.dodgeSerial)
+        assertEquals(-1f, legacy.dodgeAge)
+    }
+
+    @Test
+    fun `dodge command carries respawn life and input axes`() {
+        assertEquals(ClientCommand.Dodge(7, 2, -1, 1), GameProtocol.parseRequest(GameProtocol.dodgeRequest(7, 2, -1, 1)))
+        assertEquals("DODGE 7 0 0 0", GameProtocol.dodgeRequest(7, 0))
+        assertEquals(ClientCommand.Dodge(7, 0, 0, 0), GameProtocol.parseRequest("DODGE 7 0 0 0"))
+        assertEquals(null, GameProtocol.parseRequest("DODGE 7 0 2 0"))
+        assertEquals(null, GameProtocol.parseRequest("DODGE 7 -1 0 0"))
+        assertEquals(null, GameProtocol.parseRequest("DODGE 7 0 0"))
+        assertEquals(null, GameProtocol.parseRequest("DODGE 7 0 0 0 0"))
+    }
+
+    @Test
+    fun `pose sprint and block flags parse together and separately`() {
+        fun parsed(blocking: Boolean, sprinting: Boolean) =
+            GameProtocol.parseRequest(GameProtocol.poseRequest(7, 1f, 2f, 3f, 0.5f, 2, blocking, sprinting))
+        assertEquals(ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 2), parsed(false, false))
+        assertEquals(ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 2, blocking = true), parsed(true, false))
+        assertEquals(ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 2, sprinting = true), parsed(false, true))
+        assertEquals(ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 2, blocking = true, sprinting = true), parsed(true, true))
+        assertEquals(
+            ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 0, sprinting = true),
+            GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 SPRINT"),
+        )
+        assertEquals(
+            ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 0, blocking = true, sprinting = true),
+            GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 BLOCK+SPRINT"),
+        )
+        assertEquals(null, GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 UNKNOWN"))
+        assertEquals(null, GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 BLOCK+BLOCK"))
+    }
 }

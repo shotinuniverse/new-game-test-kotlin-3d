@@ -83,15 +83,19 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     fun reportPose(
-        x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(), blocking: Boolean = false,
+        x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(),
+        blocking: Boolean = false, sprinting: Boolean = false,
     ): WorldSnapshot {
-        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount, blocking))
+        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount, blocking, sprinting))
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
-    fun setPose(x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int, blocking: Boolean = false) {
-        pose.set(Pose(x, y, z, yaw, respawnCount, blocking))
+    fun setPose(
+        x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int,
+        blocking: Boolean = false, sprinting: Boolean = false,
+    ) {
+        pose.set(Pose(x, y, z, yaw, respawnCount, blocking, sprinting))
     }
 
     fun equipWeapon(weapon: game.shared.Weapon) {
@@ -116,6 +120,11 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
 
     fun swordLink(respawnCount: Int) {
         actions.offer(Action(GameProtocol.swordLinkRequest(selfId, respawnCount), respawnCount))
+    }
+
+    /** Просит сервер исполнить уклонение; предсказанный рывок уже идёт локально. */
+    fun dodge(respawnCount: Int, forward: Int, strafe: Int) {
+        actions.offer(Action(GameProtocol.dodgeRequest(selfId, respawnCount, forward, strafe), respawnCount))
     }
 
     fun interact(targetId: Long, respawnCount: Int) {
@@ -225,7 +234,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         if (currentPose.respawnCount != ownRespawnCount()) return false
         val now = System.nanoTime()
         if (currentPose == lastSentPose && (!currentPose.blocking || now - sentAt < 200_000_000L)) return false
-        reportPose(currentPose.x, currentPose.y, currentPose.z, currentPose.yaw, currentPose.respawnCount, currentPose.blocking)
+        reportPose(
+            currentPose.x, currentPose.y, currentPose.z, currentPose.yaw,
+            currentPose.respawnCount, currentPose.blocking, currentPose.sprinting,
+        )
         sentAt = now
         lastSentPose = currentPose
         return true
@@ -318,7 +330,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         return HexFormat.of().formatHex(bytes)
     }
 
-    private data class Pose(val x: Float, val y: Float, val z: Float, val yaw: Float, val respawnCount: Int, val blocking: Boolean)
+    private data class Pose(
+        val x: Float, val y: Float, val z: Float, val yaw: Float,
+        val respawnCount: Int, val blocking: Boolean, val sprinting: Boolean,
+    )
     private data class Action(
         val request: String,
         val respawnCount: Int,

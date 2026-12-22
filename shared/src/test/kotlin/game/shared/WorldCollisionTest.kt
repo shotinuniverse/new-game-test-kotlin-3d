@@ -84,4 +84,55 @@ class WorldCollisionTest {
         val (_, _, z) = WorldCollision.resolvePose(3f, 0f, 6f, 3f, 0f, 0f, 0.25f)
         assertTrue(z > 3.4f, "Tunneled through the platform to z=$z")
     }
+
+    @Test
+    fun `grounded tells terrain, obstacle tops and air apart`() {
+        assertTrue(WorldCollision.grounded(0f, 0f, 0f))
+        assertTrue(WorldCollision.grounded(3f, 1.5f, -3f))
+        assertTrue(WorldCollision.grounded(3f, 1.6f, 3f))
+        assertFalse(WorldCollision.grounded(0f, 0.6f, 0f))
+        assertFalse(WorldCollision.grounded(3f, 1.2f, -3f))
+        // За краем платформы опоры уже нет, хотя высота прежняя.
+        assertFalse(WorldCollision.grounded(3f, 1.6f, 3.7f))
+    }
+
+    @Test
+    fun `thin town wall cannot be crossed by a fast pose`() {
+        val y = Terrain.walkingHeight(-13.7f, 44f)
+        val wall = WorldCollision.buildingWalls.first { it.name == "Лавка" && it.minX < -13f && it.maxX > -13f }
+        val (x, _, z) = WorldCollision.resolvePose(-13.7f, y, 44f, -12f, y, 44f, 0.25f)
+        assertTrue(x < -13f, "Tunneled through the shop wall to x=$x")
+        assertTrue(x > -13.7f, "Pose should advance up to the wall, x=$x")
+        assertTrue(x + WorldCollision.BODY_WIDTH / 2f <= wall.maxX + 0.001f || x + WorldCollision.BODY_WIDTH / 2f <= wall.minX + 0.001f,
+            "Body overlaps the wall")
+        assertFalse(WorldCollision.blocked(x, y, z))
+    }
+
+    @Test
+    fun `a walking pose climbs a natural slope and stays on the ground`() {
+        var slope: Triple<Float, Float, Float>? = null
+        val step = WorldCollision.WALK_SPEED * 0.25f
+        loop@ for (x in -30 until 30) for (z in -30 until 30) {
+            val x0 = x.toFloat()
+            val z0 = z.toFloat()
+            val h0 = Terrain.walkingHeight(x0, z0)
+            val h1 = Terrain.walkingHeight(x0 + step, z0)
+            if (h1 - h0 > 0.03f && h1 - h0 < 0.25f &&
+                !WorldCollision.blocked(x0, h0, z0) && !WorldCollision.blocked(x0 + step, h1, z0)
+            ) {
+                slope = Triple(x0, z0, h0)
+                break@loop
+            }
+        }
+        val (x0, z0, h0) = slope ?: error("No free walkable slope found")
+        val h1 = Terrain.walkingHeight(x0 + step, z0)
+        val (x, y, z) = WorldCollision.resolvePose(
+            x0, h0, z0, x0 + step, h1, z0, 0.25f,
+        )
+        assertEquals(x0 + step, x, 0.01f)
+        assertEquals(h1, y, 0.005f)
+        assertEquals(z0, z, 0.001f)
+        assertTrue(WorldCollision.grounded(x, y, z))
+        assertFalse(WorldCollision.blocked(x, y, z))
+    }
 }

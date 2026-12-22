@@ -73,6 +73,51 @@ object SkeletalAnimator {
         }
     }
 
+    /**
+     * Короткий рывок уклонения. [progress] идёт от 0 к 1 за время манёвра;
+     * [forward] — +1 вперёд, −1 назад (шаг по умолчанию), [strafe] — вбок.
+     * Поза накладывается поверх ходьбы или бега: ниже центр тяжести, корпус
+     * подаётся вперёд и в сторону рывка, ноги в выпаде, свободная рука — для равновесия.
+     */
+    fun dodge(model: SkeletalModel, progress: Float, forward: Float, strafe: Float) {
+        val arc = sin(progress.coerceIn(0f, 1f) * kotlin.math.PI.toFloat())
+        if (arc <= 0f) return
+        model.root.animPos.y -= 0.17f * arc
+        model.root.animPos.x += strafe * 0.04f * arc
+        model.spine.animRot.x += (0.2f + forward * 0.12f) * arc
+        model.spine.animRot.z -= strafe * 0.32f * arc
+        model.spine.animRot.y += -strafe * 0.28f * arc
+        model.head.animRot.x -= (0.08f + forward * 0.05f) * arc
+        model.head.animRot.y += strafe * 0.22f * arc
+        model.leftKnee.animRot.x += 0.58f * arc
+        model.rightKnee.animRot.x += 0.58f * arc
+        model.leftLeg.animRot.x -= 0.32f * arc
+        model.rightLeg.animRot.x -= 0.32f * arc
+        model.leftFoot.animRot.x -= 0.24f * arc
+        model.rightFoot.animRot.x -= 0.24f * arc
+        if (forward >= 0f) {
+            model.leftLeg.animRot.x -= 0.34f * forward * arc
+            model.leftKnee.animRot.x += 0.18f * forward * arc
+            model.rightLeg.animRot.x += 0.3f * forward * arc
+            model.rightKnee.animRot.x += 0.16f * forward * arc
+        } else {
+            val back = -forward
+            model.rightLeg.animRot.x += 0.34f * back * arc
+            model.rightKnee.animRot.x += 0.18f * back * arc
+            model.leftLeg.animRot.x -= 0.18f * back * arc
+            model.leftKnee.animRot.x += 0.22f * back * arc
+        }
+        if (strafe != 0f) {
+            model.leftLeg.animRot.z += strafe * 0.38f * arc
+            model.rightLeg.animRot.z += strafe * 0.26f * arc
+            model.leftFoot.animRot.z -= strafe * 0.12f * arc
+            model.rightFoot.animRot.z -= strafe * 0.12f * arc
+        }
+        model.leftArm.animRot.z += (0.45f + strafe * 0.2f) * arc
+        model.leftArm.animRot.x -= 0.3f * arc
+        model.leftElbow.animRot.x -= 0.25f * arc
+    }
+
     // Angles in degrees. Blade pitch is measured from upright towards +Z.
     private data class Pose(val shoulder: Float, val elbow: Float, val pitch: Float,
                             val bank: Float, val turn: Float, val lean: Float)
