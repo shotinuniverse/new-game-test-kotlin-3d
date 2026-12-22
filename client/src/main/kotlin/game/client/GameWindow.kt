@@ -33,6 +33,7 @@ import game.shared.CombatStance
 import game.shared.StanceRules
 import game.shared.WoundRules
 import game.shared.Wounds
+import game.shared.StealthRules
 import game.shared.AdventureRules
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -628,7 +629,7 @@ class GameWindow(
                 if ((!mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) || wasBlocking) {
                     link?.setPose(
                         player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount,
-                        player.blocking, player.sprintingNow,
+                        player.blocking, player.sprintingNow, player.isCrouching,
                     )
                 }
 
@@ -852,18 +853,47 @@ class GameWindow(
         messageTimer = duration
     }
 
+    /**
+     * Множитель скрытой атаки для цели в одиночной игре или null, если удар
+     * не скрытый. Условия те же, что на сервере: враг ещё не заметил героя,
+     * герой за его спиной, смотрит на него и между ними нет стены.
+     */
+    private fun offlineBackstabMultiplier(entity: CombatEntity): Float? {
+        if (entity.isDead || !entity.isUnaware()) return null
+        val dx = player.position.x - entity.position.x
+        val dz = player.position.z - entity.position.z
+        // Логическое направление взгляда крипа в одиночной игре — (sin yaw, cos yaw).
+        if (!StealthRules.inBackArc(sin(entity.yaw), cos(entity.yaw), dx, dz)) return null
+        if (!WorldRules.facingAttack(player.yaw, -dx, -dz)) return null
+        if (!Flintlock.bladeClear(player.feet(), entity.feet())) return null
+        return StealthRules.backstabMultiplier(
+            offlineProgress.attribute(Attribute.DEXTERITY), offlineProgress.skillLevel(Skill.STEALTH),
+        )
+    }
+
     private fun attackOffline() {
         if (!WoundRules.swordHits(player.wounds, kotlin.random.Random.nextFloat())) {
+            // Замах рядом с врагом выдаёт героя, даже если раненый клинок сорвался.
+            for (entity in entities) {
+                if (entity.isDead) continue
+                val dx = entity.position.x - player.position.x
+                val dz = entity.position.z - player.position.z
+                if (dx * dx + dz * dz <= Player.ATTACK_RANGE * Player.ATTACK_RANGE) entity.alert(player.position)
+            }
             player.pulseWoundedArm()
             showNotice("Удар сорвался: раненая рука не слушается")
             return
         }
         val kind = CombatRules.swordHit(offlineProgress, counterTime > 0f)
-        val hits = player.attack(entities, kind, offlineProgress.meleeDamageBonus())
+        val surprised = entities.filter { !it.isDead && offlineBackstabMultiplier(it) != null }.toSet()
+        val hits = player.attack(entities, kind, offlineProgress.meleeDamageBonus(), ::offlineBackstabMultiplier)
         if (hits.isNotEmpty()) counterTime = 0f
         for ((entity, damage) in hits) {
+            val hitKind = if (entity in surprised) CombatKind.BACKSTAB else kind
             val target = entity.position
-            recordLocal(kind, damage, target.x, target.y + 0.85f, target.z)
+            recordLocal(hitKind, damage, target.x, target.y + 0.85f, target.z)
+            // Жертва реагирует сразу: разворачивается к обидчику и запоминает его.
+            entity.alert(player.position)
             if (entity.isDead) onOfflineKill(entity)
         }
     }
@@ -1036,7 +1066,8 @@ class GameWindow(
         }
         counterTime = (counterTime - dt).coerceAtLeast(0f)
         for (entity in entities) {
-            entity.update(dt, player.position, offlineProgress.detectionRange(player.wardrobe.detectionRange))
+            entity.update(dt, player.position,
+                offlineProgress.detectionRange(player.wardrobe.detectionRange), player.isCrouching)
             entity.position.x = entity.position.x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
             entity.position.z = entity.position.z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
             entity.position.y = Terrain.height(entity.position.x, entity.position.z)
@@ -1044,6 +1075,7 @@ class GameWindow(
             val damage = if (entity.bandit) {
                 val action = entity.actArmed(
                     dt, player, offlineProgress.detectionRange(player.wardrobe.detectionRange + CombatRules.BANDIT_DETECTION_BONUS), now,
+                    player.isCrouching,
                 )
                 if (action == BanditArms.Action.FIRE) {
                     val origin = Flintlock.muzzle(entity.feet())

@@ -49,6 +49,7 @@ import game.shared.Flintlock
 import game.shared.WoundKind
 import game.shared.WoundRules
 import game.shared.Wounds
+import game.shared.StealthRules
 import game.shared.ShotPoint
 import game.shared.ShotTarget
 import game.shared.BanditArms
@@ -382,12 +383,15 @@ class GameWorld(
 
     fun setPose(
         playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?,
-        blocking: Boolean = false, sprinting: Boolean = false,
+        blocking: Boolean = false, sprinting: Boolean = false, crouching: Boolean = false,
     ): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         val now = clock()
         updateStamina(player, now)
         if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
+        // Присед — намерение игрока, как блок и бег: сервер лишь хранит его для
+        // обнаружения врагами и раздаёт остальным в снимке.
+        player.crouching = crouching
         if (!player.blocking(now)) player.guard.update(false, now)
         // Во время уклонения нельзя поднять блок: сначала нужно закончить манёвр.
         val wantsBlock = blocking && !player.dodging(now)
@@ -613,6 +617,41 @@ class GameWorld(
         player.paidSwingSerial = -1L
     }
 
+    /** Направление взгляда крипа на сервере: та же формула, что и у игрока. */
+    private fun creepLookX(creep: SimCreep) = sin(creep.yaw)
+    private fun creepLookZ(creep: SimCreep) = -cos(creep.yaw)
+
+    private fun isAwareOf(creep: SimCreep, player: SimPlayer, now: Long): Boolean =
+        creep.alertPlayer == player.id && now < creep.alertUntil
+
+    /**
+     * Враг запомнил игрока: после удара или шума он разворачивается к обидчику
+     * и некоторое время помнит о нём, даже потеряв из виду. Повторно
+     * подкрасться со спины к уже встревоженному врагу нельзя.
+     */
+    private fun alertCreep(creep: SimCreep, player: SimPlayer, now: Long) {
+        if (creep.isDead) return
+        creep.alertPlayer = player.id
+        creep.alertUntil = now + ALERT_MEMORY_NANOS
+        creep.yaw = atan2(player.x - creep.x, creep.z - player.z)
+    }
+
+    /**
+     * Скрытая атака: цель ещё не заметила атакующего, атакующий стоит у неё за
+     * спиной, смотрит на неё и между ними нет стены. Расстояние до цели уже
+     * проверил [nearestCreep]. Всё решает сервер и только в момент попадания.
+     */
+    private fun canBackstab(attacker: SimPlayer, creep: SimCreep, now: Long): Boolean {
+        if (creep.isDead || isAwareOf(creep, attacker, now)) return false
+        val dx = attacker.x - creep.x
+        val dz = attacker.z - creep.z
+        if (!StealthRules.inBackArc(creepLookX(creep), creepLookZ(creep), dx, dz)) return false
+        // Атакующий должен смотреть на жертву, а не бить вслепую в другую сторону.
+        if (!WorldRules.facingAttack(attacker.yaw, -dx, -dz)) return false
+        // Тот же запас по высоте, что у клинка разбойника: стена или уступ его останавливают.
+        return Flintlock.bladeClear(attacker.feet(), creep.feet())
+    }
+
     private fun applySwordHit(attacker: SimPlayer, creep: SimCreep, now: Long) {
         if (attacker.lastHitSwingSerial == attacker.swingSerial) return
         val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
@@ -623,6 +662,8 @@ class GameWorld(
             attacker.lastAttackAt = now
             attacker.lastHitSwingSerial = attacker.swingSerial
             attacker.counterAt = null
+            // Неудачный замах рядом с врагом тоже выдаёт героя.
+            alertCreep(creep, attacker, now)
             broadcastCombat(attacker, CombatEvent(
                 ++nextCombatEvent, CombatKind.MISS, 0,
                 attacker.x, attacker.y + 0.95f, attacker.z,
@@ -631,16 +672,27 @@ class GameWorld(
             ))
             return
         }
-        val kind = CombatRules.swordHit(attacker.progress, counter)
-        val power = StanceRules.outgoingDamage(
-            CombatRules.meleeDamage(
-                attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), kind,
-            ),
-            attacker.swingStance,
+        // Скрытность проверяется до разворота жертвы и до начисления урона:
+        // замеченный или развернувшийся враг бонуса уже не даёт.
+        val backstab = canBackstab(attacker, creep, now)
+        val kind = if (backstab) CombatKind.BACKSTAB else CombatRules.swordHit(attacker.progress, counter)
+        val damageKind = if (backstab && attacker.progress.skillLevel(Skill.ONE_HANDED) == 100 && swordHitRoll() == 0f) {
+            CombatKind.CRITICAL
+        } else if (backstab) CombatKind.HIT else kind
+        val base = CombatRules.meleeDamage(
+            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), damageKind,
         )
+        val raw = if (backstab) StealthRules.backstabDamage(
+            base,
+            attacker.progress.attribute(Attribute.DEXTERITY),
+            attacker.progress.skillLevel(Skill.STEALTH),
+        ) else base
+        val power = StanceRules.outgoingDamage(raw, attacker.swingStance)
         attacker.pendingAttackAt = null
         attacker.pendingAttackTargetId = null
         attacker.pendingAttackSerial = null
+        // Жертва реагирует сразу: разворачивается к обидчику и запоминает его.
+        alertCreep(creep, attacker, now)
         hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, kind)
         attacker.lastAttackAt = now
         attacker.lastHitSwingSerial = attacker.swingSerial
@@ -1339,6 +1391,8 @@ class GameWorld(
                 creep.z = creep.slot.z
                 creep.yaw = 0f
                 creep.lastAttackAt = null
+                creep.alertPlayer = 0L
+                creep.alertUntil = 0L
             }
             return
         }
@@ -1364,17 +1418,7 @@ class GameWorld(
             }
             return
         }
-        val target = players.values.asSequence()
-            .filter { !it.isDead && sessionIsActive(it, now) }
-            .map { it to distanceTo(it, creep.x, Terrain.walkingHeight(creep.x, creep.z), creep.z) }
-            .filter { (target, distance) ->
-                val range = target.progress.detectionRange(
-                    target.wardrobe.detectionRange + if (creep.bandit) CombatRules.BANDIT_DETECTION_BONUS else 0f,
-                )
-                distance <= range * range
-            }
-            .minByOrNull { (_, distance) -> distance }
-        val (player, distance) = target ?: run {
+        val (player, distance) = creepTarget(creep, now) ?: run {
             if (creep.bandit) creep.arms.update(dt, Float.POSITIVE_INFINITY, false)
             moveCreep(creep, creep.slot.x, creep.slot.z, CombatRules.CREEP_SPEED * dt)
             return
@@ -1402,6 +1446,53 @@ class GameWorld(
         } else {
             moveCreep(creep, player.x, player.z, CombatRules.CREEP_SPEED * dt)
         }
+    }
+
+    /**
+     * Кого крип замечает в этот тик. Видит в переднем секторе; присевшего — вдвое
+     * ближе, а со спины его выдают лишь шаги вплотную. Замеченного игрока крип
+     * помнит [ALERT_MEMORY_NANOS] секунд после того, как потерял из виду: за это
+     * время он преследует его по последнему известному направлению (по текущей
+     * позиции, как и раньше), но память не продлевает.
+     */
+    private fun creepTarget(creep: SimCreep, now: Long): Pair<SimPlayer, Float>? {
+        val creepY = Terrain.walkingHeight(creep.x, creep.z)
+        val lookX = creepLookX(creep)
+        val lookZ = creepLookZ(creep)
+        fun distanceSquared(player: SimPlayer) =
+            distanceTo(player, creep.x, creepY, creep.z)
+
+        val spotted = players.values.asSequence()
+            .filter { !it.isDead && sessionIsActive(it, now) }
+            .map { it to distanceSquared(it) }
+            .filter { (player, distanceSquared) ->
+                val distance = sqrt(distanceSquared)
+                val range = player.progress.detectionRange(
+                    player.wardrobe.detectionRange + if (creep.bandit) CombatRules.BANDIT_DETECTION_BONUS else 0f,
+                )
+                StealthRules.notices(
+                    lookX, lookZ, player.x - creep.x, player.z - creep.z, distance, range, player.crouching,
+                )
+            }
+            .minByOrNull { (_, distanceSquared) -> distanceSquared }
+        if (spotted != null) {
+            val (player, distanceSquared) = spotted
+            creep.alertPlayer = player.id
+            creep.alertUntil = now + ALERT_MEMORY_NANOS
+            return player to sqrt(distanceSquared)
+        }
+        if (creep.alertPlayer != 0L && now < creep.alertUntil) {
+            val known = players[creep.alertPlayer]
+            if (known != null && !known.isDead && sessionIsActive(known, now)) {
+                val distanceSquared = distanceSquared(known)
+                if (distanceSquared <= LOSE_PLAYER_RANGE * LOSE_PLAYER_RANGE) {
+                    return known to sqrt(distanceSquared)
+                }
+            }
+        }
+        creep.alertPlayer = 0L
+        creep.alertUntil = 0L
+        return null
     }
 
     private fun moveCreep(creep: SimCreep, x: Float, z: Float, maxStep: Float) {
@@ -1474,6 +1565,7 @@ class GameWorld(
         player.stance = CombatStance.NEUTRAL
         player.stanceReadyAt = Long.MIN_VALUE
         player.swingStance = CombatStance.NEUTRAL
+        player.crouching = false
         player.staminaAt = now
         player.recoveryReadyAt = Long.MIN_VALUE
         player.diedAt = now
@@ -1522,6 +1614,7 @@ class GameWorld(
                 player.stance = CombatStance.NEUTRAL
                 player.stanceReadyAt = Long.MIN_VALUE
                 player.swingStance = CombatStance.NEUTRAL
+                player.crouching = false
                 player.staminaAt = now
                 player.recoveryReadyAt = Long.MIN_VALUE
                 player.lastMovedAt = now - IDLE_AFTER_NANOS
@@ -1596,6 +1689,18 @@ class GameWorld(
 
     internal fun setSwordHitRollForTest(roll: Float) {
         swordHitRoll = { roll }
+    }
+
+    /** Только для тестов: поставить живого крипа в точку и задать ему направление взгляда. */
+    internal fun placeCreepForTest(id: Long, x: Float, z: Float, yaw: Float) {
+        val creep = creeps.firstOrNull { it.slot.id == id } ?: return
+        creep.x = x
+        creep.z = z
+        creep.yaw = yaw
+        creep.alertPlayer = 0L
+        creep.alertUntil = 0L
+        creep.navigation.reset()
+        creep.strikeAt = null
     }
 
     internal fun inflictWoundForTest(playerId: Long, kind: WoundKind) {
@@ -2037,6 +2142,7 @@ class GameWorld(
                 armBleed = player.wounds.armBleedSeconds,
                 legBleedRate = player.wounds.legBleedRate,
                 armBleedRate = player.wounds.armBleedRate,
+                crouching = player.crouching,
             )
         },
         entities = creeps.map { creep ->
@@ -2187,6 +2293,7 @@ class GameWorld(
         var wounds: Wounds = Wounds.NONE,
         var woundsAt: Long = 0L,
         var bleedCarry: Float = 0f,
+        var crouching: Boolean = false,
     ) {
         fun feet() = ShotPoint(x, y, z)
         fun receive(event: CombatEvent) {
@@ -2221,6 +2328,9 @@ class GameWorld(
         var diedAt = 0L
         var strikeAt: Long? = null
         var victim = 0L
+        /** Игрок, которого крип заметил или который его ударил; 0 — никого. */
+        var alertPlayer: Long = 0L
+        var alertUntil: Long = 0L
 
         fun beginSwing(player: SimPlayer, now: Long) {
             victim = player.id
@@ -2247,6 +2357,8 @@ class GameWorld(
 
         val CREEP_ATTACK_COOLDOWN_NANOS = (CombatRules.CREEP_ATTACK_COOLDOWN * 1_000_000_000L).toLong()
         const val CREEP_RESPAWN_NANOS = CreepCamp.RESPAWN_SECONDS * 1_000_000_000L
+        val ALERT_MEMORY_NANOS = (StealthRules.ALERT_MEMORY_SECONDS * 1_000_000_000L).toLong()
+        const val LOSE_PLAYER_RANGE = 14f
         val COUNTER_NANOS = (CombatRules.COUNTER_SECONDS * 1_000_000_000L).toLong()
         val GUARDIAN_WINDUP_NANOS = (CombatRules.GUARDIAN_WINDUP_SECONDS * 1_000_000_000L).toLong()
 

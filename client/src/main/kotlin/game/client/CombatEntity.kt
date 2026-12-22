@@ -8,6 +8,7 @@ import game.shared.Flintlock
 import game.shared.ShotPoint
 import game.shared.Weapon
 import game.shared.CombatRules
+import game.shared.StealthRules
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.glfwGetTime
 import org.lwjgl.opengl.GL11.*
@@ -76,6 +77,8 @@ class CombatEntity {
     // AI состояние
     private var aiState = AIState.IDLE
     private var aiTimer = 0f
+    /** Сколько секунд враг ещё помнит замеченного героя, уже потеряв его из виду. */
+    private var alertLeft = 0f
     private var wanderTarget = Vector3f(0f, 0f, 0f)
     private var attackCooldown = 0f
     private var lastKnownPlayerPos = Vector3f(0f, 0f, 0f)
@@ -155,7 +158,29 @@ class CombatEntity {
         if (isDead) deathTime += dt
     }
 
-    fun update(dt: Float, playerPos: Vector3f? = null, detectionRange: Float = CHASE_RANGE) {
+    /** Враг ещё не заметил героя: только тогда удар со спины будет скрытым. */
+    fun isUnaware(): Boolean = alertLeft <= 0f && !windup
+
+    /** Замечает героя после удара или шума, разворачивается к нему и запоминает его. */
+    fun alert(playerPos: Vector3f) {
+        if (isDead) return
+        alertLeft = StealthRules.ALERT_MEMORY_SECONDS
+        yaw = atan2(playerPos.x - position.x, playerPos.z - position.z)
+        if (aiState == AIState.IDLE || aiState == AIState.WANDER) aiState = AIState.CHASE
+        aiTimer = 0f
+    }
+
+    private fun perceives(playerPos: Vector3f, detectionRange: Float, crouching: Boolean): Boolean {
+        val dx = playerPos.x - position.x
+        val dz = playerPos.z - position.z
+        val dist = kotlin.math.sqrt(dx * dx + dz * dz)
+        // В одиночной игре yaw крипа — направление на цель: (sin yaw, cos yaw).
+        return StealthRules.notices(
+            kotlin.math.sin(yaw), kotlin.math.cos(yaw), dx, dz, dist, detectionRange, crouching,
+        )
+    }
+
+    fun update(dt: Float, playerPos: Vector3f? = null, detectionRange: Float = CHASE_RANGE, crouching: Boolean = false) {
         updateVisuals(dt)
         if (staggerLeft > 0f) return
         if (windup && !isDead) return
@@ -178,11 +203,14 @@ class CombatEntity {
                 deathTime = 0f
                 aiState = AIState.IDLE
                 aiTimer = 0f
+                alertLeft = 0f
                 damageNumbers.clear()
             }
             return
         }
 
+        // Память о замеченном игроке тает, если тот снова скрылся из виду.
+        alertLeft = (alertLeft - dt).coerceAtLeast(0f)
         // Обновляем кулдаун атаки
         if (bandit) return
 
@@ -199,16 +227,17 @@ class CombatEntity {
         // Получаем позицию игрока
         val pp = playerPos ?: return
 
-        // Обновляем последнее известное положение игрока
         val distToPlayer = kotlin.math.sqrt(
             (position.x - pp.x) * (position.x - pp.x) +
             (position.z - pp.z) * (position.z - pp.z)
         )
+        val perceived = perceives(pp, detectionRange, crouching)
+        if (perceived) alertLeft = StealthRules.ALERT_MEMORY_SECONDS
 
         when (aiState) {
             AIState.IDLE -> {
-                // Если игрок рядом — начинаем преследование
-                if (distToPlayer < detectionRange) {
+                // Если игрок попал в поле зрения — начинаем преследование
+                if (perceived) {
                     aiState = AIState.CHASE
                     lastKnownPlayerPos.set(pp)
                     aiTimer = 0f
@@ -232,8 +261,8 @@ class CombatEntity {
                     moveToward(wanderTarget.x,wanderTarget.z,speed)
                 }
 
-                // Если игрок появился рядом — прерываем патруль
-                if (distToPlayer < detectionRange) {
+                // Если игрок появился в поле зрения — прерываем патруль
+                if (perceived) {
                     aiState = AIState.CHASE
                     lastKnownPlayerPos.set(pp)
                 } else if (aiTimer <= 0f) {
@@ -246,7 +275,12 @@ class CombatEntity {
                 // Запоминаем позицию игрока
                 lastKnownPlayerPos.set(pp)
 
-                if (distToPlayer < ATTACK_RANGE && navigation.canReach(position.x,position.z,pp.x,pp.z)) {
+                if (!perceived && alertLeft <= 0f) {
+                    // Память кончилась, а игрок снова скрылся — возвращаемся к дому.
+                    aiState = AIState.WANDER
+                    wanderTarget.set(home)
+                    aiTimer = 1f
+                } else if (distToPlayer < ATTACK_RANGE && navigation.canReach(position.x,position.z,pp.x,pp.z)) {
                     // Игрок в зоне атаки — атакуем
                     aiState = AIState.ATTACK
                     aiTimer = 0.5f
@@ -269,16 +303,17 @@ class CombatEntity {
             }
             AIState.ATTACK -> {
                 // Атакуем игрока
-                if (distToPlayer > ATTACK_RANGE * 1.5f || !navigation.canReach(position.x,position.z,pp.x,pp.z)) {
+                if ((!perceived && alertLeft <= 0f) || distToPlayer > ATTACK_RANGE * 1.5f ||
+                    !navigation.canReach(position.x,position.z,pp.x,pp.z)) {
                     // Игрок ушёл — продолжаем преследование
                     aiState = AIState.CHASE
                     aiTimer = 0f
+                } else {
+                    // Поворачиваемся к игроку
+                    val dx = pp.x - position.x
+                    val dz = pp.z - position.z
+                    yaw = kotlin.math.atan2(dx, dz)
                 }
-
-                // Поворачиваемся к игроку
-                val dx = pp.x - position.x
-                val dz = pp.z - position.z
-                yaw = kotlin.math.atan2(dx, dz)
             }
         }
     }
@@ -292,13 +327,17 @@ class CombatEntity {
 
     fun feet() = ShotPoint(position.x, position.y, position.z)
 
-    fun actArmed(dt: Float, player: Player, detectionRange: Float, now: Long): BanditArms.Action {
+    fun actArmed(
+        dt: Float, player: Player, detectionRange: Float, now: Long, crouching: Boolean = false,
+    ): BanditArms.Action {
         if (staggerLeft > 0f) return BanditArms.Action.WAIT
         if (windup) return if (windupLeft == 0f) BanditArms.Action.SWING else BanditArms.Action.WAIT
         val origin = Flintlock.muzzle(feet())
         val target = player.feet().let { it.copy(y = it.y + 1.05f) }
         val distance = position.distance(player.position)
-        val active = !player.isDead && distance <= detectionRange
+        val perceived = !player.isDead && perceives(player.position, detectionRange, crouching)
+        if (perceived) alertLeft = StealthRules.ALERT_MEMORY_SECONDS
+        val active = !player.isDead && (perceived || alertLeft > 0f)
         val action = arms.update(dt, if (active) distance else Float.POSITIVE_INFINITY,
             active && Flintlock.clearLine(origin, target))
         changeWeapon(arms.weapon)

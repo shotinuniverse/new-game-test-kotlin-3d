@@ -18,6 +18,7 @@ import game.shared.Wounds
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
+import kotlin.math.roundToInt
 
 class Player {
 
@@ -279,11 +280,14 @@ class Player {
      * Выполняет атаку по ближайшим крипам.
      * Возвращает список нанесённого урона по каждому крипy.
      */
-    internal fun attack(entities: List<CombatEntity>, kind: CombatKind = CombatKind.HIT, skillBonus: Int = 0): List<Pair<CombatEntity, Int>> {
+    internal fun attack(
+        entities: List<CombatEntity>,
+        kind: CombatKind = CombatKind.HIT,
+        skillBonus: Int = 0,
+        backstab: (CombatEntity) -> Float? = { null },
+    ): List<Pair<CombatEntity, Int>> {
         if (isDead || blocking) return emptyList()
 
-        // Урон растёт с уровнем и от предметов (меч, кольцо)
-        val damage = StanceRules.outgoingDamage(CombatRules.meleeDamage(level, damageBonus, skillBonus, kind), stance)
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -292,6 +296,14 @@ class Player {
             val dz = entity.position.z - position.z
             val dist = kotlin.math.sqrt(dx * dx + dz * dz)
             if (dist <= ATTACK_RANGE) {
+                // Урон растёт с уровнем и от предметов (меч, кольцо). Скрытая атака
+                // добавляет множитель ловкости и «Скрытности» поверх обычного удара.
+                val surprise = backstab(entity)
+                val hitKind = if (surprise != null) CombatKind.BACKSTAB else kind
+                val base = CombatRules.meleeDamage(level, damageBonus, skillBonus, if (surprise != null) CombatKind.HIT else kind)
+                val damage = StanceRules.outgoingDamage(
+                    if (surprise != null) (base * surprise).roundToInt().coerceAtLeast(base) else base, stance,
+                )
                 val dealt = minOf(entity.hp, damage)
                 entity.hp -= dealt
                 hits.add(entity to dealt)
@@ -301,7 +313,7 @@ class Player {
                     // Опыт — сразу, а золото с крипа падает монетой (её подбирают на месте)
                     gainXp(CombatRules.CREEP_XP_REWARD)
                 }
-                if (kind == CombatKind.COUNTER) break
+                if (hitKind == CombatKind.COUNTER) break
             }
         }
         return hits
@@ -401,6 +413,9 @@ class Player {
         isDead = saved.isDead
         respawnTimer = saved.respawnTimer
         respawnCount = saved.respawnCount
+        // Присед остальных приходит сервером; свой герой держит его сам, чтобы
+        // ввод не ждал ответа сети.
+        if (remote) isCrouching = saved.crouching
         if (!remote) syncServerManeuver(saved)
     }
 
