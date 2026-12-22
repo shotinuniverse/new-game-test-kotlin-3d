@@ -1382,14 +1382,14 @@ class GameWindow(
         val width = inset + vitalsW + mid + slotsW + rightInset
         val height = 114f
         val centeredX = ((w - width) / 2f).coerceAtLeast(12f)
-        val woundSpace = 96f
+        val woundSpace = 118f
         val x = kotlin.math.floor(if (!player.isDead && player.wounds.afflicted)
             centeredX.coerceAtLeast(woundSpace + 12f).coerceAtMost((w - width - 12f).coerceAtLeast(12f))
             else centeredX)
         val y = kotlin.math.floor(windowHeight - height - 28f)
         drawBrassPlate(x, y, width, height)
 
-        val woundSize = minOf(40f, ((x - 24f - 6f) / 2f).coerceAtLeast(0f))
+        val woundSize = minOf(50f, ((x - 24f - 6f) / 2f).coerceAtLeast(0f))
         val woundY = kotlin.math.floor(y + (height - woundSize) / 2f)
         if (!player.isDead && woundSize > 0f) {
             WoundHud.armIcon(player.wounds)?.let { key ->
