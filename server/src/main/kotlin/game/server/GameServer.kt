@@ -114,6 +114,9 @@ class GameController(private val world: GameWorld) {
                         ?: return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Unknown player"))
                     Handled.Snapshot(request.playerId)
                 }
+                is ClientCommand.Stance -> outcome(
+                    request.playerId, world.setStance(request.playerId, request.respawnCount, request.stance),
+                )
                 is ClientCommand.Snapshot -> {
                     world.refresh(request.playerId)
                         ?: return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Unknown player"))

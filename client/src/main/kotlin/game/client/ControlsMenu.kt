@@ -53,8 +53,8 @@ internal class ControlsMenu(val bindings: Controls) {
         val cancel = if (pending == null) "" else "   ·   Esc — отмена"
         text((error ?: instruction) + cancel, 24f, 56f, 16f, true)
         bindings.actions.entries.forEachIndexed { index, (id, name) ->
-            val left = 24f + (index / 14) * 414f
-            val top = 87f + (index % 14) * 31f
+            val left = 24f + (index / 15) * 414f
+            val top = 87f + (index % 15) * 31f
             if (row(left, top, 398f, pending == id)) {
                 pending = id
                 error = null
@@ -62,11 +62,11 @@ internal class ControlsMenu(val bindings: Controls) {
             text(name, left+12f, top+6f, 17f)
             text(if (pending == id) "..." else bindings.label(id), left+266f, top+6f, 16f, true)
         }
-        text("Esc — пауза и возврат     ·     Мышь — обзор     ·     Колесо — масштаб и прокрутка", 24f, 526f, 16f)
-        text("ЛКМ — выбор, поворот героя и сдвиг карты     ·     ПКМ — действия с предметом", 24f, 553f, 16f)
-        if (row(24f, 594f, 230f)) error = bindings.reset()
-        text("Сбросить назначения", 40f, 600f, 17f, true)
-        if (row(688f, 594f, 148f)) back()
-        text("Назад", 731f, 600f, 17f)
+        text("Esc — пауза и возврат     ·     Мышь — обзор     ·     Колесо — масштаб и прокрутка", 24f, 560f, 16f)
+        text("ЛКМ — выбор, поворот героя и сдвиг карты     ·     ПКМ — действия с предметом", 24f, 585f, 16f)
+        if (row(24f, 608f, 230f)) error = bindings.reset()
+        text("Сбросить назначения", 40f, 614f, 17f, true)
+        if (row(688f, 608f, 148f)) back()
+        text("Назад", 731f, 614f, 17f)
     }
 }

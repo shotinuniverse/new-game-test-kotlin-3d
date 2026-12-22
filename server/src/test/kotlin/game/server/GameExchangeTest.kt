@@ -21,6 +21,8 @@ import game.shared.Terrain
 import game.shared.Weapon
 import game.shared.WorldCollision
 import game.shared.StaminaRules
+import game.shared.CombatStance
+import game.shared.StanceRules
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -1725,6 +1727,77 @@ class GameExchangeTest {
         val landed = snapshot(exchange(GameProtocol.poseRequest(top, 3f, 0f, 4.4f, 0f))).self()
         assertTrue(landed.y < 0.1f, "Should land below the platform, y=${landed.y}")
         assertTrue(!WorldCollision.blocked(landed.x, landed.y, landed.z))
+    }
+
+    @Test
+    fun `combat stance is shared and charged without resetting sword recovery`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        val observer = joinCampObserver()
+        exchange(GameProtocol.swordWindupRequest(me, 0, 1, false))
+        val windup = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertEquals(StaminaRules.MAX - 20f, windup.stamina, 0.001f)
+        assertEquals(CombatStance.NEUTRAL, windup.stance)
+
+        clock.addAndGet(100_000_000L)
+        val aggressive = snapshot(exchange(GameProtocol.stanceRequest(me, 0, CombatStance.AGGRESSIVE))).self()
+        assertEquals(CombatStance.AGGRESSIVE, aggressive.stance)
+        assertEquals(StaminaRules.MAX - 20f - StanceRules.SWITCH_COST, aggressive.stamina, 0.001f)
+        // Стойка не сбрасывает начатый взмах и его восстановление.
+        assertEquals(windup.swordSwing, aggressive.swordSwing)
+        assertTrue(aggressive.swordSwingAge >= 0.1f, "swing age=${aggressive.swordSwingAge}")
+        val seen = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.single { it.id == me }
+        assertEquals(CombatStance.AGGRESSIVE, seen.stance)
+
+        // До отката смена отклоняется, стойка и запас сил не меняются.
+        refuse(GameProtocol.stanceRequest(me, 0, CombatStance.DEFENSIVE))
+        val refused = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertEquals(CombatStance.AGGRESSIVE, refused.stance)
+        assertEquals(aggressive.stamina, refused.stamina, 0.001f)
+
+        clock.addAndGet(StanceRules.nanos(StanceRules.SWITCH_COOLDOWN_SECONDS))
+        val defensive = snapshot(exchange(GameProtocol.stanceRequest(me, 0, CombatStance.DEFENSIVE))).self()
+        assertEquals(CombatStance.DEFENSIVE, defensive.stance)
+        assertEquals(aggressive.stamina - StanceRules.SWITCH_COST, defensive.stamina, 0.001f)
+        assertEquals(windup.swordSwing, defensive.swordSwing)
+        assertTrue(defensive.swordSwingAge > aggressive.swordSwingAge)
+        // Повтор той же стойки бесплатен и ничего не сбрасывает.
+        assertEquals(defensive.stamina, snapshot(exchange(GameProtocol.stanceRequest(me, 0, CombatStance.DEFENSIVE))).self().stamina, 0.001f)
+        // Чужой счётчик возрождений и нехватка сил не пропускают смену.
+        refuse(GameProtocol.stanceRequest(me, 1, CombatStance.NEUTRAL))
+        val exhausted = createAccount()
+        dbPlayers[exhausted.id] = exhausted.copy(x = 0f, z = 0f)
+        val tired = exhausted.id
+        snapshot(joinAs(tired))
+        repeat(5) {
+            exchange(GameProtocol.swordWindupRequest(tired, 0, 1, false))
+            clock.addAndGet(500_000_000L)
+        }
+        val empty = snapshot(exchange(GameProtocol.snapshotRequest(tired))).self()
+        assertTrue(empty.exhausted)
+        refuse(GameProtocol.stanceRequest(tired, 0, CombatStance.AGGRESSIVE))
+        assertEquals(CombatStance.NEUTRAL, snapshot(exchange(GameProtocol.snapshotRequest(tired))).self().stance)
+    }
+
+    @Test
+    fun `stance change does not reset pistol reload`() {
+        val account = createAccount(gold = 40)
+        joinAs(account.id)
+        enterShop(account.id)
+        assertEquals(1, snapshot(exchange("BUY ${account.id} 6")).inventory.size)
+        exchange(GameProtocol.equipRequest(account.id, Weapon.PISTOL))
+        clock.addAndGet(600_000_000L)
+        exchange(GameProtocol.fireRequest(account.id, 0f))
+        val reloading = snapshot(exchange(GameProtocol.reloadRequest(account.id))).self()
+        assertTrue(reloading.reloadSeconds > 0f)
+
+        clock.addAndGet(1_000_000_000L)
+        val midway = snapshot(exchange(GameProtocol.snapshotRequest(account.id))).self()
+        assertTrue(midway.reloadSeconds < reloading.reloadSeconds)
+        val switched = snapshot(exchange(GameProtocol.stanceRequest(account.id, 0, CombatStance.DEFENSIVE))).self()
+        assertEquals(CombatStance.DEFENSIVE, switched.stance)
+        assertEquals(Weapon.PISTOL, switched.weapon)
+        assertEquals(midway.reloadSeconds, switched.reloadSeconds, 0.001f)
+        assertTrue(switched.reloadSeconds > 0f)
     }
 
     @Test

@@ -11,6 +11,8 @@ import game.shared.WorldRules
 import game.shared.CombatKind
 import game.shared.CombatRules
 import game.shared.StaminaRules
+import game.shared.CombatStance
+import game.shared.StanceRules
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
@@ -53,6 +55,10 @@ class Player {
     var onGround: Boolean = false
     var blocking = false
     var isCrouching = false
+    /** Текущая стойка: в сети приходит из снимка, в одиночной игре меняется локально. */
+    var stance = CombatStance.NEUTRAL
+        private set
+    private var stanceReadyAt = 0f
 
     // HP и прогрессия (правила уровня в Leveling)
     var hp = Leveling.maxHp(1)
@@ -93,6 +99,25 @@ class Player {
 
     fun shotAnimation() { recoil = 1f }
     fun feet() = ShotPoint(position.x, position.y, position.z)
+
+    /** Локальная смена стойки для одиночной игры: те же цена и откат, что на сервере. */
+    fun switchStance(next: CombatStance): Boolean {
+        if (isDead || next == stance || simTime < stanceReadyAt) return false
+        if (!StaminaRules.canPay(stamina, exhausted, StanceRules.SWITCH_COST)) return false
+        stamina = (stamina - StanceRules.SWITCH_COST).coerceAtLeast(0f)
+        exhausted = stamina <= 0f
+        recoveryDelay = maxOf(recoveryDelay, StaminaRules.RECOVERY_DELAY_SECONDS)
+        predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
+        stanceReadyAt = simTime + StanceRules.SWITCH_COOLDOWN_SECONDS
+        stance = next
+        return true
+    }
+
+    /** Сброс временной боевой стойки при смерти и возрождении. */
+    fun resetStance() {
+        stance = CombatStance.NEUTRAL
+        stanceReadyAt = 0f
+    }
 
     internal val combo = SwordCombo()
     val attackCooldown get() = combo.cooldown
@@ -225,7 +250,7 @@ class Player {
         if (isDead || blocking) return emptyList()
 
         // Урон растёт с уровнем и от предметов (меч, кольцо)
-        val damage = CombatRules.meleeDamage(level, damageBonus, skillBonus, kind)
+        val damage = StanceRules.outgoingDamage(CombatRules.meleeDamage(level, damageBonus, skillBonus, kind), stance)
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -308,6 +333,7 @@ class Player {
     fun applyServerState(saved: PlayerSnapshot) {
         wardrobe = saved.wardrobe
         swordSkill = saved.swordSkill
+        stance = saved.stance
         equip(saved.weapon)
         pistolReloading = saved.reloadSeconds > 0f
         if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
@@ -317,6 +343,7 @@ class Player {
             onGround = false
             jumpQueued = false
             combo.reset()
+            stanceReadyAt = 0f
         }
         level = saved.level
         maxHp = saved.maxHp
@@ -426,7 +453,9 @@ class Player {
 
     /** Урон по игроку: защита гасит его, но удар всегда снимает хотя бы 1. Возвращает снятое. */
     fun takeDamage(raw: Int, extraDefense: Int = 0, absorb: (Int) -> Int = { 0 }): Int {
-        val reduced = CombatRules.mitigatedDamage(raw, defense + extraDefense, wardrobe.protection)
+        val reduced = StanceRules.incomingDamage(
+            CombatRules.mitigatedDamage(raw, defense + extraDefense, wardrobe.protection), stance,
+        )
         val dealt = minOf(hp, reduced - absorb(reduced))
         hp = maxOf(0, hp - dealt)
         return dealt
@@ -988,6 +1017,11 @@ class Player {
         if (animWeapon != Weapon.HOLSTERED && (animWeapon == Weapon.PISTOL || drawLeft > 0f)) {
             val progress = if (weapon == Weapon.HOLSTERED) drawLeft / Flintlock.DRAW_SECONDS else 1f - drawLeft / Flintlock.DRAW_SECONDS
             SkeletalAnimator.readyWeapon(model, animWeapon, progress, pistolReloading, recoil)
+        }
+        if (!isDead && weapon != Weapon.HOLSTERED) {
+            val freeArms = weaponReady && attackProgress <= 0.0001f && !blocking && parryLeft <= 0f &&
+                !pistolReloading && !dodging
+            SkeletalAnimator.stance(model, stance, freeArms)
         }
         // Уклонение читается и у своего героя, и у удалённого игрока: наклон,
         // присед и выставленная для равновесия рука не зависят от вида оружия.
