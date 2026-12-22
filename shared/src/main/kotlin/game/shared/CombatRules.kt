@@ -79,9 +79,13 @@ class SwordGuard(private val allowance: Long = 0L) {
     }
 
     /** Full absorption marks a parry even when armour reduced the hit to one point. */
-    fun absorb(damage: Int, yaw: Float, dx: Float, dz: Float, now: Long, windupAt: Long, progress: CharacterProgress): Int {
+    fun absorb(
+        damage: Int, yaw: Float, dx: Float, dz: Float, now: Long, windupAt: Long, progress: CharacterProgress,
+        stance: CombatStance = CombatStance.NEUTRAL,
+    ): Int {
         if (!held || !CombatRules.canBlock(progress) || !WorldRules.facingAttack(yaw, dx, dz)) return 0
-        return if (CombatRules.canParry(progress) && parry(now, windupAt)) damage else WorldRules.blockedDamage(damage)
+        return if (CombatRules.canParry(progress) && parry(now, windupAt)) damage
+        else WorldRules.blockedDamage(damage, stance)
     }
 
     private fun parry(now: Long, windupAt: Long): Boolean {

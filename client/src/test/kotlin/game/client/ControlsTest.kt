@@ -52,4 +52,26 @@ class ControlsTest {
         menu.back()
         assertFalse(menu.open)
     }
+
+    @Test fun stanceActionsHaveRebindableDefaults() {
+        val path = Files.createTempDirectory("controls").resolve("keys")
+        val keys = Controls(path)
+        assertEquals(GLFW_KEY_F1, keys.action(GLFW_KEY_F1))
+        assertEquals(GLFW_KEY_F2, keys.action(GLFW_KEY_F2))
+        assertEquals(GLFW_KEY_F3, keys.action(GLFW_KEY_F3))
+        assertTrue(keys.actions[GLFW_KEY_F1]!!.contains("натиск"))
+        assertTrue(keys.actions[GLFW_KEY_F2]!!.contains("оборона"))
+        assertTrue(keys.actions[GLFW_KEY_F3]!!.contains("равновесие"))
+        // Стойки переназначаются и не могут занять уже занятую клавишу.
+        assertNotNull(keys.assign(GLFW_KEY_F1, GLFW_KEY_F2))
+        assertNull(keys.assign(GLFW_KEY_F1, GLFW_KEY_H))
+        assertEquals(GLFW_KEY_F1, keys.action(GLFW_KEY_H))
+        assertEquals(GLFW_KEY_F1, Controls(path).action(GLFW_KEY_H))
+        // Все три действия остаются доступны в меню управления.
+        val menu = ControlsMenu(keys)
+        menu.show()
+        menu.layout(900f, 680f, 70f, 115f, true)
+        assertTrue(menu.capture(GLFW_KEY_Z))
+        assertEquals(GLFW_KEY_W, keys.action(GLFW_KEY_Z))
+    }
 }

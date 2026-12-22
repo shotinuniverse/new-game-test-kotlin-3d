@@ -97,6 +97,10 @@ internal class TerrainChunks {
         glEnd()
         glPopAttrib()
         shaders.end()
+        // Настил должен быть в буфере глубины до теней и ног персонажей.
+        // Раньше он рисовался в drawWater уже после актёров: тень писала глубину
+        // над досками и оставляла под героем квадратный «провал» с фоном.
+        drawPier()
     }
 
     fun dispose() {
@@ -164,7 +168,6 @@ internal class TerrainChunks {
 
     private val lake = WaterSurface()
     fun drawWater(time: Float, camera: Vector3f) {
-        drawPier()
         shaders.use("water",time,camera)
         glTexCoord2f(0f,0f)
         lake.draw(time, camera)

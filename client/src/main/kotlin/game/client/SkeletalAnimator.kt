@@ -2,6 +2,7 @@ package game.client
 
 import game.shared.Weapon
 import game.shared.WorldRules
+import game.shared.CombatStance
 import kotlin.math.sin
 
 object SkeletalAnimator {
@@ -15,6 +16,63 @@ object SkeletalAnimator {
         model.blade.animRot.set(0.14f,0.42f,0f)
         model.leftArm.animRot.set(-0.35f,0.12f,0.08f)
         model.leftElbow.animRot.x = -1.5f
+    }
+
+    /**
+     * Заметная разница боевых стоек поверх обычной ходьбы и стойки с оружием.
+     * [freeArms] разрешает менять руки, только когда их не занимает взмах, блок,
+     * перезарядка или парирование; корпус и ноги читаются всегда.
+     */
+    fun stance(model: SkeletalModel, stance: CombatStance, freeArms: Boolean) {
+        when (stance) {
+            CombatStance.NEUTRAL -> Unit
+            CombatStance.AGGRESSIVE -> {
+                // Корпус подаётся вперёд, вес на передней ноге, свободная рука раскрыта.
+                model.root.animPos.y -= 0.035f
+                model.root.animPos.z += 0.055f
+                model.spine.animRot.x += 0.15f
+                model.head.animRot.x -= 0.11f
+                model.leftLeg.animRot.x -= 0.12f
+                model.leftKnee.animRot.x += 0.18f
+                model.rightLeg.animRot.x += 0.12f
+                model.rightKnee.animRot.x += 0.16f
+                model.leftFoot.animRot.x -= 0.10f
+                model.rightFoot.animRot.x -= 0.10f
+                model.leftArm.animRot.z += 0.16f
+                if (freeArms) {
+                    model.leftArm.animRot.x -= 0.58f
+                    model.leftElbow.animRot.x -= 0.55f
+                    model.rightArm.animRot.x -= 0.30f
+                    model.elbow.animRot.x += 0.48f
+                    model.wrist.animRot.x += 0.24f
+                    model.blade.animRot.x -= 0.28f
+                    model.blade.animRot.y -= 0.22f
+                }
+            }
+            CombatStance.DEFENSIVE -> {
+                // Ниже цент тяжести, корпус развёрнут боком, клинок поднят к груди.
+                model.root.animPos.y -= 0.08f
+                model.spine.animRot.x += 0.06f
+                model.spine.animRot.y -= 0.27f
+                model.head.animRot.y += 0.25f
+                model.leftLeg.animRot.x -= 0.19f
+                model.leftKnee.animRot.x += 0.30f
+                model.leftFoot.animRot.x -= 0.15f
+                model.rightLeg.animRot.x += 0.17f
+                model.rightKnee.animRot.x += 0.26f
+                model.rightFoot.animRot.x -= 0.15f
+                model.leftArm.animRot.z -= 0.10f
+                if (freeArms) {
+                    model.leftArm.animRot.x -= 0.72f
+                    model.leftElbow.animRot.x -= 0.88f
+                    model.rightArm.animRot.x -= 0.25f
+                    model.elbow.animRot.x -= 0.34f
+                    model.wrist.animRot.x += 0.30f
+                    model.blade.animRot.x += 0.26f
+                    model.blade.animRot.y += 0.18f
+                }
+            }
+        }
     }
 
     sealed class State {

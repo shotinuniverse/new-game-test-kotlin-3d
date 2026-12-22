@@ -170,6 +170,28 @@ class GameProtocolTest {
     }
 
     @Test
+    fun `combat stance travels in snapshots and commands`() {
+        val aggressive = PlayerSnapshot(1, 0f, 0f, 0f, 0f, stance = CombatStance.AGGRESSIVE)
+        val defensive = PlayerSnapshot(2, 0f, 0f, 0f, 0f, isDead = true, stance = CombatStance.DEFENSIVE)
+        val neutral = PlayerSnapshot(3, 0f, 0f, 0f, 0f)
+        val parsed = GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(aggressive, defensive, neutral))))
+        assertEquals(listOf(CombatStance.AGGRESSIVE, CombatStance.DEFENSIVE, CombatStance.NEUTRAL), parsed.players.map { it.stance })
+        // Снимок без строки G читается как нейтральная стойка.
+        val legacy = GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n1 0 0 0 0").players.single()
+        assertEquals(CombatStance.NEUTRAL, legacy.stance)
+
+        assertEquals(
+            ClientCommand.Stance(7, 2, CombatStance.DEFENSIVE),
+            GameProtocol.parseRequest(GameProtocol.stanceRequest(7, 2, CombatStance.DEFENSIVE)),
+        )
+        assertEquals("STANCE 7 0 AGGRESSIVE", GameProtocol.stanceRequest(7, 0, CombatStance.AGGRESSIVE))
+        assertEquals(null, GameProtocol.parseRequest("STANCE 7 0"))
+        assertEquals(null, GameProtocol.parseRequest("STANCE 7 -1 AGGRESSIVE"))
+        assertEquals(null, GameProtocol.parseRequest("STANCE 7 0 FENCING"))
+        assertEquals(null, GameProtocol.parseRequest("STANCE 7 0 AGGRESSIVE extra"))
+    }
+
+    @Test
     fun `pose sprint and block flags parse together and separately`() {
         fun parsed(blocking: Boolean, sprinting: Boolean) =
             GameProtocol.parseRequest(GameProtocol.poseRequest(7, 1f, 2f, 3f, 0.5f, 2, blocking, sprinting))

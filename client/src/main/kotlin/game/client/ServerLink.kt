@@ -128,6 +128,14 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         actions.offer(Action(GameProtocol.dodgeRequest(selfId, respawnCount, forward, strafe), respawnCount))
     }
 
+    /** Просит сервер сменить стойку. Итог придёт строкой G в следующем снимке. */
+    fun stance(respawnCount: Int, stance: game.shared.CombatStance) {
+        enqueue(Action(
+            GameProtocol.stanceRequest(selfId, respawnCount, stance), respawnCount,
+            failureNote = "Смена стойки сейчас недоступна",
+        ))
+    }
+
     fun interact(targetId: Long, respawnCount: Int) {
         enqueue(Action(GameProtocol.interactRequest(selfId, targetId), respawnCount))
     }

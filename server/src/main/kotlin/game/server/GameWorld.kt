@@ -42,6 +42,8 @@ import game.shared.WorldRules
 import game.shared.CombatRules
 import game.shared.AdventureRules
 import game.shared.StaminaRules
+import game.shared.CombatStance
+import game.shared.StanceRules
 import game.shared.Weapon
 import game.shared.Flintlock
 import game.shared.ShotPoint
@@ -431,6 +433,34 @@ class GameWorld(
         return snapshot(playerId)
     }
 
+    /**
+     * Смена боевой стойки. Стоит выносливости и имеет короткий откат, но намеренно
+     * не трогает замах, восстановление удара, перезарядку и оружие: стойка не может
+     * служить способом сбросить чужое состояние или вернуть потраченные силы.
+     */
+    fun setStance(playerId: Long, respawnCount: Int, stance: CombatStance): Outcome {
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Игрок не найден")
+        val now = clock()
+        updateStamina(player, now)
+        if (player.isDead) return Outcome.Refused("Дождитесь возрождения")
+        if (respawnCount != player.respawnCount) return Outcome.Refused("Устаревшая жизнь персонажа")
+        if (stance == player.stance) return Outcome.Ok(snapshot(playerId))
+        if (!StanceRules.canSwitch(player.stamina, player.exhausted, now, player.stanceReadyAt))
+            return Outcome.Refused("На смену стойки пока не хватает сил")
+        player.stamina = (player.stamina - StanceRules.SWITCH_COST).coerceAtLeast(0f)
+        if (player.stamina <= 0f) {
+            player.stamina = 0f
+            player.exhausted = true
+        }
+        // Только продлеваем задержку восстановления, никогда не сокращаем её.
+        player.recoveryReadyAt = maxOf(
+            player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
+        )
+        player.stance = stance
+        player.stanceReadyAt = StanceRules.readyAt(now)
+        return Outcome.Ok(snapshot(playerId))
+    }
+
     /** Восстановление и одышка идут по часам сервера, пока игрок в мире. */
     private fun updateStamina(player: SimPlayer, now: Long) {
         val from = player.staminaAt
@@ -538,8 +568,11 @@ class GameWorld(
         if (attacker.lastHitSwingSerial == attacker.swingSerial) return
         val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
         val kind = CombatRules.swordHit(attacker.progress, counter)
-        val power = CombatRules.meleeDamage(
-            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), kind,
+        val power = StanceRules.outgoingDamage(
+            CombatRules.meleeDamage(
+                attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), kind,
+            ),
+            attacker.swingStance,
         )
         attacker.pendingAttackAt = null
         attacker.pendingAttackTargetId = null
@@ -590,6 +623,7 @@ class GameWorld(
             cancelSwordSwing(attacker)
             attacker.swingSerial++
             attacker.lastSwingAt = now
+            attacker.swingStance = attacker.stance
             attacker.swingStartsAtWindup = false
             attacker.swingStage = 1
             attacker.swingLinked = false
@@ -632,6 +666,7 @@ class GameWorld(
         player.swingSerial++
         player.paidSwingSerial = player.swingSerial
         player.lastSwingAt = now
+        player.swingStance = player.stance
         player.swingStartsAtWindup = true
         player.swingStage = stage
         player.swingLinked = linked
@@ -708,7 +743,8 @@ class GameWorld(
         saveProgress(player.copy(pistolLoaded = false))
         player.pistolLoaded = false
         startShot(player.feet(), player.yaw, pitch,
-            Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)), player)
+            Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)),
+            player, player.stance)
         return Outcome.Ok(snapshot(id))
     }
 
@@ -729,10 +765,13 @@ class GameWorld(
         }
     }
 
-    private fun startShot(feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, shooter: SimPlayer?) {
+    private fun startShot(
+        feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, shooter: SimPlayer?,
+        stance: CombatStance = CombatStance.NEUTRAL,
+    ) {
         val muzzle = Flintlock.muzzle(feet)
         townResidents.shot(muzzle, clock())
-        bullets += FlyingShot(Flintlock.fire(muzzle, yaw, pitch, spread), shooter)
+        bullets += FlyingShot(Flintlock.fire(muzzle, yaw, pitch, spread), shooter, stance)
         for (observer in players.values) {
             if (observer.feet().distanceSquared(muzzle) < 28f * 28f)
                 record(observer, CombatKind.SHOT, 0, muzzle.x, muzzle.y, muzzle.z)
@@ -761,7 +800,7 @@ class GameWorld(
                 players[id]?.takeUnless { it.isDead }?.let { hurtPlayer(it, damage, now) }
             } else {
                 creeps.firstOrNull { it.slot.id == id && !it.isDead }?.let {
-                    hitCreep(it, owner, damage, Skill.PISTOLS, now)
+                    hitCreep(it, owner, StanceRules.outgoingDamage(damage, shot.stance), Skill.PISTOLS, now)
                 }
             }
         }
@@ -1153,10 +1192,13 @@ class GameWorld(
                 if (target == null || !guard.hostile ||
                     distanceTo(target,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) >= 1.7f * 1.7f ||
                     !guard.navigation.canReach(guard.x,guard.z,target.x,target.z)) continue
-                val damage = CombatRules.mitigatedDamage(15, itemBonuses(target.id).defense, target.wardrobe.protection)
+                val damage = StanceRules.incomingDamage(
+                    CombatRules.mitigatedDamage(15, itemBonuses(target.id).defense, target.wardrobe.protection),
+                    target.stance,
+                )
                 val blocked = if (target.blocking(now))
                     target.guard.absorb(damage, target.yaw, guard.x-target.x, guard.z-target.z,
-                        now, strikeAt - 250_000_000L, target.progress) else 0
+                        now, strikeAt - 250_000_000L, target.progress, target.stance) else 0
                 if (blocked > 0) {
                     val parried = blocked == damage
                     broadcastCombat(target, CombatEvent(++nextCombatEvent,
@@ -1271,11 +1313,15 @@ class GameWorld(
     }
 
     private fun damagePlayer(player: SimPlayer, creep: SimCreep, now: Long, heavy: Boolean, windupAt: Long) {
-        val damage = CombatRules.mitigatedDamage(
-            CombatRules.creepHitDamage(heavy), itemBonuses(player.id).defense, player.wardrobe.protection,
+        val damage = StanceRules.incomingDamage(
+            CombatRules.mitigatedDamage(
+                CombatRules.creepHitDamage(heavy), itemBonuses(player.id).defense, player.wardrobe.protection,
+            ),
+            player.stance,
         )
         val blocked = if (!heavy && player.blocking(now))
-            player.guard.absorb(damage, player.yaw, creep.x-player.x, creep.z-player.z, now, windupAt, player.progress) else 0
+            player.guard.absorb(damage, player.yaw, creep.x-player.x, creep.z-player.z, now, windupAt,
+                player.progress, player.stance) else 0
         if (blocked > 0) {
             val parried = blocked == damage
             val event = CombatEvent(
@@ -1294,8 +1340,9 @@ class GameWorld(
     }
 
     private fun hurtPlayer(player: SimPlayer, power: Int, now: Long, mitigated: Boolean = false) {
-        val damage = if (mitigated) power else CombatRules.mitigatedDamage(
-            power, itemBonuses(player.id).defense, player.wardrobe.protection,
+        val damage = if (mitigated) power else StanceRules.incomingDamage(
+            CombatRules.mitigatedDamage(power, itemBonuses(player.id).defense, player.wardrobe.protection),
+            player.stance,
         )
         val dealt = minOf(player.hp, damage)
         if (dealt == 0) return
@@ -1312,6 +1359,9 @@ class GameWorld(
             player.dodgeStartedAt = null
             player.stamina = StaminaRules.MAX
             player.exhausted = false
+            player.stance = CombatStance.NEUTRAL
+            player.stanceReadyAt = Long.MIN_VALUE
+            player.swingStance = CombatStance.NEUTRAL
             player.staminaAt = now
             player.recoveryReadyAt = Long.MIN_VALUE
             player.diedAt = now
@@ -1350,6 +1400,9 @@ class GameWorld(
                 player.weaponReadyAt = Long.MIN_VALUE
                 player.stamina = StaminaRules.MAX
                 player.exhausted = false
+                player.stance = CombatStance.NEUTRAL
+                player.stanceReadyAt = Long.MIN_VALUE
+                player.swingStance = CombatStance.NEUTRAL
                 player.staminaAt = now
                 player.recoveryReadyAt = Long.MIN_VALUE
                 player.lastMovedAt = now - IDLE_AFTER_NANOS
@@ -1810,6 +1863,7 @@ class GameWorld(
                     ?.takeIf { it >= 0f && it < StaminaRules.DODGE_SECONDS } ?: -1f,
                 dodgeDirX = player.dodgeDirX,
                 dodgeDirZ = player.dodgeDirZ,
+                stance = player.stance,
             )
         },
         entities = creeps.map { creep ->
@@ -1844,7 +1898,9 @@ class GameWorld(
     )
     }
 
-    private data class FlyingShot(val projectile: Flintlock.Projectile, val owner: SimPlayer?)
+    private data class FlyingShot(
+        val projectile: Flintlock.Projectile, val owner: SimPlayer?, val stance: CombatStance = CombatStance.NEUTRAL,
+    )
 
     private data class ProgressWrite(
         val id: Long,
@@ -1938,6 +1994,10 @@ class GameWorld(
         var counterAt: Long? = null,
         var guardAt: Long? = null,
         val guard: SwordGuard = SwordGuard(CombatRules.NETWORK_ALLOWANCE),
+        var stance: CombatStance = CombatStance.NEUTRAL,
+        var stanceReadyAt: Long = Long.MIN_VALUE,
+        /** Стойка, в которой начат текущий взмах: удар не меняет множитель на лету. */
+        var swingStance: CombatStance = CombatStance.NEUTRAL,
         var laboratory: Int = 0,
         var bellQuest: Int = 0,
         var weapon: Weapon = Weapon.SWORD,

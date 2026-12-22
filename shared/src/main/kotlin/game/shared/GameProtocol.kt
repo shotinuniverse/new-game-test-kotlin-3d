@@ -38,6 +38,8 @@ data class PlayerSnapshot(
     val dodgeAge: Float = -1f,
     val dodgeDirX: Float = 0f,
     val dodgeDirZ: Float = 0f,
+    /** Боевая стойка героя. Сервер — источник истины, клиент только отображает её. */
+    val stance: CombatStance = CombatStance.NEUTRAL,
 )
 
 data class EntitySnapshot(
@@ -75,10 +77,11 @@ object WorldRules {
         return forward >= 0.5f * kotlin.math.sqrt(dx*dx + dz*dz)
     }
 
-    fun blockedDamage(damage: Int, yaw: Float, dx: Float, dz: Float): Int =
-        if (facingAttack(yaw, dx, dz)) blockedDamage(damage) else 0
+    fun blockedDamage(damage: Int, yaw: Float, dx: Float, dz: Float, stance: CombatStance = CombatStance.NEUTRAL): Int =
+        if (facingAttack(yaw, dx, dz)) blockedDamage(damage, stance) else 0
 
-    internal fun blockedDamage(damage: Int) = damage * 3 / 4
+    internal fun blockedDamage(damage: Int, stance: CombatStance = CombatStance.NEUTRAL) =
+        StanceRules.blockedDamage(damage, stance)
 
     const val INTERACTION_RANGE = 3f
 
@@ -145,6 +148,10 @@ sealed class ClientCommand {
     data class Dodge(
         override val playerId: Long, val respawnCount: Int, val forward: Int = 0, val strafe: Int = 0,
     ) : OfPlayer()
+    /** Сменить боевую стойку. Цену, откат и допустимость проверяет сервер. */
+    data class Stance(
+        override val playerId: Long, val respawnCount: Int, val stance: CombatStance,
+    ) : OfPlayer()
     /**
      * Купить товар у торговца.
      * [requestKey] делает повтор того же запроса бесплатным: ответ мог потеряться.
@@ -173,8 +180,8 @@ object GameProtocol {
      * Версия текстового протокола. Меняется вместе с раскладкой снимка или команд:
      * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
      */
-    // Version 3: server-owned stamina and dodge state plus shared town residents on every client.
-    const val VERSION = 3
+    // Version 4: server-owned combat stance (STANCE command and G snapshot line).
+    const val VERSION = 4
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
     const val VERSION_HEADER = "X-Game-Protocol"
@@ -233,6 +240,8 @@ object GameProtocol {
         require(forward in -1..1 && strafe in -1..1) { "Dodge axes must be -1, 0, or 1" }
         return "DODGE $playerId $respawnCount $forward $strafe"
     }
+    fun stanceRequest(playerId: Long, respawnCount: Int, stance: CombatStance): String =
+        "STANCE $playerId $respawnCount ${stance.name}"
 
     fun buyRequest(playerId: Long, itemId: Long, requestKey: String? = null): String =
         if (requestKey == null) "BUY $playerId $itemId" else "BUY $playerId $itemId $requestKey"
@@ -290,6 +299,13 @@ object GameProtocol {
                 val forward = axis(parts[3]) ?: return null
                 val strafe = axis(parts[4]) ?: return null
                 ClientCommand.Dodge(id, life, forward, strafe)
+            }
+            "STANCE" -> {
+                if (parts.size != 4) return null
+                val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val life = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                val stance = CombatStance.entries.firstOrNull { it.name == parts[3] } ?: return null
+                ClientCommand.Stance(id, life, stance)
             }
             "BUY" -> parseBuy(parts)
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
@@ -388,6 +404,7 @@ object GameProtocol {
             append("\nM ${actor.id} ${format(actor.stamina)} ${if (actor.exhausted) 1 else 0} " +
                 "${actor.dodgeSerial} ${format(actor.dodgeAge)} ${format(actor.dodgeDirX)} ${format(actor.dodgeDirZ)}")
         }
+        for (actor in snapshot.players) append("\nG ${actor.id} ${actor.stance.name}")
         for (entity in snapshot.entities) {
             append('\n')
             append("E")
@@ -478,6 +495,7 @@ object GameProtocol {
         var worldTimeMillis: Long? = null
         val combat = mutableListOf<CombatEvent>()
         val maneuvers = mutableMapOf<Long, Maneuver>()
+        val stances = mutableMapOf<Long, CombatStance>()
         for (line in lines.drop(2)) {
             val parts = line.split(' ')
             if (parts.firstOrNull() == "D") {
@@ -563,6 +581,12 @@ object GameProtocol {
                     dirX = coordinate(parts[6]) ?: error("Bad dodge direction: $line"),
                     dirZ = coordinate(parts[7]) ?: error("Bad dodge direction: $line"),
                 )
+            } else if (parts.firstOrNull() == "G") {
+                // Стойка: G id название. Старый снимок без строки читается как нейтральная.
+                require(parts.size == 3) { "Bad stance line: $line" }
+                val stance = CombatStance.entries.firstOrNull { it.name == parts[2] }
+                    ?: error("Unknown combat stance: $line")
+                stances[parts[1].toLong()] = stance
             } else {
                 // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount [wardrobe]]]]
                 require(parts.size >= 5) { "Bad player line: $line" }
@@ -613,6 +637,7 @@ object GameProtocol {
                     dodgeDirZ = maneuver.dirZ,
                 )
             }
+            stances[actor.id]?.let { stance -> updated = updated.copy(stance = stance) }
             updated
         }
         return WorldSnapshot(selfId, armed, entities, shop, inventory, chests, adventure, combat, progress, projectiles,

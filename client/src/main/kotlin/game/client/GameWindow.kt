@@ -29,6 +29,8 @@ import game.shared.WorldCollision
 import game.shared.WorldSnapshot
 import game.shared.WorldRules
 import game.shared.CombatRules
+import game.shared.CombatStance
+import game.shared.StanceRules
 import game.shared.AdventureRules
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -385,6 +387,9 @@ class GameWindow(
                         GLFW_KEY_R -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) reloadPistol()
                         GLFW_KEY_X -> if (action == GLFW_PRESS && uiMode == UiMode.NONE && !player.isDead) selectWeapon(Weapon.HOLSTERED)
                         GLFW_KEY_Q -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) requestDodge()
+                        GLFW_KEY_F1 -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) selectStance(CombatStance.AGGRESSIVE)
+                        GLFW_KEY_F2 -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) selectStance(CombatStance.DEFENSIVE)
+                        GLFW_KEY_F3 -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) selectStance(CombatStance.NEUTRAL)
                         in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
                             val slot = key - GLFW_KEY_1
                             if (uiMode == UiMode.SHOP) {
@@ -598,6 +603,7 @@ class GameWindow(
                         localReload = 0f
                         player.pistolReloading = false
                         player.equip(Weapon.SWORD)
+                        player.resetStance()
                         offlineRespawn = player.respawnCount
                     }
                     updateOfflineCombat(dt)
@@ -820,6 +826,24 @@ class GameWindow(
     }
 
     /**
+     * Смена стойки. В сети цену и откат проверяет сервер, а клиент покажет её
+     * после подтверждения снимком; в одиночной игре действуют те же общие правила.
+     */
+    private fun selectStance(stance: CombatStance) {
+        if (player.isDead) return
+        if (player.stance == stance) {
+            showNotice("Стойка уже: ${stance.title}", 1.5f)
+            return
+        }
+        if (link != null) {
+            link.stance(player.respawnCount, stance)
+            return
+        }
+        if (player.switchStance(stance)) showNotice("Стойка: ${stance.title}", 1.8f)
+        else showNotice("На смену стойки пока не хватает сил", 1.8f)
+    }
+
+    /**
      * Уклонение отзывчивое, но не самовольное: локальный прогноз запускает рывок,
      * а сервер получает ту же команду с осями ввода и yaw из ближайшего POSE.
      * Если сервер откажет, снимок без новой серии откатит прогноз в [Player].
@@ -889,7 +913,7 @@ class GameWindow(
             } else {
                 val target = entities[id.toInt()]
                 if (target.isDead) continue
-                val dealt = minOf(damage, target.hp)
+                val dealt = minOf(StanceRules.outgoingDamage(damage, player.stance), target.hp)
                 target.hp -= dealt
                 recordLocal(CombatKind.HIT, dealt, impact.point.x, impact.point.y, impact.point.z)
                 if (target.hp == 0) {
@@ -948,7 +972,8 @@ class GameWindow(
             if (damage > 0) {
                 val taken = player.takeDamage(damage) { reduced ->
                     val blocked = if (player.blocking && !entity.guardian) offlineGuard.absorb(reduced, player.yaw,
-                        entity.position.x-player.position.x, entity.position.z-player.position.z, now, entity.windupAt, offlineProgress) else 0
+                        entity.position.x-player.position.x, entity.position.z-player.position.z, now, entity.windupAt,
+                        offlineProgress, player.stance) else 0
                     if (blocked > 0) {
                         if (blocked == reduced) {
                             if (CombatRules.canCounter(offlineProgress)) counterTime = CombatRules.COUNTER_SECONDS
@@ -1166,6 +1191,14 @@ class GameWindow(
             uiCentered(w,prompt,h-162f,18f,1f,0.86f,0.53f)
         }
         if (player.blocking && !player.isDead) Ui.text("БЛОК", 22f, vitalsBottom-162f, 17f, 1f, 0.82f, 0.43f)
+        if (!player.isDead && uiMode == UiMode.NONE && player.weapon != Weapon.HOLSTERED) {
+            val tone = when (player.stance) {
+                CombatStance.AGGRESSIVE -> floatArrayOf(0.95f, 0.55f, 0.32f)
+                CombatStance.DEFENSIVE -> floatArrayOf(0.55f, 0.76f, 0.86f)
+                CombatStance.NEUTRAL -> floatArrayOf(0.88f, 0.82f, 0.66f)
+            }
+            Ui.text("Стойка: ${player.stance.title}", 22f, vitalsBottom - 186f, 17f, tone[0], tone[1], tone[2])
+        }
         if (progression != null) {
             if (!player.isDead && uiMode == UiMode.NONE) {
                 AdventureHud.tracker(progression, w, characterProgress?.attributePoints(player.level))

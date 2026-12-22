@@ -16,6 +16,7 @@ internal class Controls(private val path: Path = Path.of(System.getProperty("use
         GLFW_KEY_SPACE to "Прыжок", GLFW_KEY_LEFT_SHIFT to "Бег", GLFW_KEY_C to "Присесть",
         GLFW_KEY_E to "Взаимодействие", GLFW_KEY_Q to "Уклонение", ATTACK to "Атака / выстрел", BLOCK to "Блок",
         GLFW_KEY_R to "Перезарядка", GLFW_KEY_X to "Убрать оружие", GLFW_KEY_F11 to "Полный экран",
+        GLFW_KEY_F1 to "Стойка: натиск", GLFW_KEY_F2 to "Стойка: оборона", GLFW_KEY_F3 to "Стойка: равновесие",
         GLFW_KEY_I to "Инвентарь", GLFW_KEY_K to "Атрибуты", GLFW_KEY_J to "Журнал", GLFW_KEY_M to "Карта",
         GLFW_KEY_1 to "Меч / покупка 1", GLFW_KEY_2 to "Пистолет / покупка 2",
     ).apply { for (n in 3..8) put(GLFW_KEY_0 + n, "Покупка $n") }
