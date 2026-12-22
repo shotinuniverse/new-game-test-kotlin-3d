@@ -1436,8 +1436,14 @@ class GameWindow(
             val selected = (i == 0 && player.weapon == Weapon.SWORD) || (i == 1 && player.weapon == Weapon.PISTOL)
             if (selected) Ui.frame(sx - 2f, slotsY - 2f, slot + 4f, slot + 4f, 0.86f, 0.68f, 0.32f, 1f, 2f)
             when (i) {
-                0 -> drawHotbarIcon("hotbar-saber", sx, slotsY, slot)
-                1 -> drawHotbarIcon("hotbar-pistol", sx, slotsY, slot)
+                0 -> {
+                    drawHotbarIcon("hotbar-saber", sx, slotsY, slot)
+                    DurabilityHud.drawFrame(sx, slotsY, slot, swordDurability, GameItems.SWORD)
+                }
+                1 -> {
+                    drawHotbarIcon("hotbar-pistol", sx, slotsY, slot)
+                    DurabilityHud.drawFrame(sx, slotsY, slot, pistolDurability, GameItems.PISTOL)
+                }
             }
         }
 
