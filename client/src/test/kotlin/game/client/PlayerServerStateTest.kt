@@ -46,4 +46,18 @@ class PlayerServerStateTest {
         assertEquals(0f, player.velocity.y)
         assertEquals(100, player.hp)
     }
+
+    @Test
+    fun `server wounds stay on the local player until the snapshot clears them`() {
+        val player = Player()
+        player.adopt(serverSays().copy(legWound = 18f, armWound = 7f, legBleed = 11f, legBleedRate = 0.6f))
+        assertEquals(18f, player.wounds.legSeconds)
+        assertEquals(7f, player.wounds.armSeconds)
+        assertEquals(11f, player.wounds.legBleedSeconds)
+        assertEquals(0.6f, player.wounds.legBleedRate)
+        player.applyServerState(serverSays())
+        assertEquals(0f, player.wounds.legSeconds)
+        assertEquals(0f, player.wounds.armSeconds)
+        assertEquals(0f, player.wounds.legBleedSeconds)
+    }
 }
