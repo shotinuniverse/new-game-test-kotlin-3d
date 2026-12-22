@@ -854,17 +854,47 @@ class Player {
 
     /** Мягкое тёмное пятно чуть выше поверхности под ногами персонажа. */
     private fun drawShadow() {
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        glColor4f(0f, 0f, 0f, 0.3f)
-        val s = 0.35f
-        glBegin(GL_QUADS)
-        glVertex3f(-s, 0.02f, -s)
-        glVertex3f(s, 0.02f, -s)
-        glVertex3f(s, 0.02f, s)
-        glVertex3f(-s, 0.02f, s)
-        glEnd()
-        glDisable(GL_BLEND)
+        // Тень не должна писать в глубину: настил причала рисуется в terrain.draw
+        // до персонажей, иначе квадрат тени перекрывает доски и в них остаётся
+        // «дыра» с фоном. Заодно изолируем состояние от текстур и тумана сцены.
+        glPushAttrib(GL_ENABLE_BIT or GL_COLOR_BUFFER_BIT or GL_CURRENT_BIT or GL_DEPTH_BUFFER_BIT)
+        try {
+            glDisable(GL_TEXTURE_2D)
+            glDisable(GL_ALPHA_TEST)
+            glDisable(GL_FOG)
+            glDisable(GL_LIGHTING)
+            glDisable(GL_CULL_FACE)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glDepthMask(false)
+
+            val rx = 0.38f
+            val rz = 0.30f
+            val strength = 0.38f
+            val radii = floatArrayOf(0f, 0.35f, 0.62f, 0.82f, 1f)
+            val steps = 24
+            fun alpha(r: Float): Float {
+                val falloff = 1f - r * r
+                return strength * falloff * falloff
+            }
+            for (ring in 0 until radii.lastIndex) {
+                val inner = radii[ring]
+                val outer = radii[ring + 1]
+                glBegin(GL_TRIANGLE_STRIP)
+                for (i in 0..steps) {
+                    val angle = i.toFloat() * 2f * kotlin.math.PI.toFloat() / steps
+                    val dx = kotlin.math.cos(angle)
+                    val dz = kotlin.math.sin(angle)
+                    glColor4f(0f, 0f, 0f, alpha(inner))
+                    glVertex3f(dx * rx * inner, 0.02f, dz * rz * inner)
+                    glColor4f(0f, 0f, 0f, alpha(outer))
+                    glVertex3f(dx * rx * outer, 0.02f, dz * rz * outer)
+                }
+                glEnd()
+            }
+        } finally {
+            glPopAttrib()
+        }
     }
 
     /** Полоски HP и опыта, число уровня над головой; повёрнуты к камере, чтобы читаться с любого ракурса. */
