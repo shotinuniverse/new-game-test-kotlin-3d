@@ -244,4 +244,36 @@ class GameProtocolTest {
         assertEquals(null, GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 UNKNOWN"))
         assertEquals(null, GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 BLOCK+BLOCK"))
     }
+
+    @Test
+    fun `weapon durability travels in snapshots and repair commands`() {
+        val hero = PlayerSnapshot(
+            1, 0f, 0f, 0f, 0f, swordDurability = 63, pistolDurability = 0,
+        )
+        val sword = InventoryEntry(7, 2, durability = 42)
+        val parsed = GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(
+            WorldSnapshot(1, listOf(hero), inventory = listOf(sword)),
+        ))
+        assertEquals(63, parsed.players.single().swordDurability)
+        assertEquals(0, parsed.players.single().pistolDurability)
+        assertEquals(listOf(sword), parsed.inventory)
+
+        // Старый снимок без прочности читается как целое оружие.
+        val legacy = GameProtocol.parseSnapshot(
+            "V ${GameProtocol.VERSION}\n1\n1 0 0 0 0\nI 7 2\nW 1 SWORD 1 0.0000",
+        )
+        assertEquals(listOf(InventoryEntry(7, 2, Durability.MAX)), legacy.inventory)
+        assertEquals(Durability.MAX, legacy.players.single().swordDurability)
+        assertEquals(Durability.MAX, legacy.players.single().pistolDurability)
+
+        assertEquals(ClientCommand.Repair(7, invId = 5), GameProtocol.parseRequest("REPAIR 7 5"))
+        assertEquals(ClientCommand.Repair(7, weapon = Weapon.SWORD),
+            GameProtocol.parseRequest(GameProtocol.repairGearRequest(7, Weapon.SWORD)))
+        assertEquals(ClientCommand.Repair(7, weapon = Weapon.PISTOL),
+            GameProtocol.parseRequest(GameProtocol.repairGearRequest(7, Weapon.PISTOL)))
+        assertEquals("REPAIR 7 5", GameProtocol.repairRequest(7, 5))
+        assertEquals(null, GameProtocol.parseRequest("REPAIR 7 0"))
+        assertEquals(null, GameProtocol.parseRequest("REPAIR 7 HOLSTERED"))
+        assertEquals(null, GameProtocol.parseRequest("REPAIR 7"))
+    }
 }

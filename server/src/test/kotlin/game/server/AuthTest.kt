@@ -211,6 +211,7 @@ class AuthTest {
         when (method) {
             "save" -> args!![0] as Inventory
             "deleteById" -> Unit
+            "updateDurability" -> 1
             "findByPlayerId" -> emptyList<Inventory>()
             else -> error("$method is not stubbed")
         }

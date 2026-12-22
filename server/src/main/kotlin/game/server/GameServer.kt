@@ -151,6 +151,9 @@ class GameController(private val world: GameWorld) {
                 is ClientCommand.Use -> outcome(request.playerId, world.use(request.playerId, request.invId))
                 is ClientCommand.Sell -> outcome(request.playerId, world.sell(request.playerId, request.invId))
                 is ClientCommand.Drop -> outcome(request.playerId, world.drop(request.playerId, request.invId))
+                is ClientCommand.Repair -> outcome(
+                    request.playerId, world.repair(request.playerId, request.invId, request.weapon),
+                )
                 is ClientCommand.Leave -> {
                     if (!world.leave(request.playerId)) {
                         return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Unknown player"))
@@ -168,7 +171,8 @@ class GameController(private val world: GameWorld) {
             is Handled.Snapshot -> {
                 // Предмет в ответе должен получить настоящий id: клиент сразу шлёт USE/SELL/DROP
                 if (request is ClientCommand.Buy || request is ClientCommand.Use ||
-                    request is ClientCommand.Sell || request is ClientCommand.Drop
+                    request is ClientCommand.Sell || request is ClientCommand.Drop ||
+                    request is ClientCommand.Repair
                 ) {
                     world.awaitPersistence((request as ClientCommand.OfPlayer).playerId)
                 }

@@ -254,11 +254,18 @@ class Player {
      * Выполняет атаку по ближайшим крипам.
      * Возвращает список нанесённого урона по каждому крипy.
      */
-    internal fun attack(entities: List<CombatEntity>, kind: CombatKind = CombatKind.HIT, skillBonus: Int = 0): List<Pair<CombatEntity, Int>> {
+    internal fun attack(
+        entities: List<CombatEntity>,
+        kind: CombatKind = CombatKind.HIT,
+        skillBonus: Int = 0,
+        weaponFactor: Float = 1f,
+    ): List<Pair<CombatEntity, Int>> {
         if (isDead || blocking) return emptyList()
 
         // Урон растёт с уровнем и от предметов (меч, кольцо)
-        val damage = StanceRules.outgoingDamage(CombatRules.meleeDamage(level, damageBonus, skillBonus, kind), stance)
+        val raw = CombatRules.meleeDamage(level, damageBonus, skillBonus, kind)
+        val scaled = if (weaponFactor >= 1f) raw else maxOf(1, (raw * weaponFactor).toInt())
+        val damage = StanceRules.outgoingDamage(scaled, stance)
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {

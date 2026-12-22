@@ -48,6 +48,9 @@ data class PlayerSnapshot(
     val armBleed: Float = 0f,
     val legBleedRate: Float = 0f,
     val armBleedRate: Float = 0f,
+    /** Прочность собственных клинка и пистолета героя. */
+    val swordDurability: Int = Durability.MAX,
+    val pistolDurability: Int = Durability.MAX,
 ) {
     val wounds: Wounds get() = Wounds(legWound, armWound, legBleed, armBleed, legBleedRate, armBleedRate)
 }
@@ -106,8 +109,12 @@ data class ShopEntry(val itemId: Long, val type: String, val name: String, val p
     val sellPrice: Int get() = GameItems.sellPrice(price)
 }
 
-/** Предмет в инвентаре игрока: строка инвентаря в базе и id товара из каталога. */
-data class InventoryEntry(val invId: Long, val itemId: Long)
+/** Предмет в инвентаре игрока: строка инвентаря в базе, id товара и прочность экземпляра. */
+data class InventoryEntry(
+    val invId: Long,
+    val itemId: Long,
+    val durability: Int = Durability.MAX,
+)
 
 data class WorldSnapshot(
     val selfId: Long,
@@ -173,6 +180,12 @@ sealed class ClientCommand {
     data class Sell(override val playerId: Long, val invId: Long) : OfPlayer()
     /** Выбросить предмет без возврата золота. */
     data class Drop(override val playerId: Long, val invId: Long) : OfPlayer()
+    /** Починить оружие у мастера: конкретный предмет инвентаря или собственное оружие героя. */
+    data class Repair(
+        override val playerId: Long,
+        val invId: Long? = null,
+        val weapon: Weapon? = null,
+    ) : OfPlayer()
     data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
     data class Equip(override val playerId: Long, val weapon: Weapon) : OfPlayer()
     data class Reload(override val playerId: Long) : OfPlayer()
@@ -190,8 +203,8 @@ object GameProtocol {
      * Версия текстового протокола. Меняется вместе с раскладкой снимка или команд:
      * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
      */
-    // Version 7: bleed timers and rates on the N snapshot line.
-    const val VERSION = 7
+    // Version 8: weapon durability on I and W snapshot lines, plus REPAIR commands.
+    const val VERSION = 8
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
     const val VERSION_HEADER = "X-Game-Protocol"
@@ -262,6 +275,11 @@ object GameProtocol {
 
     fun dropRequest(playerId: Long, invId: Long): String = "DROP $playerId $invId"
 
+    fun repairRequest(playerId: Long, invId: Long): String = "REPAIR $playerId $invId"
+
+    fun repairGearRequest(playerId: Long, weapon: Weapon): String =
+        "REPAIR $playerId ${weapon.name}"
+
     fun equipRequest(id: Long, weapon: Weapon) = "EQUIP $id ${weapon.name}"
     fun reloadRequest(id: Long) = "RELOAD $id"
     fun fireRequest(id: Long, pitch: Float) = "FIRE $id ${format(pitch)}"
@@ -321,6 +339,13 @@ object GameProtocol {
             "USE" -> twoIds(parts) { id, arg -> ClientCommand.Use(id, arg) }
             "SELL" -> twoIds(parts) { id, arg -> ClientCommand.Sell(id, arg) }
             "DROP" -> twoIds(parts) { id, arg -> ClientCommand.Drop(id, arg) }
+            "REPAIR" -> {
+                if (parts.size != 3) return null
+                val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val weapon = Weapon.entries.firstOrNull { it.name == parts[2] && it != Weapon.HOLSTERED }
+                if (weapon != null) ClientCommand.Repair(id, weapon = weapon)
+                else parts[2].toLongOrNull()?.takeIf { it != 0L }?.let { ClientCommand.Repair(id, invId = it) }
+            }
             "DRESS" -> {
                 if (parts.size != 3) return null
                 val code = parts[2].toIntOrNull()?.takeIf { Wardrobe.valid(it) } ?: return null
@@ -470,9 +495,13 @@ object GameProtocol {
             append(entry.invId)
             append(' ')
             append(entry.itemId)
+            append(' ')
+            append(Durability.clamp(entry.durability))
         }
         for (actor in snapshot.players) {
-            append("\nW ${actor.id} ${actor.weapon.name} ${if (actor.pistolLoaded) 1 else 0} ${format(actor.reloadSeconds)}")
+            append("\nW ${actor.id} ${actor.weapon.name} ${if (actor.pistolLoaded) 1 else 0} " +
+                "${format(actor.reloadSeconds)} ${Durability.clamp(actor.swordDurability)} " +
+                "${Durability.clamp(actor.pistolDurability)}")
         }
         for ((previous, point) in snapshot.projectiles) {
             append("\nT")
@@ -506,7 +535,7 @@ object GameProtocol {
         val shop = mutableListOf<ShopEntry>()
         val inventory = mutableListOf<InventoryEntry>()
         var adventure: AdventureSnapshot? = null
-        val gear = mutableMapOf<Long, Triple<Weapon, Boolean, Float>>()
+        val gear = mutableMapOf<Long, Gear>()
         val projectiles = mutableListOf<ProjectileView>()
         var progress: CharacterProgress? = null
         var worldTimeMillis: Long? = null
@@ -534,8 +563,13 @@ object GameProtocol {
                     parts[7].toFloat(), parts[8].toFloat(), parts[9].toFloat(),
                     tag.getOrNull(1)?.toLong(), tag.getOrNull(2)?.toLong())
             } else if (parts.firstOrNull() == "W") {
-                require(parts.size == 5) { "Bad weapon state" }
-                gear[parts[1].toLong()] = Triple(Weapon.valueOf(parts[2]), parts[3] == "1", parts[4].toFloat())
+                require(parts.size in 5..7) { "Bad weapon state" }
+                val sword = parts.getOrNull(5)?.toIntOrNull() ?: Durability.MAX
+                val pistol = parts.getOrNull(6)?.toIntOrNull() ?: Durability.MAX
+                gear[parts[1].toLong()] = Gear(
+                    Weapon.valueOf(parts[2]), parts[3] == "1", parts[4].toFloat(),
+                    Durability.clamp(sword), Durability.clamp(pistol),
+                )
             } else if (parts.firstOrNull() == "T") {
                 require(parts.size == 7) { "Bad projectile line" }
                 projectiles += ProjectileView(
@@ -578,9 +612,12 @@ object GameProtocol {
                     )
                 )
             } else if (parts.firstOrNull() == "I") {
-                // Инвентарь: I строкаИнвентаря itemId
-                require(parts.size >= 3) { "Bad inventory line: $line" }
-                inventory.add(InventoryEntry(parts[1].toLong(), parts[2].toLong()))
+                // Инвентарь: I строкаИнвентаря itemId [прочность]
+                require(parts.size in 3..4) { "Bad inventory line: $line" }
+                val durability = if (parts.size == 4) {
+                    parts[3].toIntOrNull()?.let(Durability::clamp) ?: error("Bad inventory durability: $line")
+                } else Durability.MAX
+                inventory.add(InventoryEntry(parts[1].toLong(), parts[2].toLong(), durability))
             } else if (parts.firstOrNull() == "M") {
                 // Состояние манёвра: M id выносливость одышка серия возраст dx dz
                 require(parts.size == 8) { "Bad maneuver line: $line" }
@@ -651,8 +688,11 @@ object GameProtocol {
         }
         val armed = players.map { actor ->
             var updated = actor
-            gear[actor.id]?.let { (weapon, loaded, reload) ->
-                updated = updated.copy(weapon = weapon, pistolLoaded = loaded, reloadSeconds = reload)
+            gear[actor.id]?.let {
+                updated = updated.copy(
+                    weapon = it.weapon, pistolLoaded = it.loaded, reloadSeconds = it.reload,
+                    swordDurability = it.swordDurability, pistolDurability = it.pistolDurability,
+                )
             }
             maneuvers[actor.id]?.let { maneuver ->
                 updated = updated.copy(
@@ -750,5 +790,13 @@ object GameProtocol {
 
     private data class Maneuver(
         val stamina: Float, val exhausted: Boolean, val serial: Long, val age: Float, val dirX: Float, val dirZ: Float,
+    )
+
+    private data class Gear(
+        val weapon: Weapon,
+        val loaded: Boolean,
+        val reload: Float,
+        val swordDurability: Int,
+        val pistolDurability: Int,
     )
 }

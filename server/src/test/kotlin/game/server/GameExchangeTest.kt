@@ -25,6 +25,7 @@ import game.shared.CombatStance
 import game.shared.StanceRules
 import game.shared.WoundKind
 import game.shared.WoundRules
+import game.shared.Durability
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -1213,6 +1214,125 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `weapon wear lowers damage and item and gear durability survive restart`() {
+        val me = joinWithProgress(hp = 100, gold = 400)
+        enterShop(me)
+        val bought = snapshot(exchange(GameProtocol.buyRequest(me, 2)))
+        val invId = bought.inventory.single().invId
+        assertEquals(Durability.MAX, bought.inventory.single().durability)
+
+        // Возвращаемся на стартовую площадку, откуда есть прямой путь к лагерю.
+        exchange(GameProtocol.leaveRequest(me))
+        dbPlayers[me] = dbPlayers.getValue(me).copy(x = 0f, y = 0f, z = 0f)
+        snapshot(joinAs(me))
+        walkIntoAttackRange(me)
+        val creep = snapshot(exchange(GameProtocol.snapshotRequest(me))).entities.single { it.id == 1000L }
+        world.locked {
+            world.setGearDurabilityForTest(me, sword = 50, pistol = 50)
+            world.setItemDurabilityForTest(me, invId, 50)
+        }
+        val hit = snapshot(exchange(GameProtocol.attackRequest(me, creep.id)))
+        // 25 базового урона + 8 за поношенный меч = 33; свой клинок на 50 ед. даёт 33 * 0.85 = 28.
+        assertEquals(52, hit.entities.single { it.id == 1000L }.hp)
+        val worn = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        assertEquals(49, worn.players.single { it.id == me }.swordDurability)
+        assertEquals(49, worn.inventory.single().durability)
+
+        exchange(GameProtocol.leaveRequest(me))
+        world.awaitPersistence()
+        val joined = snapshot(joinAs(me))
+        assertEquals(49, joined.players.single { it.id == me }.swordDurability)
+        assertEquals(49, joined.inventory.single().durability)
+        world.discardMemoryForTest()
+        val crashed = snapshot(joinAs(me))
+        assertEquals(49, crashed.players.single { it.id == me }.swordDurability)
+        assertEquals(49, crashed.inventory.single().durability)
+    }
+
+    @Test
+    fun `repair and sale respect per instance durability and master proximity`() {
+        val me = joinWithProgress(gold = 500)
+        enterShop(me)
+        val first = snapshot(exchange(GameProtocol.buyRequest(me, 2))).inventory.single().invId
+        val second = snapshot(exchange(GameProtocol.buyRequest(me, 2))).inventory.single { it.invId != first }.invId
+        assertEquals(200, snapshot(exchange(GameProtocol.snapshotRequest(me))).self().gold)
+        world.locked { world.setItemDurabilityForTest(me, first, 30) }
+
+        // Вдали от мастера и продажа, и ремонт отклоняются.
+        approach(me, GameItems.MERCHANT_X, 0f, 36f)
+        refuse(GameProtocol.repairRequest(me, first))
+        refuse(GameProtocol.sellRequest(me, first))
+
+        enterShop(me)
+        // 75 * 30 / 100 = 23 золота за повреждённый экземпляр.
+        val sold = snapshot(exchange(GameProtocol.sellRequest(me, first)))
+        assertEquals(223, sold.players.single { it.id == me }.gold)
+        assertEquals(listOf(second), sold.inventory.map { it.invId })
+        assertEquals(Durability.MAX, sold.inventory.single().durability)
+
+        world.locked { world.setItemDurabilityForTest(me, second, 60) }
+        val repaired = snapshot(exchange(GameProtocol.repairRequest(me, second)))
+        // ceil(40 * 150 / 200) = 30 золота за ремонт.
+        assertEquals(193, repaired.players.single { it.id == me }.gold)
+        assertEquals(Durability.MAX, repaired.inventory.single().durability)
+        refuse(GameProtocol.repairRequest(me, second))
+
+        exchange(GameProtocol.leaveRequest(me))
+        world.awaitPersistence()
+        val joined = snapshot(joinAs(me))
+        assertEquals(Durability.MAX, joined.inventory.single().durability)
+        assertEquals(193, joined.players.single { it.id == me }.gold)
+        world.discardMemoryForTest()
+        assertEquals(Durability.MAX, snapshot(joinAs(me)).inventory.single().durability)
+        val dropped = snapshot(exchange(GameProtocol.dropRequest(me, second)))
+        assertTrue(dropped.inventory.isEmpty())
+        assertEquals(193, dropped.players.single { it.id == me }.gold)
+    }
+
+    @Test
+    fun `gear wear repair and broken weapons persist on the server`() {
+        val account = createAccount(gold = 300, hp = 100)
+        dbPlayers[account.id] = account.copy(swordDurability = 50, pistolDurability = 4)
+        val me = account.id
+        val joined = snapshot(joinAs(me))
+        assertEquals(50, joined.players.single { it.id == me }.swordDurability)
+        assertEquals(4, joined.players.single { it.id == me }.pistolDurability)
+
+        enterShop(me)
+        val sword = snapshot(exchange(GameProtocol.repairGearRequest(me, Weapon.SWORD)))
+        assertEquals(Durability.MAX, sword.players.single { it.id == me }.swordDurability)
+        assertEquals(262, sword.players.single { it.id == me }.gold)
+
+        exchange("EQUIP $me PISTOL")
+        clock.addAndGet(600_000_000L)
+        val shot = snapshot(exchange("FIRE $me 0"))
+        assertEquals(2, shot.players.single { it.id == me }.pistolDurability)
+        assertTrue(shot.projectiles.isNotEmpty())
+        val pistol = snapshot(exchange(GameProtocol.repairGearRequest(me, Weapon.PISTOL)))
+        assertEquals(Durability.MAX, pistol.players.single { it.id == me }.pistolDurability)
+        assertEquals(203, pistol.players.single { it.id == me }.gold)
+
+        world.locked { world.setGearDurabilityForTest(me, sword = 0, pistol = 0) }
+        refuse("ATTACK $me")
+
+        val fresh = joinWithProgress(hp = 100)
+        world.locked { world.setGearDurabilityForTest(fresh, sword = 0, pistol = 0) }
+        exchange("EQUIP $fresh PISTOL")
+        clock.addAndGet(600_000_000L)
+        refuse("FIRE $fresh 0")
+
+        exchange(GameProtocol.leaveRequest(me))
+        world.awaitPersistence()
+        val rejoined = snapshot(joinAs(me)).players.single { it.id == me }
+        assertEquals(0, rejoined.swordDurability)
+        assertEquals(0, rejoined.pistolDurability)
+        world.discardMemoryForTest()
+        val crashed = snapshot(joinAs(me)).players.single { it.id == me }
+        assertEquals(0, crashed.swordDurability)
+        assertEquals(0, crashed.pistolDurability)
+    }
+
+    @Test
     fun `the same purchase key charges once and survives a crash`() {
         val me = joinWithProgress(gold = 200)
         enterShop(me)
@@ -2208,6 +2328,13 @@ class GameExchangeTest {
             "deleteById" -> {
                 dbInventory.remove(args!![0] as Long)
                 Unit
+            }
+            "updateDurability" -> {
+                val id = args!![0] as Long
+                val durability = args[1] as Int
+                val row = dbInventory[id] ?: return@stub 0
+                dbInventory[id] = row.copy(durability = durability)
+                1
             }
             "findByPlayerId" -> dbInventory.values.filter { it.playerId == args!![0] as Long }
             else -> error("$method is not stubbed: ${args?.contentToString()}")

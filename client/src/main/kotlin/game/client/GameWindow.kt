@@ -33,6 +33,7 @@ import game.shared.CombatStance
 import game.shared.StanceRules
 import game.shared.WoundRules
 import game.shared.Wounds
+import game.shared.Durability
 import game.shared.AdventureRules
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -126,11 +127,15 @@ class GameWindow(
     private val offlineGuard = SwordGuard()
     private var combatNanos = 0L
     private var counterTime = 0f
-    private data class LocalShot(val projectile: Flintlock.Projectile, val hostile: Boolean)
+    private data class LocalShot(
+        val projectile: Flintlock.Projectile, val hostile: Boolean, val damageFactor: Float = 1f,
+    )
     private val localShots = mutableListOf<LocalShot>()
     private var localLoaded = true
     private var localAmmo = 0
     private var localReload = 0f
+    private var offlineSwordDurability = Durability.MAX
+    private var offlinePistolDurability = Durability.MAX
     private val offlineShop = listOf(ShopEntry(0, GameItems.PISTOL_AMMO, "Пуля для пистолета", Flintlock.AMMO_PRICE))
     private val shopCatalog get() = link?.snapshot?.shop ?: offlineShop
     private val loaded get() = selfSnapshot?.pistolLoaded ?: localLoaded
@@ -155,6 +160,8 @@ class GameWindow(
     private val selfSnapshot get() = lastServerSnapshot?.let { frame ->
         frame.players.firstOrNull { it.id == frame.selfId }
     }
+    private val swordDurability get() = selfSnapshot?.swordDurability ?: offlineSwordDurability
+    private val pistolDurability get() = selfSnapshot?.pistolDurability ?: offlinePistolDurability
     private val bellStage get() = selfSnapshot?.bellQuest ?: localBell
     private val labStage get() = selfSnapshot?.laboratory ?: localLaboratory
 
@@ -532,10 +539,12 @@ class GameWindow(
                 player.swordSkill = characterProgress?.skillLevel(Skill.ONE_HANDED) ?: 0
                 val wasBlocking = player.blocking
                 player.blocking = canFight && player.weapon == Weapon.SWORD && player.weaponReady &&
+                    !Durability.isBroken(swordDurability) &&
                     characterProgress?.let(CombatRules::canBlock) == true && bindings.blockHeld(window)
                 if (!canFight) attacking = false
                 if (player.isDead) player.combo.reset()
-                else if (!canFight || player.blocking || !player.weaponReady || player.weapon != Weapon.SWORD) {
+                else if (!canFight || player.blocking || !player.weaponReady || player.weapon != Weapon.SWORD ||
+                    Durability.isBroken(swordDurability)) {
                     player.combo.cancel()
                     player.combo.advance(dt)
                 } else {
@@ -824,14 +833,22 @@ class GameWindow(
     }
 
     private fun attackOffline() {
+        if (Durability.isBroken(offlineSwordDurability)) {
+            showNotice("Клинок сломан — нужен ремонт у мастера")
+            return
+        }
         if (!WoundRules.swordHits(player.wounds, kotlin.random.Random.nextFloat())) {
             player.pulseWoundedArm()
             showNotice("Удар сорвался: раненая рука не слушается")
             return
         }
         val kind = CombatRules.swordHit(offlineProgress, counterTime > 0f)
-        val hits = player.attack(entities, kind, offlineProgress.meleeDamageBonus())
-        if (hits.isNotEmpty()) counterTime = 0f
+        val hits = player.attack(entities, kind, offlineProgress.meleeDamageBonus(),
+            weaponFactor = Durability.factor(offlineSwordDurability))
+        if (hits.isNotEmpty()) {
+            counterTime = 0f
+            offlineSwordDurability = Durability.wear(offlineSwordDurability, Durability.SWORD_HIT_WEAR)
+        }
         for ((entity, damage) in hits) {
             val target = entity.position
             recordLocal(kind, damage, target.x, target.y + 0.85f, target.z)
@@ -902,6 +919,10 @@ class GameWindow(
 
     private fun firePistol() {
         if (!player.weaponReady || reloadLeft > 0f) return
+        if (Durability.isBroken(pistolDurability)) {
+            showNotice("Пистолет сломан — нужен ремонт у мастера")
+            return
+        }
         if (!loaded) {
             showNotice("Пистолет пуст")
             return
@@ -911,18 +932,22 @@ class GameWindow(
         if (link != null) link.firePistol(pitch)
         else {
             localLoaded = false
+            val factor = Durability.factor(offlinePistolDurability)
             val spread = WoundRules.pistolSpread(
                 Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), offlineProgress.skillLevel(Skill.PISTOLS)),
                 player.wounds,
-            )
-            makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false)
+            ) * Durability.spreadMultiplier(offlinePistolDurability)
+            offlinePistolDurability = Durability.wear(offlinePistolDurability, Durability.PISTOL_SHOT_WEAR)
+            makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false, damageFactor = factor)
             player.shotAnimation()
         }
     }
 
-    private fun makeLocalShot(feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, hostile: Boolean) {
+    private fun makeLocalShot(
+        feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, hostile: Boolean, damageFactor: Float = 1f,
+    ) {
         val origin = Flintlock.muzzle(feet)
-        localShots += LocalShot(Flintlock.fire(origin, yaw, pitch, spread), hostile)
+        localShots += LocalShot(Flintlock.fire(origin, yaw, pitch, spread), hostile, damageFactor)
         recordLocal(CombatKind.SHOT, 0, origin.x, origin.y, origin.z)
         residents.reactToShot(System.currentTimeMillis()/1000.0,origin.x,origin.y,origin.z)
     }
@@ -940,7 +965,7 @@ class GameWindow(
             val impact = shot.projectile.advance(dt, if (shot.hostile) playerTarget else targets) ?: continue
             shots.remove()
             val id = impact.targetId ?: continue
-            val damage = Flintlock.damage(impact.elapsed, shot.hostile)
+            val damage = maxOf(1, (Flintlock.damage(impact.elapsed, shot.hostile) * shot.damageFactor).toInt())
             if (shot.hostile) {
                 if (!player.isDead) hurtOfflinePlayer(player.takeDamage(damage))
             } else {
@@ -1022,6 +1047,7 @@ class GameWindow(
                         entity.position.x-player.position.x, entity.position.z-player.position.z, now, entity.windupAt,
                         offlineProgress, player.stance) else 0
                     if (blocked > 0) {
+                        offlineSwordDurability = Durability.wear(offlineSwordDurability, Durability.PARRY_WEAR)
                         if (blocked == reduced) {
                             if (CombatRules.canCounter(offlineProgress)) counterTime = CombatRules.COUNTER_SECONDS
                             player.parryAnimation()
@@ -1197,7 +1223,8 @@ class GameWindow(
                 dressing.draw(w,h,cursorX,cursorY,player,lastServerSnapshot, {
                     player.wardrobe = it
                     link?.dress(it)
-                }, ::closeUi, characterProgress, navigate = ::navigateNotebook) { x,y,width,height,item,action ->
+                }, ::closeUi, characterProgress, navigate = ::navigateNotebook,
+                    swordDurability = swordDurability, pistolDurability = pistolDurability) { x,y,width,height,item,action ->
                     val rect = UiRect(x,y,x+width,y+height,action)
                     uiRects += rect
                     if (item != null) inventoryRows += rect to item
@@ -1420,7 +1447,8 @@ class GameWindow(
                 loaded -> "Заряжен 1/1"
                 else -> "Пуст 0/1"
             }
-            uiCentered(w, "$status   ·   Пули $spareRounds", y - 20f, 13f, 0.88f, 0.80f, 0.68f)
+            uiCentered(w, "$status   ·   Пули $spareRounds   ·   Прочность $pistolDurability/100",
+                y - 20f, 13f, 0.88f, 0.80f, 0.68f)
         }
     }
 
@@ -1613,6 +1641,33 @@ class GameWindow(
     private fun dropItem(invId: Long) =
         inventoryAction(invId, GameProtocol::dropRequest, "Предмет выброшен", "Не удалось выбросить предмет")
 
+    private fun repairItem(invId: Long) =
+        inventoryAction(invId, GameProtocol::repairRequest, "Оружие починено", "Не удалось починить предмет")
+
+    private fun repairGear(weapon: Weapon) {
+        val current = if (weapon == Weapon.SWORD) swordDurability else pistolDurability
+        if (current >= Durability.MAX) {
+            showNotice("Оружие уже исправно", 2f)
+            return
+        }
+        val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
+        val cost = Durability.repairCost(current, basePrice)
+        if (player.gold < cost) {
+            showNotice("Не хватает золота", 2f)
+            return
+        }
+        val done = if (weapon == Weapon.SWORD) "Меч починен" else "Пистолет починен"
+        if (link != null) {
+            val queued = link.offer(GameProtocol.repairGearRequest(link.selfId, weapon), done, "Ремонт недоступен")
+            if (!queued) showNotice("Не удалось отправить запрос", 2f)
+        } else {
+            player.gold -= cost
+            if (weapon == Weapon.SWORD) offlineSwordDurability = Durability.MAX
+            else offlinePistolDurability = Durability.MAX
+            showNotice(done)
+        }
+    }
+
     /** Левый клик: пункт меню или панель; клик мимо меню закрывает его. */
     private fun handleUiClick() {
         if (menu != null) {
@@ -1640,6 +1695,13 @@ class GameWindow(
             options += MenuOption("Прочитать") { useItem(invId) }
         } else if (GameItems.isConsumable(type)) {
             options += MenuOption("Использовать") { useItem(invId) }
+        }
+        val entry = shopEntryOf(invId)
+        val durability = link?.snapshot?.inventory?.find { it.invId == invId }?.durability ?: Durability.MAX
+        if (GameItems.isWeapon(type) && durability < Durability.MAX &&
+            GameItems.isNearMerchant(player.position.x, player.position.z)) {
+            val cost = Durability.repairCost(durability, entry?.price ?: 0)
+            options += MenuOption("Починить (+$cost золота)") { repairItem(invId) }
         }
         val sellPrice = shopEntryOf(invId)?.sellPrice ?: 0
         options += MenuOption("Продать (+$sellPrice золота)") { sellItem(invId) }
@@ -1675,8 +1737,8 @@ class GameWindow(
     /** Панель лавки: каталог с ценами; покупка — кликом или клавишами 1–8. */
     private fun drawShop(w: Float, h: Float) {
         val width = 350f
-        val height = minOf(558f, h)
-        val rowHeight = minOf(55f, ((height - 140f) / shopCatalog.size.coerceAtLeast(1)).coerceAtLeast(32f))
+        val height = minOf(620f, h)
+        val rowHeight = minOf(55f, ((height - 230f) / shopCatalog.size.coerceAtLeast(1)).coerceAtLeast(32f))
         val x = w - width - 20f
         val y = ((h - height) / 2f).coerceAtLeast(0f)
         displayMessage?.let { text ->
@@ -1707,8 +1769,33 @@ class GameWindow(
             uiRects += UiRect(x + 10f, rowY, x + width - 10f, rowY + rowHeight - 4f) { buyByIndex(index) }
         }
 
-        val hintsY = y + 76f + shop.size * rowHeight + 4f
-        adventure?.let { Ui.text(AdventureHud.objectiveText(it), x + 16f, hintsY + 24f, 16f, 1f, 0.84f, 0.45f) }
+        val repairY = y + 76f + shop.size * rowHeight + 8f
+        Ui.text("Мастерская", x + 16f, repairY, 16f, 1f, 0.84f, 0f)
+        val buttonY = repairY + 24f
+        val buttonW = (width - 32f) / 2f
+        listOf(Weapon.SWORD to swordDurability, Weapon.PISTOL to pistolDurability)
+            .forEachIndexed { index, (weapon, current) ->
+                val bx = x + 14f + index * (buttonW + 4f)
+                val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
+                val cost = Durability.repairCost(current, basePrice)
+                Ui.rect(bx, buttonY, buttonW, 44f, 0.12f, 0.16f, 0.23f, 0.95f)
+                Ui.frame(bx, buttonY, buttonW, 44f, 0.35f, 0.3f, 0.15f, 0.9f)
+                val label = (if (weapon == Weapon.SWORD) "Меч" else "Пистолет") + " $current/100 · " +
+                    Durability.condition(current).title
+                Ui.text(label, bx + 7f, buttonY + 4f,
+                    minOf(13f, (buttonW - 14f) / Ui.textWidth(label, 1f).coerceAtLeast(1f)),
+                    0.95f, 0.85f, 0.65f)
+                val action = if (current < Durability.MAX) "Починить +$cost золота" else "Исправно"
+                Ui.text(action, bx + 7f, buttonY + 24f,
+                    minOf(13f, (buttonW - 14f) / Ui.textWidth(action, 1f).coerceAtLeast(1f)),
+                    if (current < Durability.MAX) 1f else 0.55f,
+                    if (current < Durability.MAX) 0.84f else 0.6f,
+                    if (current < Durability.MAX) 0.1f else 0.55f)
+                uiRects += UiRect(bx, buttonY, bx + buttonW, buttonY + 44f) { repairGear(weapon) }
+            }
+        adventure?.let {
+            Ui.text(AdventureHud.objectiveText(it), x + 16f, buttonY + 52f, 15f, 1f, 0.84f, 0.45f)
+        }
     }
 
 
