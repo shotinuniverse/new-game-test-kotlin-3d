@@ -85,18 +85,18 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
 
     fun reportPose(
         x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(),
-        blocking: Boolean = false, sprinting: Boolean = false,
+        blocking: Boolean = false, sprinting: Boolean = false, crouching: Boolean = false,
     ): WorldSnapshot {
-        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount, blocking, sprinting))
+        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount, blocking, sprinting, crouching))
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
     fun setPose(
         x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int,
-        blocking: Boolean = false, sprinting: Boolean = false,
+        blocking: Boolean = false, sprinting: Boolean = false, crouching: Boolean = false,
     ) {
-        pose.set(Pose(x, y, z, yaw, respawnCount, blocking, sprinting))
+        pose.set(Pose(x, y, z, yaw, respawnCount, blocking, sprinting, crouching))
     }
 
     fun equipWeapon(weapon: game.shared.Weapon) {
@@ -249,7 +249,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         if (currentPose == lastSentPose && (!currentPose.blocking || now - sentAt < 200_000_000L)) return false
         reportPose(
             currentPose.x, currentPose.y, currentPose.z, currentPose.yaw,
-            currentPose.respawnCount, currentPose.blocking, currentPose.sprinting,
+            currentPose.respawnCount, currentPose.blocking, currentPose.sprinting, currentPose.crouching,
         )
         sentAt = now
         lastSentPose = currentPose
@@ -346,6 +346,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     private data class Pose(
         val x: Float, val y: Float, val z: Float, val yaw: Float,
         val respawnCount: Int, val blocking: Boolean, val sprinting: Boolean,
+        val crouching: Boolean = false,
     )
     private data class Action(
         val request: String,

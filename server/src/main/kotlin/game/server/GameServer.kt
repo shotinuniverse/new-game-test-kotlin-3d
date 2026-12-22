@@ -104,7 +104,7 @@ class GameController(private val world: GameWorld) {
                 is ClientCommand.Pose -> {
                     world.setPose(
                         request.playerId, request.x, request.y, request.z, request.yaw, request.respawnCount,
-                        request.blocking, request.sprinting,
+                        request.blocking, request.sprinting, request.crouching,
                     )
                         ?: return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Unknown player"))
                     Handled.Snapshot(request.playerId)

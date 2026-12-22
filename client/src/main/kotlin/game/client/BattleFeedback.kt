@@ -26,6 +26,7 @@ internal data class CombatSoundCue(val source: String, val gain: Float)
 
 internal fun combatSoundCue(kind: CombatKind): CombatSoundCue? = when (kind) {
     CombatKind.HIT, CombatKind.CRITICAL, CombatKind.COUNTER -> CombatSoundCue("hitting with a sword.wav", 0.25f)
+    CombatKind.BACKSTAB -> CombatSoundCue("hitting with a sword.wav", 0.4f)
     CombatKind.PARRY -> CombatSoundCue("parrying a blow.wav", 0.5f)
     CombatKind.ABSORBED -> CombatSoundCue("sword_block.wav", 0.5f)
     CombatKind.HEAL -> CombatSoundCue(SynthSfx.POTION, 0.9f)
@@ -149,7 +150,7 @@ internal class BattleFeedback {
                 glTranslatef(event.x, event.y + 0.25f + elapsed * 0.6f, event.z)
                 glRotatef(Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
                 glColor4f(color.r, color.g, color.b, (1.2f - elapsed).coerceIn(0f, 1f))
-                val px = if (event.kind == CombatKind.CRITICAL) 0.045f else 0.034f
+                val px = if (event.kind == CombatKind.CRITICAL || event.kind == CombatKind.BACKSTAB) 0.045f else 0.034f
                 PixelFont.draw(value, -PixelFont.width(value, px) / 2f, 0f, px)
                 glPopMatrix()
             }
@@ -332,6 +333,7 @@ internal class BattleFeedback {
 
     private fun color(kind: CombatKind) = when (kind) {
         CombatKind.HURT, CombatKind.CRITICAL -> TerrainColor(1f, 0.36f, 0.31f)
+        CombatKind.BACKSTAB -> TerrainColor(1f, 0.72f, 0.28f)
         CombatKind.HEAL -> TerrainColor(0.34f, 0.95f, 0.50f)
         CombatKind.PARRY -> TerrainColor(1f, 0.8f, 0.3f)
         CombatKind.ABSORBED -> TerrainColor(0.70f, 0.74f, 0.80f)
@@ -352,6 +354,7 @@ internal class BattleFeedback {
         CombatKind.MISFIRE -> "Осечка"
         CombatKind.SHOT_HIT -> "Попадание"
         CombatKind.MISS -> "Срыв"
+        CombatKind.BACKSTAB -> "Скрытая атака"
     }
 }
 
@@ -393,6 +396,7 @@ private object BattleSound {
         if (!available) return
         val hz = when (kind) {
             CombatKind.HIT, CombatKind.HURT -> 145.0
+            CombatKind.BACKSTAB -> 170.0
             CombatKind.COUNTER -> 250.0
             CombatKind.CRITICAL -> 190.0
             CombatKind.HEAL -> 535.0

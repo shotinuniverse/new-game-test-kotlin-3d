@@ -24,6 +24,9 @@ import game.shared.StaminaRules
 import game.shared.CombatStance
 import game.shared.StanceRules
 import game.shared.CombatKind
+import game.shared.CombatRules
+import game.shared.Flintlock
+import game.shared.StealthRules
 import game.shared.WoundKind
 import game.shared.WoundRules
 import java.lang.reflect.Proxy
@@ -2128,6 +2131,127 @@ class GameExchangeTest {
         assertTrue(stored.passwordHash != "hashed_secret" && !stored.passwordHash.contains("secret"))
     }
 
+    @Test
+    fun `crouched hero behind the bandit stays unnoticed and lands one backstab`() {
+        val me = swordsman(25)
+        val bandit = Flintlock.bandit
+        val z = bandit.z + 1.2f
+        approachCrouching(me, bandit.x, z, yaw = 0f)
+        clock.addAndGet(100_000_000L)
+        val waiting = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        val unaware = waiting.entities.single { it.id == bandit.id }
+        assertEquals(0f, unaware.yaw, 0.001f, "bandit must keep looking away from a crouched hero behind")
+        assertEquals(bandit.x, unaware.x, 0.01f)
+        assertEquals(bandit.z, unaware.z, 0.01f)
+
+        val attack = GameProtocol.attackRequest(me)
+        val hit = snapshot(exchange(attack))
+        val event = hit.combat.last { it.attackerId == bandit.id && it.defenderId == me }
+        assertEquals(CombatKind.BACKSTAB, event.kind)
+        val base = CombatRules.meleeDamage(1, 0, hit.progress!!.meleeDamageBonus(), CombatKind.HIT)
+        val expected = StealthRules.backstabDamage(base, 1, 0)
+        assertTrue(expected > base)
+        assertEquals(expected, event.amount)
+        assertEquals(unaware.hp - expected, hit.entities.single { it.id == bandit.id }.hp)
+        // Жертва сразу развернулась к обидчику.
+        assertTrue(kotlin.math.abs(hit.entities.single { it.id == bandit.id }.yaw) > 2f)
+
+        // Повтор той же команды не даёт второго скрытого удара.
+        val repeated = snapshot(exchange(attack))
+        assertEquals(1, repeated.combat.count { it.kind == CombatKind.BACKSTAB })
+        assertEquals(unaware.hp - expected, repeated.entities.single { it.id == bandit.id }.hp)
+
+        // После разворота враг уже видит героя и следующий удар — обычный.
+        clock.addAndGet(600_000_000L)
+        val exposed = snapshot(exchange(attack))
+        val next = exposed.combat.last {
+            it.attackerId == bandit.id && it.defenderId == me && it.kind != CombatKind.BACKSTAB
+        }
+        assertEquals(CombatKind.HIT, next.kind)
+        assertEquals(1, exposed.combat.count { it.kind == CombatKind.BACKSTAB })
+    }
+
+    @Test
+    fun `standing up behind the bandit gets him noticed before the swing lands`() {
+        val me = swordsman(25)
+        val bandit = Flintlock.bandit
+        val z = bandit.z + 1.2f
+        approachCrouching(me, bandit.x, z, yaw = 0f)
+        clock.addAndGet(100_000_000L)
+        assertEquals(0f, snapshot(exchange(GameProtocol.snapshotRequest(me)))
+            .entities.single { it.id == bandit.id }.yaw, 0.001f)
+
+        val py = Terrain.walkingHeight(bandit.x, z)
+        exchange(GameProtocol.swordWindupRequest(me, 0)) // замах из приседа
+        clock.addAndGet(100_000_000L)
+        exchange(GameProtocol.poseRequest(me, bandit.x, py, z, 0f, 0, crouching = false)) // встать до контакта
+        clock.addAndGet(100_000_000L)
+        val noticed = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        assertTrue(kotlin.math.abs(noticed.entities.single { it.id == bandit.id }.yaw) > 2f,
+            "bandit must notice a standing hero behind him")
+        exchange(GameProtocol.attackRequest(me)) // контакт ещё впереди: удар ждёт своего момента
+        clock.addAndGet(100_000_000L)
+        val frame = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        val event = frame.combat.last { it.attackerId == bandit.id && it.defenderId == me }
+        assertEquals(CombatKind.HIT, event.kind)
+        val base = CombatRules.meleeDamage(1, 0, frame.progress!!.meleeDamageBonus(), CombatKind.HIT)
+        assertEquals(base, event.amount)
+    }
+
+    @Test
+    fun `crouching right behind the bandit still gets noticed at arm's length`() {
+        val me = swordsman(25)
+        val bandit = Flintlock.bandit
+        val z = bandit.z + 0.6f
+        approachCrouching(me, bandit.x, z, yaw = 0f)
+        clock.addAndGet(100_000_000L)
+        val frame = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        assertTrue(kotlin.math.abs(frame.entities.single { it.id == bandit.id }.yaw) > 2f)
+        val hit = snapshot(exchange(GameProtocol.attackRequest(me)))
+        val event = hit.combat.last { it.attackerId == bandit.id && it.defenderId == me }
+        assertEquals(CombatKind.HIT, event.kind)
+        assertTrue(hit.combat.none { it.kind == CombatKind.BACKSTAB })
+    }
+
+    @Test
+    fun `wall between the crouched attacker and the bandit blocks the backstab bonus`() {
+        val creepX = -29f
+        val creepZ = 2.5f
+        val px = -30.1f
+        val pz = 2.5f
+        val py = Terrain.walkingHeight(px, pz)
+        val account = createAccount()
+        dbPlayers[account.id] = account.copy(x = px, y = py, z = pz)
+        val me = account.id
+        joinAs(me)
+        clock.addAndGet(100_000_000L)
+        // Сначала присед (стоя у стены, но далеко от разбойника), потом крип за стеной.
+        exchange(GameProtocol.poseRequest(me, px, py, pz, (kotlin.math.PI / 2).toFloat(), 0, crouching = true))
+        clock.addAndGet(10_000_000L)
+        // Крип стоит по другую сторону стены и смотрит в сторону своего дома,
+        // то есть герой у него за спиной; до цели меньше дальности клинка.
+        world.placeCreepForTest(
+            Flintlock.bandit.id, creepX, creepZ,
+            kotlin.math.atan2(Flintlock.bandit.x - creepX, -(Flintlock.bandit.z - creepZ)),
+        )
+        clock.addAndGet(10_000_000L)
+        val before = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+        val hero = before.self()
+        val bandit = before.entities.single { it.id == Flintlock.bandit.id }
+        assertFalse(Flintlock.bladeClear(
+            game.shared.ShotPoint(hero.x, hero.y, hero.z),
+            game.shared.ShotPoint(bandit.x, bandit.y, bandit.z),
+        ), "test spot must have a wall between the fighters")
+        assertTrue(kotlin.math.hypot(hero.x - bandit.x, hero.z - bandit.z) < CombatRules.PLAYER_ATTACK_RANGE)
+        assertEquals(py, hero.y, 0.05f)
+        assertTrue(kotlin.math.abs(bandit.yaw) < 1f, "bandit is still unaware and not turned")
+
+        val frame = snapshot(exchange(GameProtocol.attackRequest(me)))
+        val event = frame.combat.last { it.attackerId == Flintlock.bandit.id && it.defenderId == me }
+        assertEquals(CombatKind.HIT, event.kind)
+        assertTrue(frame.combat.none { it.kind == CombatKind.BACKSTAB })
+    }
+
     /** Создаёт игрока в тестовой базе, входит им и возвращает его id. */
     private fun joinWithProgress(hp: Int = 100, gold: Int = 0, xp: Int = 0): Long {
         val account = createAccount(gold = gold, hp = hp, xp = xp)
@@ -2444,6 +2568,27 @@ class GameExchangeTest {
             exchange(GameProtocol.poseRequest(id, x, Terrain.walkingHeight(x,z), z, 0f))
         }
         assertTrue(false) { "player did not enter creep attack range" }
+    }
+
+    /** То же, что [approach], но каждый POSE идёт с флагом приседа: так герой
+     *  подкрадывается к врагу, не попадая в его поле зрения. */
+    private fun approachCrouching(id: Long, x: Float, z: Float, yaw: Float = 0f) {
+        val ty = Terrain.walkingHeight(x, z)
+        repeat(80) {
+            val here = exchange(GameProtocol.snapshotRequest(id)).self()
+            if (here.isDead) return
+            val dx = x - here.x
+            val dy = ty - here.y
+            val dz = z - here.z
+            if (dx * dx + dy * dy + dz * dz < 0.000001f) return
+            clock.addAndGet(250_000_000L)
+            val (gx, gy, gz) = nextGoal(here.x, here.y, here.z, x, ty, z)
+            exchange(GameProtocol.poseRequest(id, gx, gy, gz, yaw, 0, crouching = true))
+        }
+        val here = exchange(GameProtocol.snapshotRequest(id)).self()
+        assertEquals(x, here.x, 0.05f)
+        assertEquals(ty, here.y, 0.05f)
+        assertEquals(z, here.z, 0.05f)
     }
 
     /** Доводит игрока до точки короткими шагами: один POSE дальше бега сервер не переносит.

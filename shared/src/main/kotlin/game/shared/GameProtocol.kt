@@ -48,6 +48,8 @@ data class PlayerSnapshot(
     val armBleed: Float = 0f,
     val legBleedRate: Float = 0f,
     val armBleedRate: Float = 0f,
+    /** Герой идёт на приседе: враг замечает его позже, особенно со спины. */
+    val crouching: Boolean = false,
 ) {
     val wounds: Wounds get() = Wounds(legWound, armWound, legBleed, armBleed, legBleedRate, armBleedRate)
 }
@@ -146,6 +148,7 @@ sealed class ClientCommand {
     data class Pose(
         override val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
         val respawnCount: Int? = null, val blocking: Boolean = false, val sprinting: Boolean = false,
+        val crouching: Boolean = false,
     ) : OfPlayer()
     data class Snapshot(override val playerId: Long) : OfPlayer()
     data class SwordWindup(override val playerId: Long, val respawnCount: Int,
@@ -191,7 +194,8 @@ object GameProtocol {
      * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
      */
     // Version 7: bleed timers and rates on the N snapshot line.
-    const val VERSION = 7
+    // Version 8: crouch in POSE flags and the K player line.
+    const val VERSION = 8
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
     const val VERSION_HEADER = "X-Game-Protocol"
@@ -228,10 +232,15 @@ object GameProtocol {
     fun poseRequest(
         playerId: Long, x: Float, y: Float, z: Float, yaw: Float,
         respawnCount: Int? = null, blocking: Boolean = false, sprinting: Boolean = false,
+        crouching: Boolean = false,
     ): String {
         val head = "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}"
-        if (!blocking && !sprinting) return head + (respawnCount?.let { " $it" } ?: "")
-        val flags = listOfNotNull(if (blocking) "BLOCK" else null, if (sprinting) "SPRINT" else null).joinToString("+")
+        if (!blocking && !sprinting && !crouching) return head + (respawnCount?.let { " $it" } ?: "")
+        val flags = listOfNotNull(
+            if (blocking) "BLOCK" else null,
+            if (sprinting) "SPRINT" else null,
+            if (crouching) "CROUCH" else null,
+        ).joinToString("+")
         return "$head ${respawnCount ?: 0} $flags"
     }
 
@@ -415,6 +424,7 @@ object GameProtocol {
                 "${actor.dodgeSerial} ${format(actor.dodgeAge)} ${format(actor.dodgeDirX)} ${format(actor.dodgeDirZ)}")
         }
         for (actor in snapshot.players) append("\nG ${actor.id} ${actor.stance.name}")
+        for (actor in snapshot.players) append("\nK ${actor.id} ${if (actor.crouching) 1 else 0}")
         for (actor in snapshot.players) {
             append(
                 "\nN ${actor.id} ${format(actor.legWound)} ${format(actor.armWound)} " +
@@ -519,6 +529,7 @@ object GameProtocol {
         val maneuvers = mutableMapOf<Long, Maneuver>()
         val stances = mutableMapOf<Long, CombatStance>()
         val wounds = mutableMapOf<Long, Wounds>()
+        val crouching = mutableMapOf<Long, Boolean>()
         for (line in lines.drop(2)) {
             val parts = line.split(' ')
             if (parts.firstOrNull() == "D") {
@@ -619,6 +630,13 @@ object GameProtocol {
                 val legBleedRate = coordinate(parts[6])?.coerceAtLeast(0f) ?: error("Bad leg bleed rate: $line")
                 val armBleedRate = coordinate(parts[7])?.coerceAtLeast(0f) ?: error("Bad arm bleed rate: $line")
                 wounds[parts[1].toLong()] = Wounds(leg, arm, legBleed, armBleed, legBleedRate, armBleedRate)
+            } else if (parts.firstOrNull() == "K") {
+                require(parts.size == 3) { "Bad crouch line: $line" }
+                crouching[parts[1].toLong()] = when (parts[2]) {
+                    "0" -> false
+                    "1" -> true
+                    else -> error("Bad crouch flag: $line")
+                }
             } else {
                 // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount [wardrobe]]]]
                 require(parts.size >= 5) { "Bad player line: $line" }
@@ -680,6 +698,7 @@ object GameProtocol {
                     armBleedRate = state.armBleedRate,
                 )
             }
+            crouching[actor.id]?.let { value -> updated = updated.copy(crouching = value) }
             updated
         }
         return WorldSnapshot(selfId, armed, entities, shop, inventory, chests, adventure, combat, progress, projectiles,
@@ -706,7 +725,7 @@ object GameProtocol {
     private fun parsePose(parts: List<String>): ClientCommand.Pose? {
         if (parts.size !in 6..8) return null
         val flags = if (parts.size == 8) parts[7].split('+') else emptyList()
-        if (flags.any { it != "BLOCK" && it != "SPRINT" } || flags.size != flags.toSet().size) return null
+        if (flags.any { it != "BLOCK" && it != "SPRINT" && it != "CROUCH" } || flags.size != flags.toSet().size) return null
         return ClientCommand.Pose(
             playerId = parts[1].toLongOrNull() ?: return null,
             x = coordinate(parts[2]) ?: return null,
@@ -715,6 +734,7 @@ object GameProtocol {
             yaw = coordinate(parts[5]) ?: return null,
             blocking = "BLOCK" in flags,
             sprinting = "SPRINT" in flags,
+            crouching = "CROUCH" in flags,
             respawnCount = if (parts.size >= 7) parts[6].toIntOrNull()?.takeIf { it >= 0 } ?: return null else null,
         )
     }

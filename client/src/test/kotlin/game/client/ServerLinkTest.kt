@@ -190,6 +190,24 @@ class ServerLinkTest {
         }
     }
 
+    @Test
+    fun `crouch travels with the queued pose flags`() {
+        try {
+            link().use { link ->
+                link.join()
+                link.setPose(0f, 0f, 10f, 0f, 0, crouching = true)
+                link.startSync()
+                await { "POSE 1 0.0000 0.0000 10.0000 0.0000 0 CROUCH" in requests }
+            }
+            assertEquals(
+                listOf("JOIN", "POSE 1 0.0000 0.0000 10.0000 0.0000 0 CROUCH", "LEAVE 1"),
+                writes(),
+            )
+        } finally {
+            stub.stop(0)
+        }
+    }
+
     private fun writes() = requests.filterNot { it.startsWith("SNAPSHOT ") }
 
     private fun link() = ServerLink(
