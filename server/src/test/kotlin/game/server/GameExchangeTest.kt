@@ -1059,7 +1059,7 @@ class GameExchangeTest {
     }
 
     @Test
-    fun `a wound survives leave, crash rejoin and death`() {
+    fun `a wound survives leave and crash rejoin, and death clears it`() {
         val me = joinWithProgress(hp = 10)
         world.locked {
             world.inflictWoundForTest(me, WoundKind.LEG)
@@ -1080,13 +1080,21 @@ class GameExchangeTest {
         assertTrue(afterCrash.armWound > 0f)
 
         beginWindup(me)
+        world.locked { world.inflictBleedForTest(me, WoundKind.ARM) }
         clock.addAndGet(300_000_000L)
         val dead = snapshot(exchange(GameProtocol.snapshotRequest(me))).players.single { it.id == me }
         assertTrue(dead.isDead)
+        assertEquals(0f, dead.legWound)
+        assertEquals(0f, dead.armWound)
+        assertEquals(0f, dead.legBleed)
+        assertEquals(0f, dead.armBleed)
         clock.addAndGet(10_000_000_000L)
         val revived = exchange(GameProtocol.snapshotRequest(me)).self()
         assertFalse(revived.isDead)
-        assertTrue(revived.legWound > 0f)
+        assertEquals(0f, revived.legWound)
+        assertEquals(0f, revived.armWound)
+        assertEquals(0f, revived.legBleed)
+        assertEquals(0f, revived.armBleed)
         assertEquals(0f, revived.x)
     }
 
@@ -1128,7 +1136,7 @@ class GameExchangeTest {
 
     @Test
     fun `a failed wound can bleed, drain health, and a bandage stops the blood`() {
-        world.setWoundRollsForTest(1f, 1f, 0f, 0.1f)
+        world.setWoundRollsForTest(1f, 0.1f, 0f, 0.1f)
         try {
             val me = joinWithProgress(hp = 40, gold = 90)
             beginWindup(me)
@@ -1137,6 +1145,7 @@ class GameExchangeTest {
             assertTrue(hurt.hp < 40)
             assertEquals(0f, hurt.legWound)
             assertTrue(hurt.legBleed > 0f)
+            assertEquals(0f, hurt.armBleed)
             val hpAfterHit = hurt.hp
             clock.addAndGet(2_000_000_000L)
             val later = exchange(GameProtocol.snapshotRequest(me)).self()
@@ -1150,6 +1159,7 @@ class GameExchangeTest {
             val treated = snapshot(exchange(GameProtocol.useRequest(me, invId))).players.single { it.id == me }
             assertEquals(0f, treated.legBleed)
             assertEquals(0f, treated.legBleedRate)
+            assertTrue(treated.legWound > 0f)
         } finally {
             world.setWoundRollsForTest(1f, 1f)
         }

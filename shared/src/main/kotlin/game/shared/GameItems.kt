@@ -41,7 +41,7 @@ object GameItems {
         ARMOR -> "защита +5"
         SWORD -> "урон +10"
         POTION -> "лечит +50"
-        BANDAGE -> "перевязывает ранения и останавливает кровь"
+        BANDAGE -> "снимает рану, а кровь останавливает и оставляет перевязанную рану"
         PISTOL_AMMO -> "Один выстрел из кремневого пистолета"
         RING -> "защ+2 урон+3 хп+20"
         else -> SkillBook.forItem(type)?.let { "Обучение • ${it.skill.title}" }.orEmpty()

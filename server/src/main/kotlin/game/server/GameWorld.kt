@@ -98,6 +98,7 @@ class GameWorld(
     private var woundKindRoll: () -> Float = { random.nextFloat() }
     private var bleedChanceRoll: () -> Float = { random.nextFloat() }
     private var bleedKindRoll: () -> Float = { random.nextFloat() }
+    private var worsenRoll: () -> Float = { random.nextFloat() }
     private var swordHitRoll: () -> Float = { random.nextFloat() }
     private val creeps = (CreepCamp.slots + Flintlock.bandit).map(::SimCreep)
     private class WatchGuard(val id: Long, val homeX: Float) {
@@ -329,7 +330,7 @@ class GameWorld(
             pistolLoaded = dbPlayer.pistolLoaded,
             staminaAt = now,
             lastMovedAt = now - IDLE_AFTER_NANOS,
-            wounds = Wounds(
+            wounds = if (hp == 0) Wounds.NONE else Wounds(
                 dbPlayer.legWound.coerceAtLeast(0f),
                 dbPlayer.armWound.coerceAtLeast(0f),
                 dbPlayer.legBleed.coerceAtLeast(0f),
@@ -342,6 +343,7 @@ class GameWorld(
         players[player.id] = player
         inventories[player.id] = items
         sessionByPlayer[player.id] = session
+        if (hp == 0) saveProgress(player)
         return JoinResult.Ok(snapshot(player.id), session)
     }
 
@@ -1074,7 +1076,7 @@ class GameWorld(
 
         takeItem(playerId, invId)
         if (GameItems.treatsWounds(item.type)) {
-            player.wounds = WoundRules.treat(player.wounds)
+            player.wounds = WoundRules.treat(player.wounds, player.progress)
             player.bleedCarry = 0f
             saveProgress(player)
             return Outcome.Ok(snapshot(playerId))
@@ -1431,7 +1433,7 @@ class GameWorld(
         player.hp = hp
         val wounded = WoundRules.consider(
             dealt, player.wounds, player.progress,
-            woundChanceRoll(), woundKindRoll(), bleedChanceRoll(), bleedKindRoll(),
+            woundChanceRoll(), woundKindRoll(), bleedChanceRoll(), bleedKindRoll(), worsenRoll(),
         )
         if (wounded != player.wounds) {
             player.wounds = wounded
@@ -1457,6 +1459,10 @@ class GameWorld(
         player.recoveryReadyAt = Long.MIN_VALUE
         player.diedAt = now
         player.respawnTimer = Leveling.RESPAWN_SECONDS
+        player.wounds = Wounds.NONE
+        player.bleedCarry = 0f
+        player.woundsAt = now
+        saveProgress(player)
     }
 
     private fun activePlayer(playerId: Long): SimPlayer? = players[playerId]?.also { it.lastSeenAt = clock() }
@@ -1473,6 +1479,9 @@ class GameWorld(
             if (left > 0.0) {
                 player.respawnTimer = left.toFloat()
             } else {
+                player.wounds = Wounds.NONE
+                player.bleedCarry = 0f
+                player.woundsAt = now
                 saveProgress(player.copy(hp = player.maxHp, x = 0f, y = 0f, z = 0f))
                 player.isDead = false
                 player.hp = player.maxHp
@@ -1547,11 +1556,18 @@ class GameWorld(
         this.clock = clock
     }
 
-    internal fun setWoundRollsForTest(chance: Float, kind: Float, bleed: Float = 1f, bleedKind: Float = 0.1f) {
+    internal fun setWoundRollsForTest(
+        chance: Float,
+        kind: Float,
+        bleed: Float = 1f,
+        bleedKind: Float = 0.1f,
+        worsen: Float = 1f,
+    ) {
         woundChanceRoll = { chance }
         woundKindRoll = { kind }
         bleedChanceRoll = { bleed }
         bleedKindRoll = { bleedKind }
+        worsenRoll = { worsen }
     }
 
     internal fun setSwordHitRollForTest(roll: Float) {

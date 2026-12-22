@@ -36,7 +36,7 @@ class WoundRulesTest {
     @Test
     fun `bandage clears both wounds and time also ends them`() {
         val wounded = Wounds(20f, 12f)
-        assertEquals(Wounds.NONE, WoundRules.treat(wounded))
+        assertEquals(Wounds.NONE, WoundRules.treat(wounded, CharacterProgress.START))
         val later = WoundRules.tick(wounded, 20f, CharacterProgress.START)
         assertFalse(later.hasLeg)
         assertFalse(later.hasArm)
@@ -45,6 +45,8 @@ class WoundRulesTest {
         assertTrue(WoundRules.swordHits(Wounds.NONE, 0.1f))
         assertEquals(listOf("Тело цело: ранений нет"), WoundRules.notebookLines(Wounds.NONE))
         assertTrue(WoundRules.notebookLines(Wounds(legSeconds = 9f)).single().contains("Нога ранена"))
+        assertEquals("Раны перевязаны", WoundRules.notice(wounded, Wounds.NONE, treated = true))
+        assertEquals("Раны затянулись", WoundRules.notice(wounded, WoundRules.tick(wounded, 20f, CharacterProgress.START)))
     }
 
     @Test
@@ -64,7 +66,7 @@ class WoundRulesTest {
     }
 
     @Test
-    fun `a failed wound check can open a bleed and a wound blocks that bleed`() {
+    fun `a failed wound check can open a bleed and a later hit can worsen a wound`() {
         val trial = CharacterProgress.START
         val missedWound = WoundRules.consider(12, Wounds.NONE, trial, 1f, 0.1f, 0f, 0.1f)
         assertFalse(missedWound.active)
@@ -76,16 +78,27 @@ class WoundRulesTest {
         val wounded = WoundRules.consider(12, Wounds.NONE, trial, 0f, 0.1f, 0f, 0.1f)
         assertTrue(wounded.hasLeg)
         assertFalse(wounded.bleeding)
-        val blocked = WoundRules.consider(12, wounded, trial, 1f, 0.1f, 0f, 0.1f)
-        assertTrue(blocked.hasLeg)
-        assertFalse(blocked.hasLegBleed)
-        assertTrue(blocked.hasArmBleed)
-        val bothWounded = WoundRules.apply(wounded, WoundKind.ARM, trial)
-        val neither = WoundRules.consider(12, bothWounded, trial, 1f, 0.1f, 0f, 0.1f)
-        assertFalse(neither.bleeding)
-        val replaced = WoundRules.apply(missedWound, WoundKind.LEG, trial)
-        assertTrue(replaced.hasLeg)
-        assertFalse(replaced.hasLegBleed)
+        val stayed = WoundRules.consider(12, wounded, trial, 0f, 0.1f, 0f, 0.1f, 1f)
+        assertTrue(stayed.hasLeg)
+        assertFalse(stayed.hasLegBleed)
+        val worsened = WoundRules.consider(12, wounded, trial, 1f, 0.1f, 1f, 0.1f, 0f)
+        assertFalse(worsened.hasLeg)
+        assertTrue(worsened.hasLegBleed)
+        val redirected = WoundRules.consider(12, missedWound, trial, 0f, 0.1f, 1f, 0.1f)
+        assertTrue(redirected.hasLegBleed)
+        assertTrue(redirected.hasArm)
+        assertFalse(redirected.hasArmBleed)
+        val keptBleed = WoundRules.apply(missedWound, WoundKind.LEG, trial)
+        assertTrue(keptBleed.hasLegBleed)
+        assertFalse(keptBleed.hasLeg)
+        val bothBleed = WoundRules.applyBleed(missedWound, WoundKind.ARM, 12, trial)
+        val unchanged = WoundRules.consider(12, bothBleed, trial, 0f, 0.1f, 0f, 0.9f, 0f)
+        assertEquals(bothBleed, unchanged)
+        assertEquals(0.14f, WoundRules.worsenChance(trial), 0.0001f)
+        assertEquals(0.13f, WoundRules.worsenChance(hardy(25)), 0.0001f)
+        assertEquals(0.12f, WoundRules.worsenChance(hardy(50)), 0.0001f)
+        assertEquals(0.11f, WoundRules.worsenChance(hardy(75)), 0.0001f)
+        assertEquals(0.10f, WoundRules.worsenChance(hardy(100)), 0.0001f)
     }
 
     @Test
@@ -97,9 +110,24 @@ class WoundRulesTest {
         val later = WoundRules.tick(bleeding, 48f, CharacterProgress.START)
         assertFalse(later.bleeding)
         assertEquals(0f, later.legBleedRate)
-        assertEquals(Wounds.NONE, WoundRules.treat(bleeding))
+        val bandaged = WoundRules.treat(bleeding, CharacterProgress.START)
+        assertFalse(bandaged.bleeding)
+        assertTrue(bandaged.hasLeg)
+        assertEquals(WoundRules.BASE_DURATION_SECONDS, bandaged.legSeconds, 0.001f)
+        assertEquals(Wounds.NONE, WoundRules.treat(bandaged, CharacterProgress.START))
         assertTrue(WoundRules.notebookLines(bleeding).single().contains("Нога кровоточит"))
         assertEquals("Кровь идёт из ноги", WoundRules.notice(Wounds.NONE, bleeding))
+        assertEquals("Кровь остановлена, осталась перевязанная рана", WoundRules.notice(bleeding, bandaged, treated = true))
+        assertEquals("Кровотечение остановилось", WoundRules.notice(bleeding, later))
+        val mixed = WoundRules.apply(
+            WoundRules.tick(bleeding, 10f, CharacterProgress.START),
+            WoundKind.ARM,
+            CharacterProgress.START,
+        )
+        val mixedLater = WoundRules.tick(mixed, 38f, CharacterProgress.START)
+        assertTrue(mixedLater.hasArm)
+        assertFalse(mixedLater.bleeding)
+        assertEquals("Кровотечение остановилось", WoundRules.notice(mixed, mixedLater))
     }
 
     private fun hardy(level: Int): CharacterProgress {

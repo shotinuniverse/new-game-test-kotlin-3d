@@ -4,7 +4,7 @@ package game.shared
  * Простые ранения героя. Два независимых состояния: нога и рука.
  * Повторное ранение той же конечности обновляет срок и не складывает штраф,
  * поэтому герой не оказывается обездвиженным.
- * Кровотечение живёт на той же конечности отдельно и не совмещается с раной.
+ * Кровотечение сильнее раны: рана может ухудшиться до крови, кровь обратно в рану не возвращается.
  */
 enum class WoundKind { LEG, ARM }
 
@@ -47,6 +47,11 @@ object WoundRules {
     const val BLEED_CHANCE_ADEPT = 0.14f
     const val BLEED_CHANCE_MASTERY_GATE = 0.12f
     const val BLEED_CHANCE_MASTERY = 0.10f
+    const val WORSEN_CHANCE_TRIAL = 0.14f
+    const val WORSEN_CHANCE_TRAINED = 0.13f
+    const val WORSEN_CHANCE_ADEPT = 0.12f
+    const val WORSEN_CHANCE_MASTERY_GATE = 0.11f
+    const val WORSEN_CHANCE_MASTERY = 0.10f
 
     fun chance(damage: Int, progress: CharacterProgress): Float {
         val base = if (damage >= LIGHT_DAMAGE) HEAVY_CHANCE else LIGHT_CHANCE
@@ -77,6 +82,17 @@ object WoundRules {
             level >= 50 -> BLEED_CHANCE_ADEPT
             level >= 25 -> BLEED_CHANCE_TRAINED
             else -> BLEED_CHANCE_TRIAL
+        }
+    }
+
+    fun worsenChance(progress: CharacterProgress): Float {
+        val level = progress.skillLevel(Skill.HARDINESS)
+        return when {
+            level >= 100 -> WORSEN_CHANCE_MASTERY
+            level >= 75 -> WORSEN_CHANCE_MASTERY_GATE
+            level >= 50 -> WORSEN_CHANCE_ADEPT
+            level >= 25 -> WORSEN_CHANCE_TRAINED
+            else -> WORSEN_CHANCE_TRIAL
         }
     }
 
@@ -123,40 +139,25 @@ object WoundRules {
     }
 
     fun apply(current: Wounds, kind: WoundKind, progress: CharacterProgress): Wounds {
+        if (bleeding(current, kind)) return current
         val seconds = duration(progress)
         return when (kind) {
-            WoundKind.LEG -> current.copy(
-                legSeconds = maxOf(current.legSeconds, seconds),
-                legBleedSeconds = 0f,
-                legBleedRate = 0f,
-            )
-            WoundKind.ARM -> current.copy(
-                armSeconds = maxOf(current.armSeconds, seconds),
-                armBleedSeconds = 0f,
-                armBleedRate = 0f,
-            )
+            WoundKind.LEG -> current.copy(legSeconds = maxOf(current.legSeconds, seconds))
+            WoundKind.ARM -> current.copy(armSeconds = maxOf(current.armSeconds, seconds))
         }
     }
 
     fun applyBleed(current: Wounds, kind: WoundKind, damage: Int, progress: CharacterProgress): Wounds {
-        val open = when (kind) {
-            WoundKind.LEG -> !current.hasLeg
-            WoundKind.ARM -> !current.hasArm
-        }
-        val target = when {
-            open -> kind
-            kind == WoundKind.LEG && !current.hasArm -> WoundKind.ARM
-            kind == WoundKind.ARM && !current.hasLeg -> WoundKind.LEG
-            else -> return current
-        }
         val seconds = bleedDuration(progress)
         val rate = bleedRate(damage)
-        return when (target) {
+        return when (kind) {
             WoundKind.LEG -> current.copy(
+                legSeconds = 0f,
                 legBleedSeconds = maxOf(current.legBleedSeconds, seconds),
                 legBleedRate = maxOf(current.legBleedRate, rate),
             )
             WoundKind.ARM -> current.copy(
+                armSeconds = 0f,
                 armBleedSeconds = maxOf(current.armBleedSeconds, seconds),
                 armBleedRate = maxOf(current.armBleedRate, rate),
             )
@@ -171,14 +172,15 @@ object WoundRules {
         kindRoll: Float,
         bleedRoll: Float = 1f,
         bleedKindRoll: Float = 0f,
+        worsenRoll: Float = 1f,
     ): Wounds {
         if (damage <= 0) return current
-        if (chanceRoll < chance(damage, progress)) {
-            val kind = if (kindRoll < 0.5f) WoundKind.LEG else WoundKind.ARM
-            return apply(current, kind, progress)
+        val kind = openLimb(current, kindRoll) ?: return current
+        if (wounded(current, kind)) {
+            return if (worsenRoll < worsenChance(progress)) applyBleed(current, kind, damage, progress) else current
         }
+        if (chanceRoll < chance(damage, progress)) return apply(current, kind, progress)
         if (bleedRoll >= bleedChance(progress)) return current
-        val kind = if (bleedKindRoll < 0.5f) WoundKind.LEG else WoundKind.ARM
         return applyBleed(current, kind, damage, progress)
     }
 
@@ -194,7 +196,14 @@ object WoundRules {
     fun swordHits(wounds: Wounds, roll: Float): Boolean =
         !wounds.hasArm || roll >= ARM_MISS
 
-    fun treat(wounds: Wounds): Wounds = if (wounds.afflicted) Wounds.NONE else wounds
+    fun treat(wounds: Wounds, progress: CharacterProgress): Wounds {
+        if (!wounds.afflicted) return wounds
+        val seconds = duration(progress)
+        return Wounds(
+            legSeconds = if (wounds.hasLegBleed) seconds else 0f,
+            armSeconds = if (wounds.hasArmBleed) seconds else 0f,
+        )
+    }
 
     fun notebookLines(wounds: Wounds): List<String> = buildList {
         if (wounds.hasLeg) add("Нога ранена: шаг короче, ещё ${wounds.legSeconds.toInt()} с")
@@ -204,7 +213,12 @@ object WoundRules {
         if (isEmpty()) add("Тело цело: ранений нет")
     }
 
-    fun notice(before: Wounds, after: Wounds): String? = when {
+    fun notice(before: Wounds, after: Wounds, treated: Boolean = false): String? = when {
+        treated && before.bleeding && !after.bleeding && after.active ->
+            "Кровь остановлена, осталась перевязанная рана"
+        treated && before.afflicted && !after.afflicted -> "Раны перевязаны"
+        !treated && before.bleeding && !after.bleeding -> "Кровотечение остановилось"
+        !treated && before.active && !after.active && !after.bleeding -> "Раны затянулись"
         !before.hasLeg && after.hasLeg && !before.hasArm && after.hasArm ->
             "Ранения: нога хромает, рука дрожит"
         !before.hasLeg && after.hasLeg -> "Ранена нога: шаг стал короче"
@@ -213,7 +227,23 @@ object WoundRules {
             "Кровь идёт из ноги и руки"
         !before.hasLegBleed && after.hasLegBleed -> "Кровь идёт из ноги"
         !before.hasArmBleed && after.hasArmBleed -> "Кровь идёт из руки"
-        before.afflicted && !after.afflicted -> "Раны перевязаны"
         else -> null
+    }
+
+    private fun bleeding(wounds: Wounds, kind: WoundKind) = when (kind) {
+        WoundKind.LEG -> wounds.hasLegBleed
+        WoundKind.ARM -> wounds.hasArmBleed
+    }
+
+    private fun wounded(wounds: Wounds, kind: WoundKind) = when (kind) {
+        WoundKind.LEG -> wounds.hasLeg
+        WoundKind.ARM -> wounds.hasArm
+    }
+
+    private fun openLimb(wounds: Wounds, kindRoll: Float): WoundKind? {
+        val prefer = if (kindRoll < 0.5f) WoundKind.LEG else WoundKind.ARM
+        if (!bleeding(wounds, prefer)) return prefer
+        val other = if (prefer == WoundKind.LEG) WoundKind.ARM else WoundKind.LEG
+        return other.takeUnless { bleeding(wounds, it) }
     }
 }
