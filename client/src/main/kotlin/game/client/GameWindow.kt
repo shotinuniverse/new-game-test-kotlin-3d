@@ -1071,7 +1071,9 @@ class GameWindow(
 
         for (event in frame.combat) {
             if (event.id > latestCombat) {
-                battleFeedback.record(event, player.position)
+                val soundKind = combatSoundKind(event, frame.players)
+                val heard = if (soundKind == event.kind) event else event.copy(kind = soundKind)
+                battleFeedback.record(heard, player.position)
                 if (event.kind == CombatKind.PARRY) {
                     val defender = if (event.defenderId == frame.selfId) player else remotePlayers[event.defenderId]
                     defender?.parryAnimation()

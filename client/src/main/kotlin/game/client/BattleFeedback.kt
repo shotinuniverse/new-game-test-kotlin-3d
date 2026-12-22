@@ -3,7 +3,9 @@ package game.client
 import game.shared.CombatEvent
 import game.shared.CombatKind
 import game.shared.Flintlock
+import game.shared.PlayerSnapshot
 import game.shared.ShotPoint
+import game.shared.Weapon
 import org.joml.Vector3f
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11.*
@@ -18,6 +20,30 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+/** Where a combat event's sound comes from and how much of its distance gain to keep. */
+internal data class CombatSoundCue(val source: String, val gain: Float)
+
+internal fun combatSoundCue(kind: CombatKind): CombatSoundCue? = when (kind) {
+    CombatKind.HIT, CombatKind.CRITICAL, CombatKind.COUNTER -> CombatSoundCue("hitting with a sword.wav", 0.25f)
+    CombatKind.PARRY -> CombatSoundCue("parrying a blow.wav", 0.5f)
+    CombatKind.ABSORBED -> CombatSoundCue("sword_block.wav", 0.5f)
+    CombatKind.HEAL -> CombatSoundCue(SynthSfx.POTION, 0.9f)
+    CombatKind.SHOT_HIT -> CombatSoundCue("damage_person.wav", 0.8f)
+    else -> null
+}
+
+/**
+ * Older servers sent a bullet hit as [CombatKind.HIT]. Its shooter still visibly holds
+ * a pistol in the snapshot, which is enough to avoid playing the sword-hit sound.
+ */
+internal fun combatSoundKind(event: CombatEvent, players: List<PlayerSnapshot>): CombatKind {
+    if (event.kind == CombatKind.HIT &&
+        players.any { it.id == event.defenderId && it.weapon == Weapon.PISTOL }) {
+        return CombatKind.SHOT_HIT
+    }
+    return event.kind
+}
 
 internal class BattleFeedback {
     private data class Entry(val event: CombatEvent, var elapsed: Float = 0f)
@@ -353,24 +379,10 @@ private object BattleSound {
     private val executor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue(3),
         { job -> Thread(job, "game-audio").apply { isDaemon = true } }, ThreadPoolExecutor.DiscardPolicy())
     @Volatile private var available = true
-    private val recordings = mapOf(
-        CombatKind.HIT to "hitting with a sword.wav",
-        CombatKind.CRITICAL to "hitting with a sword.wav",
-        CombatKind.COUNTER to "hitting with a sword.wav",
-        CombatKind.PARRY to "parrying a blow.wav",
-        CombatKind.ABSORBED to "sword_block.wav",
-        CombatKind.HEAL to SynthSfx.POTION,
-        CombatKind.SHOT_HIT to "damage_person.wav",
-    )
 
     fun play(kind: CombatKind, volume: Float = 1f) {
-        recordings[kind]?.let {
-            val attenuation = when (kind) {
-                CombatKind.SHOT_HIT -> 0.8f
-                CombatKind.HEAL -> 0.9f
-                else -> 1f
-            }
-            GameAudio.play(it, (volume * attenuation).coerceIn(0f, 1f))
+        combatSoundCue(kind)?.let {
+            GameAudio.play(it.source, (volume * it.gain).coerceIn(0f, 1f))
             return
         }
         val volume = volume*AudioSettings.current.gain(SoundChannel.MASTER)
