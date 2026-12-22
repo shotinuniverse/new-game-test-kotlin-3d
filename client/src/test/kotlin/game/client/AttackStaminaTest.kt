@@ -24,7 +24,10 @@ class AttackStaminaTest {
     @Test
     fun `attack is blocked without enough stamina and when exhausted`() {
         val player = Player()
-        repeat(5) { assertTrue(player.spendAttackStamina(0)) }
+        repeat(4) { assertTrue(player.spendAttackStamina(0)) }
+        assertEquals(20f, player.stamina, 0.001f)
+        assertFalse(player.exhausted)
+        assertTrue(player.spendAttackStamina(0))
         assertEquals(0f, player.stamina, 0.001f)
         assertTrue(player.exhausted)
 

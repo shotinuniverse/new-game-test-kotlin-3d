@@ -1,8 +1,10 @@
 package game.client
 
 import game.shared.Leveling
+import game.shared.PlayerSnapshot
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -92,5 +94,23 @@ class PlayerProgressTest {
         val player = Player()
         player.updateRespawn(Player.ATTACK_COOLDOWN)
         assertEquals(0f, player.getLevelUpEffectProgress(), 1e-6f)
+    }
+
+    @Test
+    fun `level up queues one sound cue while loading a character stays silent`() {
+        val player = Player()
+        assertFalse(player.consumeLevelUpSound())
+        player.gainXp(Leveling.xpForLevel(2))
+        assertEquals(2, player.level)
+        assertTrue(player.consumeLevelUpSound())
+        assertFalse(player.consumeLevelUpSound())
+
+        val loaded = Player()
+        loaded.initializeLocal(PlayerSnapshot(1, 0f, 0f, 0f, 0f, level = 2, xp = Leveling.xpForLevel(2)))
+        assertFalse(loaded.consumeLevelUpSound(), "logging in at an existing level must not celebrate")
+
+        loaded.applyServerState(PlayerSnapshot(1, 0f, 0f, 0f, 0f, level = 3, xp = Leveling.xpForLevel(3)))
+        assertTrue(loaded.consumeLevelUpSound())
+        assertFalse(loaded.consumeLevelUpSound())
     }
 }

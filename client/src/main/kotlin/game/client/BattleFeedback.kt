@@ -3,7 +3,9 @@ package game.client
 import game.shared.CombatEvent
 import game.shared.CombatKind
 import game.shared.Flintlock
+import game.shared.PlayerSnapshot
 import game.shared.ShotPoint
+import game.shared.Weapon
 import org.joml.Vector3f
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11.*
@@ -18,6 +20,31 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+/** Where a combat event's sound comes from and how much of its distance gain to keep. */
+internal data class CombatSoundCue(val source: String, val gain: Float)
+
+internal fun combatSoundCue(kind: CombatKind): CombatSoundCue? = when (kind) {
+    CombatKind.HIT, CombatKind.CRITICAL, CombatKind.COUNTER -> CombatSoundCue("hitting with a sword.wav", 0.25f)
+    CombatKind.BACKSTAB -> CombatSoundCue("hitting with a sword.wav", 0.4f)
+    CombatKind.PARRY -> CombatSoundCue("parrying a blow.wav", 0.5f)
+    CombatKind.ABSORBED -> CombatSoundCue("sword_block.wav", 0.5f)
+    CombatKind.HEAL -> CombatSoundCue(SynthSfx.POTION, 0.9f)
+    CombatKind.SHOT_HIT -> CombatSoundCue("damage_person.wav", 0.8f)
+    else -> null
+}
+
+/**
+ * Older servers sent a bullet hit as [CombatKind.HIT]. Its shooter still visibly holds
+ * a pistol in the snapshot, which is enough to avoid playing the sword-hit sound.
+ */
+internal fun combatSoundKind(event: CombatEvent, players: List<PlayerSnapshot>): CombatKind {
+    if (event.kind == CombatKind.HIT &&
+        players.any { it.id == event.defenderId && it.weapon == Weapon.PISTOL }) {
+        return CombatKind.SHOT_HIT
+    }
+    return event.kind
+}
 
 internal class BattleFeedback {
     private data class Entry(val event: CombatEvent, var elapsed: Float = 0f)
@@ -123,7 +150,7 @@ internal class BattleFeedback {
                 glTranslatef(event.x, event.y + 0.25f + elapsed * 0.6f, event.z)
                 glRotatef(Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
                 glColor4f(color.r, color.g, color.b, (1.2f - elapsed).coerceIn(0f, 1f))
-                val px = if (event.kind == CombatKind.CRITICAL) 0.045f else 0.034f
+                val px = if (event.kind == CombatKind.CRITICAL || event.kind == CombatKind.BACKSTAB) 0.045f else 0.034f
                 PixelFont.draw(value, -PixelFont.width(value, px) / 2f, 0f, px)
                 glPopMatrix()
             }
@@ -274,6 +301,20 @@ internal class BattleFeedback {
             }
             glEnd()
         }
+        if (event.kind == CombatKind.MISFIRE && time < 0.22f) {
+            // Короткие искры с полки: дыма и вспышки ствола при осечке нет.
+            val fade = 1f - time / 0.22f
+            glPointSize(4f)
+            glBegin(GL_POINTS)
+            for (i in 0..4) {
+                val drift = time * 0.55f
+                glColor4f(1f, 0.62f, 0.22f, fade * 0.65f)
+                glVertex3f(event.x + (i - 2) * 0.035f + cos(i * 1.7).toFloat() * drift * 0.16f,
+                    event.y + 0.04f - drift * (0.3f + i * 0.08f),
+                    event.z + sin(i * 1.7).toFloat() * drift * 0.16f)
+            }
+            glEnd()
+        }
         if (event.kind == CombatKind.HEAL && time < 0.85f) {
             ring(event.x, event.y - 1.2f + time, event.z, 0.55f + time * 0.35f,
                 color(event.kind), 0.85f - time)
@@ -292,9 +333,11 @@ internal class BattleFeedback {
 
     private fun color(kind: CombatKind) = when (kind) {
         CombatKind.HURT, CombatKind.CRITICAL -> TerrainColor(1f, 0.36f, 0.31f)
+        CombatKind.BACKSTAB -> TerrainColor(1f, 0.72f, 0.28f)
         CombatKind.HEAL -> TerrainColor(0.34f, 0.95f, 0.50f)
         CombatKind.PARRY -> TerrainColor(1f, 0.8f, 0.3f)
         CombatKind.ABSORBED -> TerrainColor(0.70f, 0.74f, 0.80f)
+        CombatKind.MISFIRE -> TerrainColor(1f, 0.58f, 0.25f)
         CombatKind.MISS -> TerrainColor(0.86f, 0.28f, 0.24f)
         else -> TerrainColor(0.98f, 0.98f, 1f)
     }
@@ -308,7 +351,10 @@ internal class BattleFeedback {
         CombatKind.PARRY -> "Парирование"
         CombatKind.ABSORBED -> "Блок"
         CombatKind.SHOT -> "Выстрел"
+        CombatKind.MISFIRE -> "Осечка"
+        CombatKind.SHOT_HIT -> "Попадание"
         CombatKind.MISS -> "Срыв"
+        CombatKind.BACKSTAB -> "Скрытая атака"
     }
 }
 
@@ -341,17 +387,24 @@ private object BattleSound {
     @Volatile private var available = true
 
     fun play(kind: CombatKind, volume: Float = 1f) {
+        combatSoundCue(kind)?.let {
+            GameAudio.play(it.source, (volume * it.gain).coerceIn(0f, 1f))
+            return
+        }
         val volume = volume*AudioSettings.current.gain(SoundChannel.MASTER)
         if (volume <= 0f) return
         if (!available) return
         val hz = when (kind) {
             CombatKind.HIT, CombatKind.HURT -> 145.0
+            CombatKind.BACKSTAB -> 170.0
             CombatKind.COUNTER -> 250.0
             CombatKind.CRITICAL -> 190.0
             CombatKind.HEAL -> 535.0
             CombatKind.PARRY -> 760.0
             CombatKind.ABSORBED -> 380.0
             CombatKind.SHOT -> 90.0
+            CombatKind.MISFIRE -> 0.0
+            CombatKind.SHOT_HIT -> 185.0
             CombatKind.MISS -> 210.0
         }
         executor.execute {
@@ -361,14 +414,17 @@ private object BattleSound {
                 val line = AudioSystem.getSourceDataLine(format)
                 try {
                     line.open(format)
-                    val pcm = if (kind == CombatKind.SHOT) FlintlockSound.pcm(volume) else
-                        ByteArray(3600).also { bytes ->
+                    val pcm = when (kind) {
+                        CombatKind.SHOT -> FlintlockSound.pcm(volume)
+                        CombatKind.MISFIRE -> FlintlockSound.misfirePcm(volume)
+                        else -> ByteArray(3600).also { bytes ->
                             repeat(1800) { i ->
                                 val sample = (sin(2*PI*hz*i/format.sampleRate)*(1-i/1800.0)*5600*volume).toInt()
                                 bytes[i*2] = sample.toByte()
                                 bytes[i*2+1] = (sample shr 8).toByte()
                             }
                         }
+                    }
                     line.start()
                     line.write(pcm, 0, pcm.size)
                     line.drain()

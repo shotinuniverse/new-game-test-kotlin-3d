@@ -16,6 +16,15 @@ class StaminaRulesTest {
     }
 
     @Test
+    fun `exhaustion starts at zero and clears at thirty`() {
+        assertFalse(StaminaRules.exhaustionState(stamina = 25f, wasExhausted = false))
+        assertFalse(StaminaRules.exhaustionState(stamina = 1f, wasExhausted = false))
+        assertTrue(StaminaRules.exhaustionState(stamina = 0f, wasExhausted = false))
+        assertTrue(StaminaRules.exhaustionState(stamina = 29.99f, wasExhausted = true))
+        assertFalse(StaminaRules.exhaustionState(stamina = 30f, wasExhausted = true))
+    }
+
+    @Test
     fun `movement and recovery rates match the character sheet`() {
         assertEquals(0.28f, StaminaRules.DODGE_SECONDS)
         assertEquals(0.85f, StaminaRules.DODGE_COOLDOWN_SECONDS)

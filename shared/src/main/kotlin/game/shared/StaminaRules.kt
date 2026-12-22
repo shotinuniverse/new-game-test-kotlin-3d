@@ -22,6 +22,13 @@ object StaminaRules {
 
     fun nanos(seconds: Float): Long = (seconds * 1_000_000_000f).toLong()
 
+    /**
+     * Одышка включается только на нуле и держится, пока запас сил
+     * не восстановится до [EXHAUSTION_CLEAR].
+     */
+    fun exhaustionState(stamina: Float, wasExhausted: Boolean): Boolean =
+        (wasExhausted || stamina <= 0f) && stamina < EXHAUSTION_CLEAR
+
     fun canPay(stamina: Float, exhausted: Boolean, cost: Float): Boolean =
         !exhausted && stamina >= cost
 

@@ -3,6 +3,7 @@ package game.shared
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class GameProtocolTest {
@@ -275,5 +276,41 @@ class GameProtocolTest {
         assertEquals(null, GameProtocol.parseRequest("REPAIR 7 0"))
         assertEquals(null, GameProtocol.parseRequest("REPAIR 7 HOLSTERED"))
         assertEquals(null, GameProtocol.parseRequest("REPAIR 7"))
+    }
+
+    @Test
+    fun `pose carries crouch together with the other flags`() {
+        fun parsed(crouching: Boolean) =
+            GameProtocol.parseRequest(GameProtocol.poseRequest(7, 1f, 2f, 3f, 0.5f, 2, crouching = crouching))
+        assertEquals(ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 2), parsed(false))
+        assertEquals(
+            ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 2, crouching = true),
+            parsed(true),
+        )
+        assertEquals(
+            ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 0, blocking = true, sprinting = true, crouching = true),
+            GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 BLOCK+SPRINT+CROUCH"),
+        )
+        assertEquals(
+            ClientCommand.Pose(7, 1f, 2f, 3f, 0.5f, 0, crouching = true),
+            GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 CROUCH"),
+        )
+        assertEquals(null, GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 CROUCH+CROUCH"))
+        assertEquals(null, GameProtocol.parseRequest("POSE 7 1 2 3 0.5 0 BLOCK+CROUCHING"))
+    }
+
+    @Test
+    fun `crouch travels in snapshot as a separate player line`() {
+        val crouching = PlayerSnapshot(7, 1f, 2f, 3f, 0.5f, crouching = true)
+        val standing = PlayerSnapshot(8, 1f, 2f, 3f, 0.5f)
+        val body = GameProtocol.encodeSnapshot(WorldSnapshot(7, listOf(crouching, standing)))
+        assertTrue(body.lines().contains("K 7 1"))
+        assertTrue(body.lines().contains("K 8 0"))
+        val parsed = GameProtocol.parseSnapshot(body)
+        assertTrue(parsed.players.single { it.id == 7L }.crouching)
+        assertFalse(parsed.players.single { it.id == 8L }.crouching)
+        // Снимок без строки K читается как обычный стоящий герой.
+        val legacy = GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n1 0 0 0 0").players.single()
+        assertFalse(legacy.crouching)
     }
 }

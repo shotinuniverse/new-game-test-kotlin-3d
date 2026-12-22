@@ -50,6 +50,7 @@ import game.shared.WoundKind
 import game.shared.WoundRules
 import game.shared.Wounds
 import game.shared.Durability
+import game.shared.StealthRules
 import game.shared.ShotPoint
 import game.shared.ShotTarget
 import game.shared.BanditArms
@@ -95,6 +96,8 @@ class GameWorld(
     private val players = LinkedHashMap<Long, SimPlayer>()
     private val sessionByPlayer = HashMap<Long, String>()
     private val random = SecureRandom()
+    // Отдельный бросок для исхода выстрела: тесты могут сделать его воспроизводимым.
+    private var fireRoll: () -> Float = { random.nextFloat() }
     private var woundChanceRoll: () -> Float = { random.nextFloat() }
     private var woundKindRoll: () -> Float = { random.nextFloat() }
     private var bleedChanceRoll: () -> Float = { random.nextFloat() }
@@ -356,6 +359,7 @@ class GameWorld(
     fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         val now = clock()
+        player.wasSprinting = false
         updateStamina(player, now)
         if (player.isDead) return snapshot(playerId)
         val dt = player.consumeMovementTime(now)
@@ -385,12 +389,15 @@ class GameWorld(
 
     fun setPose(
         playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?,
-        blocking: Boolean = false, sprinting: Boolean = false,
+        blocking: Boolean = false, sprinting: Boolean = false, crouching: Boolean = false,
     ): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         val now = clock()
         updateStamina(player, now)
         if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
+        // Присед — намерение игрока, как блок и бег: сервер лишь хранит его для
+        // обнаружения врагами и раздаёт остальным в снимке.
+        player.crouching = crouching
         if (!player.blocking(now)) player.guard.update(false, now)
         // Во время уклонения нельзя поднять блок: сначала нужно закончить манёвр.
         val wantsBlock = blocking && !player.dodging(now)
@@ -409,15 +416,19 @@ class GameWorld(
         updatePosition(player, nx, ny, nz, yaw)
         val moved = kotlin.math.hypot(nx - fromX, nz - fromZ)
         if (moved > 0.0005f) player.lastMovedAt = now
-        // Бег клиент объявляет флагом SPRINT в POSE. Сервер списывает выносливость
-        // за ту же долю времени, только если шаг действительно быстрее ходьбы.
-        // Рывок уклонения уже оплачен и отдельным бегом не считается.
-        if (sprinting && elapsed > 0f && moved > 0f && !player.dodging(now) && !player.exhausted &&
+        // Бег клиент объявляет флагом SPRINT в POSE. Если он уже остановился из-за нуля,
+        // запоздавший POSE без флага всё равно должен списать последний быстрый отрезок:
+        // иначе сервер оставит 1–2 силы и не включит одышку.
+        val fastStep = elapsed > 0f && moved > 0f && !player.dodging(now) &&
             moved / elapsed > (WorldCollision.WALK_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD) *
                 WoundRules.speedFactor(player.wounds)
+        val missedSprint = StaminaRules.SPRINT_DRAIN_PER_SECOND * elapsed
+        if (!player.exhausted && fastStep &&
+            (sprinting || player.wasSprinting && player.stamina <= missedSprint)
         ) {
             drainSprint(player, elapsed, now)
         }
+        player.wasSprinting = sprinting && !player.exhausted
 
         return snapshot(playerId)
     }
@@ -431,6 +442,7 @@ class GameWorld(
     fun dodge(playerId: Long, respawnCount: Int, forward: Int, strafe: Int): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         val now = clock()
+        player.wasSprinting = false
         updateStamina(player, now)
         if (player.isDead || respawnCount != player.respawnCount) return snapshot(playerId)
         if (player.blocking(now) || player.reloadAt != null || player.dodging(now)) return snapshot(playerId)
@@ -449,10 +461,7 @@ class GameWorld(
         player.dodgeStartedAt = now
         player.dodgeReadyAt = now + StaminaRules.nanos(StaminaRules.DODGE_COOLDOWN_SECONDS)
         player.stamina = (player.stamina - StaminaRules.DODGE_COST).coerceAtLeast(0f)
-        if (player.stamina <= 0f) {
-            player.stamina = 0f
-            player.exhausted = true
-        }
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         player.recoveryReadyAt = maxOf(
             player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
         )
@@ -478,10 +487,7 @@ class GameWorld(
         if (!StanceRules.canSwitch(player.stamina, player.exhausted, now, player.stanceReadyAt))
             return Outcome.Refused("На смену стойки пока не хватает сил")
         player.stamina = (player.stamina - StanceRules.SWITCH_COST).coerceAtLeast(0f)
-        if (player.stamina <= 0f) {
-            player.stamina = 0f
-            player.exhausted = true
-        }
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         // Только продлеваем задержку восстановления, никогда не сокращаем её.
         player.recoveryReadyAt = maxOf(
             player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
@@ -522,6 +528,7 @@ class GameWorld(
 
     /** Восстановление и одышка идут по часам сервера, пока игрок в мире. */
     private fun updateStamina(player: SimPlayer, now: Long) {
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         val from = player.staminaAt
         if (now <= from) return
         player.staminaAt = now
@@ -549,7 +556,7 @@ class GameWorld(
             if (seconds > 0f) {
                 player.stamina = (player.stamina + StaminaRules.recoveryPerSecond(idle) * seconds)
                     .coerceAtMost(StaminaRules.MAX)
-                if (player.exhausted && player.stamina >= StaminaRules.EXHAUSTION_CLEAR) player.exhausted = false
+                player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
             }
             cursor = next
         }
@@ -558,10 +565,7 @@ class GameWorld(
     private fun drainSprint(player: SimPlayer, seconds: Float, now: Long) {
         if (player.isDead || player.dodging(now)) return
         player.stamina = (player.stamina - StaminaRules.SPRINT_DRAIN_PER_SECOND * seconds).coerceAtLeast(0f)
-        if (player.stamina <= 0f) {
-            player.stamina = 0f
-            player.exhausted = true
-        }
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         player.recoveryReadyAt = maxOf(
             player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
         )
@@ -574,10 +578,7 @@ class GameWorld(
         val cost = meleeStaminaCost(player)
         if (!StaminaRules.canPay(player.stamina, player.exhausted, cost)) return false
         player.stamina = (player.stamina - cost).coerceAtLeast(0f)
-        if (player.stamina <= 0f) {
-            player.stamina = 0f
-            player.exhausted = true
-        }
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         player.recoveryReadyAt = maxOf(
             player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
         )
@@ -623,6 +624,41 @@ class GameWorld(
         player.paidSwingSerial = -1L
     }
 
+    /** Направление взгляда крипа на сервере: та же формула, что и у игрока. */
+    private fun creepLookX(creep: SimCreep) = sin(creep.yaw)
+    private fun creepLookZ(creep: SimCreep) = -cos(creep.yaw)
+
+    private fun isAwareOf(creep: SimCreep, player: SimPlayer, now: Long): Boolean =
+        creep.alertPlayer == player.id && now < creep.alertUntil
+
+    /**
+     * Враг запомнил игрока: после удара или шума он разворачивается к обидчику
+     * и некоторое время помнит о нём, даже потеряв из виду. Повторно
+     * подкрасться со спины к уже встревоженному врагу нельзя.
+     */
+    private fun alertCreep(creep: SimCreep, player: SimPlayer, now: Long) {
+        if (creep.isDead) return
+        creep.alertPlayer = player.id
+        creep.alertUntil = now + ALERT_MEMORY_NANOS
+        creep.yaw = atan2(player.x - creep.x, creep.z - player.z)
+    }
+
+    /**
+     * Скрытая атака: цель ещё не заметила атакующего, атакующий стоит у неё за
+     * спиной, смотрит на неё и между ними нет стены. Расстояние до цели уже
+     * проверил [nearestCreep]. Всё решает сервер и только в момент попадания.
+     */
+    private fun canBackstab(attacker: SimPlayer, creep: SimCreep, now: Long): Boolean {
+        if (creep.isDead || isAwareOf(creep, attacker, now)) return false
+        val dx = attacker.x - creep.x
+        val dz = attacker.z - creep.z
+        if (!StealthRules.inBackArc(creepLookX(creep), creepLookZ(creep), dx, dz)) return false
+        // Атакующий должен смотреть на жертву, а не бить вслепую в другую сторону.
+        if (!WorldRules.facingAttack(attacker.yaw, -dx, -dz)) return false
+        // Тот же запас по высоте, что у клинка разбойника: стена или уступ его останавливают.
+        return Flintlock.bladeClear(attacker.feet(), creep.feet())
+    }
+
     private fun applySwordHit(attacker: SimPlayer, creep: SimCreep, now: Long) {
         if (attacker.lastHitSwingSerial == attacker.swingSerial) return
         val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
@@ -633,6 +669,8 @@ class GameWorld(
             attacker.lastAttackAt = now
             attacker.lastHitSwingSerial = attacker.swingSerial
             attacker.counterAt = null
+            // Неудачный замах рядом с врагом тоже выдаёт героя.
+            alertCreep(creep, attacker, now)
             broadcastCombat(attacker, CombatEvent(
                 ++nextCombatEvent, CombatKind.MISS, 0,
                 attacker.x, attacker.y + 0.95f, attacker.z,
@@ -641,18 +679,31 @@ class GameWorld(
             ))
             return
         }
-        val kind = CombatRules.swordHit(attacker.progress, counter)
+        // Скрытность проверяется до разворота жертвы и до начисления урона:
+        // замеченный или развернувшийся враг бонуса уже не даёт.
+        val backstab = canBackstab(attacker, creep, now)
+        val kind = if (backstab) CombatKind.BACKSTAB else CombatRules.swordHit(attacker.progress, counter)
+        val damageKind = if (backstab && attacker.progress.skillLevel(Skill.ONE_HANDED) == 100 && swordHitRoll() == 0f) {
+            CombatKind.CRITICAL
+        } else if (backstab) CombatKind.HIT else kind
         val base = CombatRules.meleeDamage(
-            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), kind,
+            attacker.level, itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), damageKind,
         )
+        val raw = if (backstab) StealthRules.backstabDamage(
+            base,
+            attacker.progress.attribute(Attribute.DEXTERITY),
+            attacker.progress.skillLevel(Skill.STEALTH),
+        ) else base
         val power = StanceRules.outgoingDamage(
-            Durability.meleeDamage(base, attacker.swordDurability),
+            Durability.meleeDamage(raw, attacker.swordDurability),
             attacker.swingStance,
         )
         wearSword(attacker)
         attacker.pendingAttackAt = null
         attacker.pendingAttackTargetId = null
         attacker.pendingAttackSerial = null
+        // Жертва реагирует сразу: разворачивается к обидчику и запоминает его.
+        alertCreep(creep, attacker, now)
         hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, kind)
         attacker.lastAttackAt = now
         attacker.lastHitSwingSerial = attacker.swingSerial
@@ -814,7 +865,8 @@ class GameWorld(
 
     fun fire(id: Long, pitch: Float): Outcome {
         val player = activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
-        if (player.isDead || player.weapon != Weapon.PISTOL || clock() < player.weaponReadyAt)
+        val now = clock()
+        if (player.isDead || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
             return Outcome.Refused("Пистолет ещё не готов")
         if (!player.pistolLoaded) return Outcome.Refused("Пистолет не заряжен")
         if (Durability.isBroken(player.pistolDurability)) return Outcome.Refused("Пистолет сломан")
@@ -824,11 +876,18 @@ class GameWorld(
         player.pistolLoaded = false
         player.pistolDurability = Durability.wear(player.pistolDurability, Durability.PISTOL_SHOT_WEAR)
         saveProgress(player)
-        val spread = WoundRules.pistolSpread(
-            Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)),
-            player.wounds,
-        ) * spreadFactor
-        startShot(player.feet(), player.yaw, pitch, spread, player, player.stance, damageFactor)
+        // Заряд расходуется в любом случае. Осечка не создаёт пулю, дым и выстрел;
+        // повторный FIRE до перезарядки отклоняется до броска, поэтому не переигрывает исход.
+        if (Flintlock.misfires(player.progress.skillLevel(Skill.PISTOLS), fireRoll())) {
+            emitMisfire(player, Flintlock.muzzle(player.feet()))
+            return Outcome.Ok(snapshot(id))
+        }
+        startShot(player.feet(), player.yaw, pitch,
+            WoundRules.pistolSpread(
+                Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)),
+                player.wounds,
+            ) * spreadFactor,
+            player, player.stance, damageFactor)
         return Outcome.Ok(snapshot(id))
     }
 
@@ -863,6 +922,19 @@ class GameWorld(
         }
     }
 
+    /** Осечку видят и слышат все ближние игроки; пули и порохового облака нет. */
+    private fun emitMisfire(shooter: SimPlayer, muzzle: ShotPoint) {
+        val event = CombatEvent(
+            ++nextCombatEvent, CombatKind.MISFIRE, 0,
+            muzzle.x, muzzle.y, muzzle.z,
+            shooter.x, shooter.y + 0.95f, shooter.z,
+            attackerId = shooter.id,
+        )
+        for (observer in players.values) {
+            if (observer.feet().distanceSquared(muzzle) < 28f * 28f) observer.receive(event)
+        }
+    }
+
     private fun advanceShots(now: Long, dt: Float) {
         if (bullets.isEmpty()) return
         val hostileTargets = creeps.filterNot { it.isDead }.map {
@@ -885,7 +957,8 @@ class GameWorld(
                 players[id]?.takeUnless { it.isDead }?.let { hurtPlayer(it, damage, now) }
             } else {
                 creeps.firstOrNull { it.slot.id == id && !it.isDead }?.let {
-                    hitCreep(it, owner, StanceRules.outgoingDamage(damage, shot.stance), Skill.PISTOLS, now)
+                    hitCreep(it, owner, StanceRules.outgoingDamage(damage, shot.stance), Skill.PISTOLS, now,
+                        CombatKind.SHOT_HIT)
                 }
             }
         }
@@ -1410,6 +1483,8 @@ class GameWorld(
                 creep.z = creep.slot.z
                 creep.yaw = 0f
                 creep.lastAttackAt = null
+                creep.alertPlayer = 0L
+                creep.alertUntil = 0L
             }
             return
         }
@@ -1435,17 +1510,7 @@ class GameWorld(
             }
             return
         }
-        val target = players.values.asSequence()
-            .filter { !it.isDead && sessionIsActive(it, now) }
-            .map { it to distanceTo(it, creep.x, Terrain.walkingHeight(creep.x, creep.z), creep.z) }
-            .filter { (target, distance) ->
-                val range = target.progress.detectionRange(
-                    target.wardrobe.detectionRange + if (creep.bandit) CombatRules.BANDIT_DETECTION_BONUS else 0f,
-                )
-                distance <= range * range
-            }
-            .minByOrNull { (_, distance) -> distance }
-        val (player, distance) = target ?: run {
+        val (player, distance) = creepTarget(creep, now) ?: run {
             if (creep.bandit) creep.arms.update(dt, Float.POSITIVE_INFINITY, false)
             moveCreep(creep, creep.slot.x, creep.slot.z, CombatRules.CREEP_SPEED * dt)
             return
@@ -1473,6 +1538,53 @@ class GameWorld(
         } else {
             moveCreep(creep, player.x, player.z, CombatRules.CREEP_SPEED * dt)
         }
+    }
+
+    /**
+     * Кого крип замечает в этот тик. Видит в переднем секторе; присевшего — вдвое
+     * ближе, а со спины его выдают лишь шаги вплотную. Замеченного игрока крип
+     * помнит [ALERT_MEMORY_NANOS] секунд после того, как потерял из виду: за это
+     * время он преследует его по последнему известному направлению (по текущей
+     * позиции, как и раньше), но память не продлевает.
+     */
+    private fun creepTarget(creep: SimCreep, now: Long): Pair<SimPlayer, Float>? {
+        val creepY = Terrain.walkingHeight(creep.x, creep.z)
+        val lookX = creepLookX(creep)
+        val lookZ = creepLookZ(creep)
+        fun distanceSquared(player: SimPlayer) =
+            distanceTo(player, creep.x, creepY, creep.z)
+
+        val spotted = players.values.asSequence()
+            .filter { !it.isDead && sessionIsActive(it, now) }
+            .map { it to distanceSquared(it) }
+            .filter { (player, distanceSquared) ->
+                val distance = sqrt(distanceSquared)
+                val range = player.progress.detectionRange(
+                    player.wardrobe.detectionRange + if (creep.bandit) CombatRules.BANDIT_DETECTION_BONUS else 0f,
+                )
+                StealthRules.notices(
+                    lookX, lookZ, player.x - creep.x, player.z - creep.z, distance, range, player.crouching,
+                )
+            }
+            .minByOrNull { (_, distanceSquared) -> distanceSquared }
+        if (spotted != null) {
+            val (player, distanceSquared) = spotted
+            creep.alertPlayer = player.id
+            creep.alertUntil = now + ALERT_MEMORY_NANOS
+            return player to sqrt(distanceSquared)
+        }
+        if (creep.alertPlayer != 0L && now < creep.alertUntil) {
+            val known = players[creep.alertPlayer]
+            if (known != null && !known.isDead && sessionIsActive(known, now)) {
+                val distanceSquared = distanceSquared(known)
+                if (distanceSquared <= LOSE_PLAYER_RANGE * LOSE_PLAYER_RANGE) {
+                    return known to sqrt(distanceSquared)
+                }
+            }
+        }
+        creep.alertPlayer = 0L
+        creep.alertUntil = 0L
+        return null
     }
 
     private fun moveCreep(creep: SimCreep, x: Float, z: Float, maxStep: Float) {
@@ -1542,9 +1654,11 @@ class GameWorld(
         player.dodgeStartedAt = null
         player.stamina = StaminaRules.MAX
         player.exhausted = false
+        player.wasSprinting = false
         player.stance = CombatStance.NEUTRAL
         player.stanceReadyAt = Long.MIN_VALUE
         player.swingStance = CombatStance.NEUTRAL
+        player.crouching = false
         player.staminaAt = now
         player.recoveryReadyAt = Long.MIN_VALUE
         player.diedAt = now
@@ -1589,9 +1703,11 @@ class GameWorld(
                 player.weaponReadyAt = Long.MIN_VALUE
                 player.stamina = StaminaRules.MAX
                 player.exhausted = false
+                player.wasSprinting = false
                 player.stance = CombatStance.NEUTRAL
                 player.stanceReadyAt = Long.MIN_VALUE
                 player.swingStance = CombatStance.NEUTRAL
+                player.crouching = false
                 player.staminaAt = now
                 player.recoveryReadyAt = Long.MIN_VALUE
                 player.lastMovedAt = now - IDLE_AFTER_NANOS
@@ -1646,6 +1762,10 @@ class GameWorld(
         this.clock = clock
     }
 
+    internal fun setFireRollForTest(roll: () -> Float) {
+        fireRoll = roll
+    }
+
     internal fun setWoundRollsForTest(
         chance: Float,
         kind: Float,
@@ -1662,6 +1782,18 @@ class GameWorld(
 
     internal fun setSwordHitRollForTest(roll: Float) {
         swordHitRoll = { roll }
+    }
+
+    /** Только для тестов: поставить живого крипа в точку и задать ему направление взгляда. */
+    internal fun placeCreepForTest(id: Long, x: Float, z: Float, yaw: Float) {
+        val creep = creeps.firstOrNull { it.slot.id == id } ?: return
+        creep.x = x
+        creep.z = z
+        creep.yaw = yaw
+        creep.alertPlayer = 0L
+        creep.alertUntil = 0L
+        creep.navigation.reset()
+        creep.strikeAt = null
     }
 
     internal fun inflictWoundForTest(playerId: Long, kind: WoundKind) {
@@ -2137,6 +2269,7 @@ class GameWorld(
                 armBleedRate = player.wounds.armBleedRate,
                 swordDurability = Durability.clamp(player.swordDurability),
                 pistolDurability = Durability.clamp(player.pistolDurability),
+                crouching = player.crouching,
             )
         },
         entities = creeps.map { creep ->
@@ -2266,6 +2399,7 @@ class GameWorld(
         var paidSwingSerial: Long = -1L,
         var stamina: Float = StaminaRules.MAX,
         var exhausted: Boolean = false,
+        var wasSprinting: Boolean = false,
         var staminaAt: Long,
         var recoveryReadyAt: Long = Long.MIN_VALUE,
         var lastMovedAt: Long,
@@ -2297,6 +2431,7 @@ class GameWorld(
         var bleedCarry: Float = 0f,
         var swordDurability: Int = Durability.MAX,
         var pistolDurability: Int = Durability.MAX,
+        var crouching: Boolean = false,
     ) {
         fun feet() = ShotPoint(x, y, z)
         fun receive(event: CombatEvent) {
@@ -2331,6 +2466,9 @@ class GameWorld(
         var diedAt = 0L
         var strikeAt: Long? = null
         var victim = 0L
+        /** Игрок, которого крип заметил или который его ударил; 0 — никого. */
+        var alertPlayer: Long = 0L
+        var alertUntil: Long = 0L
 
         fun beginSwing(player: SimPlayer, now: Long) {
             victim = player.id
@@ -2357,6 +2495,8 @@ class GameWorld(
 
         val CREEP_ATTACK_COOLDOWN_NANOS = (CombatRules.CREEP_ATTACK_COOLDOWN * 1_000_000_000L).toLong()
         const val CREEP_RESPAWN_NANOS = CreepCamp.RESPAWN_SECONDS * 1_000_000_000L
+        val ALERT_MEMORY_NANOS = (StealthRules.ALERT_MEMORY_SECONDS * 1_000_000_000L).toLong()
+        const val LOSE_PLAYER_RANGE = 14f
         val COUNTER_NANOS = (CombatRules.COUNTER_SECONDS * 1_000_000_000L).toLong()
         val GUARDIAN_WINDUP_NANOS = (CombatRules.GUARDIAN_WINDUP_SECONDS * 1_000_000_000L).toLong()
 

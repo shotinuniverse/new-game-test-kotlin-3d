@@ -69,4 +69,30 @@ class FlintlockTest {
         assertNull(GameProtocol.parseRequest("FIRE 1 NaN"))
         assertNull(GameProtocol.parseRequest("FIRE 1 1.6"))
     }
+
+    @Test
+    fun `misfire chance depends on skill, wear and damp powder`() {
+        assertEquals(0.10f, Flintlock.misfireChance(0), 0.0001f)
+        assertEquals(0.055f, Flintlock.misfireChance(50), 0.0001f)
+        assertEquals(0.01f, Flintlock.misfireChance(100), 0.0001f)
+        assertEquals(0.16f, Flintlock.misfireChance(0, condition = 0), 0.0001f)
+        assertEquals(0.25f, Flintlock.misfireChance(0, wet = true), 0.0001f)
+        assertEquals(0.085f, Flintlock.misfireChance(50, condition = 50), 0.0001f)
+        assertTrue(Flintlock.misfireChance(0, condition = -20) <= Flintlock.MAX_MISFIRE_CHANCE)
+        assertTrue(Flintlock.misfires(0, 0.0999f))
+        assertFalse(Flintlock.misfires(0, 0.10f))
+        assertTrue(Flintlock.misfires(100, 0.009f))
+        assertFalse(Flintlock.misfires(100, 0.01f))
+    }
+
+    @Test
+    fun `misfire combat event keeps its shooter through the protocol`() {
+        val event = CombatEvent(7, CombatKind.MISFIRE, 0, 1f, 1.13f, -2f,
+            fromX = 1f, fromY = 1.95f, fromZ = -2f, attackerId = 42)
+        val snapshot = WorldSnapshot(42, listOf(PlayerSnapshot(42, 1f, 0f, -2f, 0f)), combat = listOf(event))
+        val encoded = GameProtocol.encodeSnapshot(snapshot).also {
+            assertTrue(it.contains("\nB 7 MISFIRE::42 0 "))
+        }
+        assertEquals(snapshot, GameProtocol.parseSnapshot(encoded))
+    }
 }

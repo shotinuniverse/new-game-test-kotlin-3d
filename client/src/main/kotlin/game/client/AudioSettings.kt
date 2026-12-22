@@ -37,7 +37,7 @@ internal class AudioSettings(private val path: Path = Path.of(System.getProperty
         val current by lazy { AudioSettings() }
         fun channel(name: String) = when (name) {
             "rain.wav","wind.wav","strong wind.wav" -> SoundChannel.WEATHER
-            "rustling of leaves.wav","twilight.wav" -> SoundChannel.AMBIENCE
+            "rustling of leaves.wav","twilight.wav","a sound near the lake.wav" -> SoundChannel.AMBIENCE
             else -> SoundChannel.MASTER
         }
     }

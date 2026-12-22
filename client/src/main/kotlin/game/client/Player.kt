@@ -18,6 +18,7 @@ import game.shared.Wounds
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
+import kotlin.math.roundToInt
 
 class Player {
 
@@ -39,6 +40,7 @@ class Player {
         const val RESPAWN_TIME = Leveling.RESPAWN_SECONDS
         // Монету подбираем, подойдя вплотную
         const val GOLD_PICKUP_RANGE = 1.3f
+        const val MISFIRE_ANIMATION_SECONDS = 0.62f
 
         // Здоровье и урон растут с уровнем — правила в game.shared.Leveling
         const val LEVEL_UP_EFFECT_TIME = 1.5f
@@ -81,6 +83,7 @@ class Player {
 
     // Таймер эффекта повышения уровня
     private var levelUpEffectTime = 0f
+    private var levelUpSoundPending = false
 
     // Атака
     var weapon = Weapon.SWORD
@@ -91,6 +94,7 @@ class Player {
     fun parryAnimation() { parryLeft = 0.25f }
     private var previousWeapon = Weapon.SWORD
     private var recoil = 0f
+    private var misfireLeft = 0f
     val weaponReady get() = drawLeft == 0f
 
     fun equip(weapon: Weapon) {
@@ -99,9 +103,28 @@ class Player {
         this.weapon = weapon
         drawLeft = Flintlock.DRAW_SECONDS
         combo.reset()
+        recoil = 0f
+        misfireLeft = 0f
     }
 
-    fun shotAnimation() { recoil = 1f }
+    fun shotAnimation() {
+        misfireLeft = 0f
+        recoil = 1f
+    }
+
+    /** Короткий клевок ствола книзу после осечки — не отдача выстрела. */
+    fun misfireAnimation() {
+        recoil = 0f
+        misfireLeft = MISFIRE_ANIMATION_SECONDS
+    }
+
+    /** 0 в покое и на краях, 1 в середине короткой анимации осечки. */
+    internal fun misfirePose(): Float {
+        if (misfireLeft <= 0f) return 0f
+        val progress = (1f - misfireLeft / MISFIRE_ANIMATION_SECONDS).coerceIn(0f, 1f)
+        return kotlin.math.sin(progress * kotlin.math.PI.toFloat())
+    }
+
     fun pulseWoundedArm() { if (!isDead) woundPulseAge = 0f }
     fun woundArmFlush() = if (isDead) 0f else WoundPulse.flush(woundPulseAge)
     fun feet() = ShotPoint(position.x, position.y, position.z)
@@ -111,7 +134,7 @@ class Player {
         if (isDead || next == stance || simTime < stanceReadyAt) return false
         if (!StaminaRules.canPay(stamina, exhausted, StanceRules.SWITCH_COST)) return false
         stamina = (stamina - StanceRules.SWITCH_COST).coerceAtLeast(0f)
-        exhausted = stamina <= 0f
+        exhausted = StaminaRules.exhaustionState(stamina, exhausted)
         recoveryDelay = maxOf(recoveryDelay, StaminaRules.RECOVERY_DELAY_SECONDS)
         predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         stanceReadyAt = simTime + StanceRules.SWITCH_COOLDOWN_SECONDS
@@ -156,6 +179,8 @@ class Player {
     private var awaitingDodgeAck = false
     private var awaitingDodgeSince = 0f
     private var predictSpendUntil = 0f
+    /** Бег уже предсказал ноль сил, но старый снимок сервера ещё может не знать об одышке. */
+    private var awaitingExhaustionAck = false
     val dodging get() = dodgeLeft > 0f
 
     /**
@@ -166,7 +191,7 @@ class Player {
         val cost = CombatRules.meleeStaminaCost(oneHandedSkillLevel)
         if (isDead || blocking || !StaminaRules.canPay(stamina, exhausted, cost)) return false
         stamina = (stamina - cost).coerceAtLeast(0f)
-        exhausted = stamina <= 0f
+        exhausted = StaminaRules.exhaustionState(stamina, exhausted)
         recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
         predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         return true
@@ -186,7 +211,7 @@ class Player {
         dodgeLeft = StaminaRules.DODGE_SECONDS
         dodgeCooldown = StaminaRules.DODGE_COOLDOWN_SECONDS
         stamina = (stamina - StaminaRules.DODGE_COST).coerceAtLeast(0f)
-        exhausted = stamina <= 0f
+        exhausted = StaminaRules.exhaustionState(stamina, exhausted)
         recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
         predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         combo.cancel()
@@ -208,6 +233,7 @@ class Player {
         stamina = StaminaRules.MAX
         exhausted = false
         recoveryDelay = 0f
+        awaitingExhaustionAck = false
         groundSpeed = 0f
         sprintingNow = false
         awaitingDodgeAck = false
@@ -259,13 +285,9 @@ class Player {
         kind: CombatKind = CombatKind.HIT,
         skillBonus: Int = 0,
         weaponFactor: Float = 1f,
+        backstab: (CombatEntity) -> Float? = { null },
     ): List<Pair<CombatEntity, Int>> {
         if (isDead || blocking) return emptyList()
-
-        // Урон растёт с уровнем и от предметов (меч, кольцо)
-        val raw = CombatRules.meleeDamage(level, damageBonus, skillBonus, kind)
-        val scaled = if (weaponFactor >= 1f) raw else maxOf(1, (raw * weaponFactor).toInt())
-        val damage = StanceRules.outgoingDamage(scaled, stance)
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -274,6 +296,14 @@ class Player {
             val dz = entity.position.z - position.z
             val dist = kotlin.math.sqrt(dx * dx + dz * dz)
             if (dist <= ATTACK_RANGE) {
+                // Урон растёт с уровнем и от предметов (меч, кольцо). Скрытая атака
+                // добавляет множитель ловкости и «Скрытности» поверх обычного удара.
+                val surprise = backstab(entity)
+                val hitKind = if (surprise != null) CombatKind.BACKSTAB else kind
+                val base = CombatRules.meleeDamage(level, damageBonus, skillBonus, if (surprise != null) CombatKind.HIT else kind)
+                val raw = if (surprise != null) (base * surprise).roundToInt().coerceAtLeast(base) else base
+                val scaled = if (weaponFactor >= 1f) raw else maxOf(1, (raw * weaponFactor).toInt())
+                val damage = StanceRules.outgoingDamage(scaled, stance)
                 val dealt = minOf(entity.hp, damage)
                 entity.hp -= dealt
                 hits.add(entity to dealt)
@@ -283,7 +313,7 @@ class Player {
                     // Опыт — сразу, а золото с крипа падает монетой (её подбирают на месте)
                     gainXp(CombatRules.CREEP_XP_REWARD)
                 }
-                if (kind == CombatKind.COUNTER) break
+                if (hitKind == CombatKind.COUNTER) break
             }
         }
         return hits
@@ -299,12 +329,15 @@ class Player {
             maxHp = Leveling.maxHp(level) + hpBonus
             if (!isDead) hp = maxHp
             levelUpEffectTime = LEVEL_UP_EFFECT_TIME
+            levelUpSoundPending = true
         }
     }
 
     fun initializeLocal(saved: PlayerSnapshot) {
         applyServerState(saved)
         adoptPose(saved)
+        // Entering an existing character is not a fresh level-up.
+        levelUpSoundPending = false
     }
 
     fun adopt(saved: PlayerSnapshot) {
@@ -357,13 +390,18 @@ class Player {
         wounds = saved.wounds
         equip(saved.weapon)
         pistolReloading = saved.reloadSeconds > 0f
-        if (saved.level > level) levelUpEffectTime = LEVEL_UP_EFFECT_TIME
+        if (saved.level > level) {
+            levelUpEffectTime = LEVEL_UP_EFFECT_TIME
+            if (!remote) levelUpSoundPending = true
+        }
         if (saved.respawnCount != respawnCount || (saved.isDead && !isDead)) {
             adoptPose(saved)
             resetMovement()
             onGround = false
             jumpQueued = false
             combo.reset()
+            recoil = 0f
+            misfireLeft = 0f
             stanceReadyAt = 0f
             woundPulseAge = WoundPulse.DURATION
         }
@@ -375,7 +413,17 @@ class Player {
         isDead = saved.isDead
         respawnTimer = saved.respawnTimer
         respawnCount = saved.respawnCount
+        // Присед остальных приходит сервером; свой герой держит его сам, чтобы
+        // ввод не ждал ответа сети.
+        if (remote) isCrouching = saved.crouching
         if (!remote) syncServerManeuver(saved)
+    }
+
+    /** True once after a level-up, so the view can play its cue exactly once. */
+    fun consumeLevelUpSound(): Boolean {
+        val pending = levelUpSoundPending
+        levelUpSoundPending = false
+        return pending
     }
 
     /**
@@ -390,6 +438,7 @@ class Player {
             lastServerDodgeSerial = saved.dodgeSerial
             stamina = saved.stamina
             exhausted = saved.exhausted
+            awaitingExhaustionAck = false
             // Переподключились посреди уклонения — доигрываем остаток, как его видит сервер.
             if (saved.dodgeAge >= 0f && !saved.isDead) {
                 dodgeLeft = (StaminaRules.DODGE_SECONDS - saved.dodgeAge).coerceAtLeast(0f)
@@ -416,14 +465,36 @@ class Player {
         when {
             force || saved.stamina < stamina - 0.001f -> {
                 stamina = saved.stamina
-                exhausted = saved.exhausted
+                adoptServerExhaustion(saved)
             }
-            predicting -> if (saved.exhausted) exhausted = true
+            predicting -> if (saved.exhausted) {
+                exhausted = true
+                awaitingExhaustionAck = false
+            }
             kotlin.math.abs(saved.stamina - stamina) >= STAMINA_SYNC_EPSILON || saved.exhausted != exhausted -> {
                 stamina = saved.stamina
-                exhausted = saved.exhausted
+                adoptServerExhaustion(saved)
             }
         }
+    }
+
+    /**
+     * Одышка, предсказанная бегом, не снимается старым снимком с остатком 1–2 силы:
+     * сервер мог не успеть списать последний рывок перед остановкой. Ждём его
+     * подтверждения или восстановления до 30.
+     */
+    private fun adoptServerExhaustion(saved: PlayerSnapshot) {
+        if (saved.exhausted) {
+            awaitingExhaustionAck = false
+            exhausted = true
+            return
+        }
+        if (awaitingExhaustionAck && saved.stamina < StaminaRules.EXHAUSTION_CLEAR) {
+            exhausted = true
+            return
+        }
+        awaitingExhaustionAck = false
+        exhausted = false
     }
 
     private fun startRemoteDodge(saved: PlayerSnapshot) {
@@ -528,6 +599,7 @@ class Player {
         drawLeft = (drawLeft - dt).coerceAtLeast(0f)
         parryLeft = (parryLeft - dt).coerceAtLeast(0f)
         recoil = (recoil - 6f * dt).coerceAtLeast(0f)
+        misfireLeft = (misfireLeft - dt).coerceAtLeast(0f)
         woundPulseAge = (woundPulseAge + dt).coerceAtMost(WoundPulse.DURATION)
         if (remote) {
             if (remoteSwingProgress > 0f) {
@@ -666,8 +738,10 @@ class Player {
         sprintingNow = !dodging && sprint && groundSpeed >
             (MOVE_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD) * woundScale
         if (sprintingNow) {
+            val wasExhausted = exhausted
             stamina = (stamina - StaminaRules.SPRINT_DRAIN_PER_SECOND*dt).coerceAtLeast(0f)
-            exhausted = stamina <= 0f
+            exhausted = StaminaRules.exhaustionState(stamina, exhausted)
+            if (!wasExhausted && exhausted) awaitingExhaustionAck = true
             recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
             // An in-flight pose can still contain the pre-sprint stamina. Keep the
             // predicted spend until the server has had time to process recent poses.
@@ -677,7 +751,8 @@ class Player {
             if (recoveryDelay == 0f && onGround) {
                 val recovery = StaminaRules.recoveryPerSecond(groundSpeed < 0.1f)
                 stamina = (stamina + recovery*dt).coerceAtMost(StaminaRules.MAX)
-                if (stamina >= StaminaRules.EXHAUSTION_CLEAR) exhausted = false
+                exhausted = StaminaRules.exhaustionState(stamina, exhausted)
+                if (!exhausted) awaitingExhaustionAck = false
             }
         }
 
@@ -1081,11 +1156,11 @@ class Player {
         val animWeapon = if (weapon == Weapon.HOLSTERED && drawLeft > 0f) previousWeapon else weapon
         if (animWeapon != Weapon.HOLSTERED && (animWeapon == Weapon.PISTOL || drawLeft > 0f)) {
             val progress = if (weapon == Weapon.HOLSTERED) drawLeft / Flintlock.DRAW_SECONDS else 1f - drawLeft / Flintlock.DRAW_SECONDS
-            SkeletalAnimator.readyWeapon(model, animWeapon, progress, pistolReloading, recoil)
+            SkeletalAnimator.readyWeapon(model, animWeapon, progress, pistolReloading, recoil, misfirePose())
         }
         if (!isDead && weapon != Weapon.HOLSTERED) {
             val freeArms = weaponReady && attackProgress <= 0.0001f && !blocking && parryLeft <= 0f &&
-                !pistolReloading && !dodging
+                !pistolReloading && !dodging && misfirePose() <= 0f
             SkeletalAnimator.stance(model, stance, freeArms)
         }
         // Уклонение читается и у своего героя, и у удалённого игрока: наклон,
