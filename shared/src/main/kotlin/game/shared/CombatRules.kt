@@ -25,6 +25,16 @@ object CombatRules {
     const val GUARDIAN_WINDUP_SECONDS = 0.75f
     const val BANDIT_DETECTION_BONUS = 1f
     const val BANDIT_SHOT_SPREAD = 0.14f
+    const val MELEE_STAMINA_BASE = 20f
+    const val MELEE_STAMINA_MAX_REDUCTION = 0.5f
+    const val MELEE_STAMINA_RECOVERY_DELAY = 1.25f
+
+    /** Линейное снижение до 99-го уровня и награда за полное мастерство. */
+    fun meleeStaminaCost(oneHandedSkillLevel: Int): Float {
+        val level = oneHandedSkillLevel.coerceIn(0, SkillStage.MASTERY.cap)
+        if (level == SkillStage.MASTERY.cap) return 8f
+        return MELEE_STAMINA_BASE * (1f - MELEE_STAMINA_MAX_REDUCTION * level / SkillStage.MASTERY.cap)
+    }
 
     fun canBlock(progress: CharacterProgress) = progress.skillStage(Skill.ONE_HANDED) >= SkillStage.TRAINED
     fun canParry(progress: CharacterProgress) = progress.skillStage(Skill.ONE_HANDED) >= SkillStage.ADEPT

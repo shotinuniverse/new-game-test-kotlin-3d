@@ -7,7 +7,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-enum class Weapon { SWORD, PISTOL }
+enum class Weapon { SWORD, PISTOL, HOLSTERED }
 
 data class ShotPoint(val x: Float, val y: Float, val z: Float) {
     fun distanceSquared(other: ShotPoint) = WorldRules.distanceSquared(x - other.x, y - other.y, z - other.z)

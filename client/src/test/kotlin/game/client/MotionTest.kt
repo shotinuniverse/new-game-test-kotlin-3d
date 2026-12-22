@@ -5,6 +5,26 @@ import kotlin.math.*
 import kotlin.test.*
 
 class MotionTest {
+    @Test fun guardSnapshotsSmoothMovementAndKeepFeetOnTerrain() {
+        val residents = Residents()
+        fun guard(x: Float) = game.shared.EntitySnapshot(2100, x,
+            game.shared.Terrain.walkingHeight(x, -10f), -10f, 0f,
+            game.shared.WorldRules.CITY_GUARD_TYPE, 0, 3)
+        residents.applyGuards(listOf(guard(20f)), 1000.0)
+        residents.update(1000.0)
+        val npc = residents.people[6]
+        residents.applyGuards(listOf(guard(21f)), 1000.05)
+        residents.update(1000.05)
+        assertTrue(npc.walking)
+        assertTrue(npc.pos.x > 20f && npc.pos.x < 21f)
+        assertEquals(game.shared.Terrain.walkingHeight(npc.pos.x, npc.pos.z), npc.pos.y, 0.0001f)
+        residents.applyGuards(listOf(guard(21f)), 1000.10)
+        residents.update(1000.10)
+        assertTrue(npc.walking)
+        residents.update(1000.25)
+        assertFalse(npc.walking)
+    }
+
     @Test fun snapshotsSmoothMovementAndSnapOnRespawn() {
         val player = Player()
         val first = game.shared.PlayerSnapshot(1,0f,0f,0f,6.2f)

@@ -123,6 +123,8 @@ class CombatEntity {
         bandit = saved.type == Flintlock.BANDIT_TYPE
         changeWeapon(saved.weapon)
         if (saved.windup && !windup) beginSwing(0L)
+        if (bandit && saved.windup && saved.attackProgress >= 0f)
+            windupLeft = minOf(windupLeft, windupDuration * (1f - saved.attackProgress.coerceIn(0f, 1f)))
         if (!saved.windup && windup) finishSwing()
         if (isDead != saved.isDead) deathTime = 0f
         if (bandit && !saved.isDead && position.distanceSquared(saved.x, saved.y, saved.z) > 0.003f) banditStride = 0.22f

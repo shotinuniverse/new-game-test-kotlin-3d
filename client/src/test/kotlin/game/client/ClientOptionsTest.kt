@@ -51,7 +51,7 @@ class ConnectionTest {
                 refused -> 409
                 else -> 200
             }
-            val response = if (status == 200) "V 1\n5\n5 0 0 0 0\n" else "Refused"
+            val response = if (status == 200) "V ${GameProtocol.VERSION}\n5\n5 0 0 0 0\n" else "Refused"
             val bytes = response.toByteArray()
             exchange.responseHeaders.add(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
             exchange.sendResponseHeaders(status, bytes.size.toLong())

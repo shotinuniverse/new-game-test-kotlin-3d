@@ -44,11 +44,13 @@ data class EntitySnapshot(
     val isDead: Boolean = false,
     val windup: Boolean = false,
     val weapon: Weapon = Weapon.SWORD,
+    val attackProgress: Float = -1f,
 )
 
 data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float, val isOpen: Boolean)
 
 object WorldRules {
+    const val CITY_GUARD_TYPE = "city_guard"
     const val CREEP_TYPE = "creep"
     const val ATTACK_COOLDOWN = 0.5f
     /** 120 degree forward arc. Round remaining damage up so a hit always costs at least one HP. */
@@ -148,7 +150,7 @@ object GameProtocol {
      * Версия текстового протокола. Меняется вместе с раскладкой снимка или команд:
      * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
      */
-    const val VERSION = 1
+    const val VERSION = 2
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
     const val VERSION_HEADER = "X-Game-Protocol"
@@ -360,8 +362,9 @@ object GameProtocol {
             append(entity.maxHp)
             append(' ')
             append(if (entity.isDead) "1" else "0")
-            if (entity.windup || entity.weapon != Weapon.SWORD) append(if (entity.windup) " 1" else " 0")
-            if (entity.weapon != Weapon.SWORD) append(" ${entity.weapon.name}")
+            if (entity.windup || entity.weapon != Weapon.SWORD || entity.attackProgress >= 0f) append(if (entity.windup) " 1" else " 0")
+            if (entity.weapon != Weapon.SWORD || entity.attackProgress >= 0f) append(" ${entity.weapon.name}")
+            if (entity.attackProgress >= 0f) append(" ${format(entity.attackProgress)}")
         }
         for (chest in snapshot.chests) {
             val open = if (chest.isOpen) 1 else 0
@@ -471,6 +474,7 @@ object GameProtocol {
                         isDead = parts.getOrNull(9) == "1",
                         windup = parts.getOrNull(10) == "1",
                         weapon = parts.getOrNull(11)?.let(Weapon::valueOf) ?: Weapon.SWORD,
+                        attackProgress = parts.getOrNull(12)?.toFloat() ?: -1f,
                     )
                 )
             } else if (parts.firstOrNull() == "C") {
