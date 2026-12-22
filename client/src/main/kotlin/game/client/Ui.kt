@@ -2,6 +2,7 @@ package game.client
 
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11.*
+import org.lwjgl.opengl.GL14.GL_GENERATE_MIPMAP
 import java.awt.Color
 import java.awt.Font
 import java.awt.RenderingHints
@@ -70,7 +71,9 @@ object Ui {
             pixels.flip()
             val imageTexture = glGenTextures()
             glBindTexture(GL_TEXTURE_2D, imageTexture)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            val woundIcon = key in setOf("wound-arm", "wound-leg", "bleeding-arm", "bleeding-leg")
+            if (woundIcon) glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, if (woundIcon) GL_LINEAR_MIPMAP_LINEAR else GL_LINEAR)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image.width, image.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
             entry = ImageTexture(image, imageTexture)

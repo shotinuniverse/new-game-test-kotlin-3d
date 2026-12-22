@@ -31,6 +31,8 @@ import game.shared.WorldRules
 import game.shared.CombatRules
 import game.shared.CombatStance
 import game.shared.StanceRules
+import game.shared.WoundRules
+import game.shared.Wounds
 import game.shared.AdventureRules
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -141,6 +143,9 @@ class GameWindow(
             return frame.inventory.count { it.itemId == ammoId }
         }
     private var offlineProgress = CharacterProgress.START
+    private var offlineWounds = Wounds.NONE
+    private var offlineBleedCarry = 0f
+    private var awaitingBandage = false
     private val characterProgress
         get() = if (link == null) offlineProgress else lastServerSnapshot?.progress
     private val progressSounds = ProgressSoundTracker()
@@ -258,6 +263,10 @@ class GameWindow(
             if (!mainMenu) {
                 staticImages.load("heart-hp")
                 staticImages.load("lung-stamina")
+                staticImages.load("wound-arm")
+                staticImages.load("wound-leg")
+                staticImages.load("bleeding-arm")
+                staticImages.load("bleeding-leg")
                 staticImages.load("hotbar-saber")
                 staticImages.load("hotbar-pistol")
                 staticImages.load("skills-atlas")
@@ -494,6 +503,7 @@ class GameWindow(
                 } else {
                     applySnapshot(link.snapshot)
                     link.pollNotice()?.let { note ->
+                        if (note == "Не удалось использовать предмет") awaitingBandage = false
                         if (note == "Вы сдались стражнику") {
                             val remainingGold = link.snapshot.players.firstOrNull { it.id == link.selfId }?.gold ?: 0
                             detentionFine = ((surrenderGold ?: 0) - remainingGold).coerceAtLeast(0)
@@ -631,7 +641,22 @@ class GameWindow(
                         player.resetStance()
                         offlineRespawn = player.respawnCount
                     }
+                    player.wounds = offlineWounds
                     updateOfflineCombat(dt)
+                    val bleedingBefore = offlineWounds
+                    offlineWounds = WoundRules.tick(offlineWounds, dt, offlineProgress)
+                    player.wounds = offlineWounds
+                    if (!player.isDead) {
+                        WoundRules.notice(bleedingBefore, offlineWounds)?.let { showNotice(it, 4f) }
+                    }
+                    if (!player.isDead && bleedingBefore.bleeding) {
+                        val drained = WoundRules.drain(bleedingBefore, dt, offlineBleedCarry)
+                        offlineBleedCarry = drained.second
+                        if (drained.first > 0) {
+                            player.hp = maxOf(0, player.hp - drained.first)
+                            hurtOfflinePlayer(0)
+                        }
+                    }
                 }
                 if (!isOverlayOpen) battleFeedback.update(dt)
 
@@ -828,6 +853,11 @@ class GameWindow(
     }
 
     private fun attackOffline() {
+        if (!WoundRules.swordHits(player.wounds, kotlin.random.Random.nextFloat())) {
+            player.pulseWoundedArm()
+            showNotice("Удар сорвался: раненая рука не слушается")
+            return
+        }
         val kind = CombatRules.swordHit(offlineProgress, counterTime > 0f)
         val hits = player.attack(entities, kind, offlineProgress.meleeDamageBonus())
         if (hits.isNotEmpty()) counterTime = 0f
@@ -918,7 +948,10 @@ class GameWindow(
                 player.misfireAnimation()
                 showNotice(MISFIRE_NOTICE, 3.5f)
             } else {
-                val spread = Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), skill)
+                val spread = WoundRules.pistolSpread(
+                    Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), skill),
+                    player.wounds,
+                )
                 makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false)
                 player.shotAnimation()
             }
@@ -966,8 +999,22 @@ class GameWindow(
 
     private fun hurtOfflinePlayer(taken: Int) {
         if (taken > 0) recordLocal(CombatKind.HURT, taken)
+        if (taken > 0) {
+            val before = offlineWounds
+            offlineWounds = WoundRules.consider(
+                taken, offlineWounds, offlineProgress,
+                kotlin.random.Random.nextFloat(), kotlin.random.Random.nextFloat(),
+                kotlin.random.Random.nextFloat(), kotlin.random.Random.nextFloat(),
+                kotlin.random.Random.nextFloat(),
+            )
+            player.wounds = offlineWounds
+            WoundRules.notice(before, offlineWounds)?.let { showNotice(it, 4f) }
+        }
         if (player.hp != 0) return
         player.isDead = true
+        offlineWounds = Wounds.NONE
+        offlineBleedCarry = 0f
+        player.wounds = Wounds.NONE
         counterTime = 0f
         player.respawnTimer = Player.RESPAWN_TIME
         localReload = 0f
@@ -1055,6 +1102,13 @@ class GameWindow(
                     showNotice("Штраф стражи: ${previous.gold - saved.gold} золота", 5f)
                 if (lastServerSnapshot != null) GameAudio.weaponChange(player.weapon,saved.weapon)
                 if (lastServerSnapshot == null) player.initializeLocal(saved) else player.applyServerState(saved)
+                if (previous != null && !saved.isDead) {
+                    val treated = awaitingBandage && previous.wounds != saved.wounds
+                    if (treated) awaitingBandage = false
+                    WoundRules.notice(previous.wounds, saved.wounds, treated)?.let { showNotice(it, 4f) }
+                } else if (saved.isDead) {
+                    awaitingBandage = false
+                }
                 link?.pendingWardrobe?.let { player.wardrobe = it }
                 if (player.isDead && uiMode != UiMode.NONE) closeUi()
             } else {
@@ -1097,6 +1151,11 @@ class GameWindow(
                     }
                     shooter?.misfireAnimation()
                     if (shooter === player) showNotice(MISFIRE_NOTICE, 3.5f)
+                }
+                if (event.kind == CombatKind.MISS) {
+                    val swordsman = if (event.defenderId == frame.selfId) player else remotePlayers[event.defenderId]
+                    swordsman?.pulseWoundedArm()
+                    if (event.defenderId == frame.selfId) showNotice("Удар сорвался: раненая рука не слушается")
                 }
                 latestCombat = event.id
             }
@@ -1257,6 +1316,10 @@ class GameWindow(
             }
             Ui.text("Стойка: ${player.stance.title}", 22f, vitalsBottom - 186f, 17f, tone[0], tone[1], tone[2])
         }
+        if (!player.isDead && uiMode == UiMode.NONE && player.wounds.afflicted) {
+            val woundText = WoundRules.notebookLines(player.wounds).joinToString(" · ")
+            Ui.text(woundText, 22f, vitalsBottom - 210f, 16f, 0.86f, 0.32f, 0.24f)
+        }
         if (progression != null) {
             if (!player.isDead && uiMode == UiMode.NONE) {
                 AdventureHud.tracker(progression, w, characterProgress?.attributePoints(player.level))
@@ -1303,6 +1366,7 @@ class GameWindow(
             UiMode.INVENTORY -> Unit
             UiMode.ATTRIBUTES -> characterProgress?.let { state ->
                 CharacterPanel.draw(state, player.level, w, h, cursorX, cursorY,
+                    wounds = player.wounds,
                     image = staticImages::image,
                     onControl = { x1, y1, x2, y2, action -> uiRects += UiRect(x1, y1, x2, y2, action) },
                     onNavigate = ::navigateNotebook,
@@ -1323,7 +1387,10 @@ class GameWindow(
     private fun drawPistolSight(w: Float, h: Float) {
         if (player.weapon != Weapon.PISTOL) return
         val progress = characterProgress ?: CharacterProgress.START
-        val spread = Flintlock.spread(progress.attribute(Attribute.DEXTERITY), progress.skillLevel(Skill.PISTOLS))
+        val spread = WoundRules.pistolSpread(
+            Flintlock.spread(progress.attribute(Attribute.DEXTERITY), progress.skillLevel(Skill.PISTOLS)),
+            player.wounds,
+        )
         val gap = h * kotlin.math.tan(spread) / (2f * kotlin.math.tan(FIELD_OF_VIEW / 2f))
         val cx = w * 0.5f
         val cy = h * 0.5f
@@ -1346,9 +1413,24 @@ class GameWindow(
         val mid = 14f
         val width = inset + vitalsW + mid + slotsW + rightInset
         val height = 114f
-        val x = kotlin.math.floor(((w - width) / 2f).coerceAtLeast(12f))
+        val centeredX = ((w - width) / 2f).coerceAtLeast(12f)
+        val woundSpace = 96f
+        val x = kotlin.math.floor(if (!player.isDead && player.wounds.afflicted)
+            centeredX.coerceAtLeast(woundSpace + 12f).coerceAtMost((w - width - 12f).coerceAtLeast(12f))
+            else centeredX)
         val y = kotlin.math.floor(windowHeight - height - 28f)
         drawBrassPlate(x, y, width, height)
+
+        val woundSize = minOf(40f, ((x - 24f - 6f) / 2f).coerceAtLeast(0f))
+        val woundY = kotlin.math.floor(y + (height - woundSize) / 2f)
+        if (!player.isDead && woundSize > 0f) {
+            WoundHud.armIcon(player.wounds)?.let { key ->
+                Ui.icon(key, staticImages.image(key), "Р", x - 12f - 2f * woundSize - 6f, woundY, woundSize)
+            }
+            WoundHud.legIcon(player.wounds)?.let { key ->
+                Ui.icon(key, staticImages.image(key), "Н", x - 12f - woundSize, woundY, woundSize)
+            }
+        }
 
         val vx = x + inset
         val vy = kotlin.math.floor(y + (height - vitalsH) / 2f)
@@ -1566,16 +1648,25 @@ class GameWindow(
 
     private fun inventoryAction(
         invId: Long, request: (Long, Long) -> String, success: String, failure: String,
-    ) {
-        val server = link ?: return
-        if (!server.offer(request(server.selfId, invId), success, failure)) showNotice(failure, 2f)
+    ): Boolean {
+        val server = link ?: return false
+        val queued = server.offer(request(server.selfId, invId), success, failure)
+        if (!queued) showNotice(failure, 2f)
         menu = null
+        return queued
     }
 
     private fun useItem(invId: Long) {
         val book = itemTypeOf(invId)?.let(SkillBook::forItem)
-        val success = if (book == null) "Зелье использовано" else "Книга прочитана • ${book.skill.title}"
-        inventoryAction(invId, GameProtocol::useRequest, success, "Не удалось использовать предмет")
+        val type = itemTypeOf(invId)
+        val success = when {
+            book != null -> "Книга прочитана • ${book.skill.title}"
+            type == GameItems.BANDAGE -> "Повязка наложена"
+            else -> "Зелье использовано"
+        }
+        if (type == GameItems.BANDAGE) awaitingBandage = true
+        if (!inventoryAction(invId, GameProtocol::useRequest, success, "Не удалось использовать предмет"))
+            awaitingBandage = false
     }
 
     private fun sellItem(invId: Long) {

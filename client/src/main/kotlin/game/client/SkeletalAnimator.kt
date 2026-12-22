@@ -86,7 +86,7 @@ object SkeletalAnimator {
     }
 
     fun animate(m: SkeletalModel, state: State, phase: Float, crouch: Float, landing: Float = 0f,
-                rise: Float = if (state == State.JUMP) 1f else 0f) {
+                rise: Float = if (state == State.JUMP) 1f else 0f, legWounded: Boolean = false) {
         m.reset()
         val run = state == State.SPRINT
         val moving = run || state == State.WALK || state == State.CROUCH_WALK
@@ -117,6 +117,9 @@ object SkeletalAnimator {
         }
         step(m.leftLeg, m.leftKnee, m.leftFoot, 1f)
         step(m.rightLeg, m.rightKnee, m.rightFoot, -1f)
+        if (legWounded && (state == State.WALK || state == State.SPRINT)) {
+            limp(m, phase, run)
+        }
         if (state == State.JUMP || state == State.FALL) {
             m.root.animPos.y = 0f
             m.spine.animRot.x = -0.08f + rise * 0.27f
@@ -130,6 +133,22 @@ object SkeletalAnimator {
             m.leftArm.animRot.z = 0.94f - rise * 0.51f
             m.leftArm.animRot.x = -0.67f
         }
+    }
+
+    /** Выбранный эскиз: герой бережёт левую ногу при ходьбе и беге. */
+    private fun limp(m: SkeletalModel, phase: Float, run: Boolean) {
+        val stride = sin(phase)
+        val contact = (1f + kotlin.math.cos(phase)) * 0.5f
+        m.leftLeg.animRot.x *= 0.52f
+        m.leftKnee.animRot.x *= 0.60f
+        m.leftFoot.animRot.x = -m.leftLeg.animRot.x - m.leftKnee.animRot.x * 0.45f
+        m.root.animPos.y -= contact * if (run) 0.045f else 0.035f
+        m.root.animPos.x += stride * 0.022f
+        m.spine.animRot.z += 0.12f + contact * 0.13f
+        m.spine.animRot.x += contact * if (run) 0.10f else 0.055f
+        m.head.animRot.z -= m.spine.animRot.z * 0.5f
+        m.rightArm.animRot.x += stride * 0.12f
+        m.leftArm.animRot.z += 0.10f
     }
 
     /**

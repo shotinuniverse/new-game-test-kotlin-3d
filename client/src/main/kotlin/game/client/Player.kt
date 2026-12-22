@@ -13,6 +13,8 @@ import game.shared.CombatRules
 import game.shared.StaminaRules
 import game.shared.CombatStance
 import game.shared.StanceRules
+import game.shared.WoundRules
+import game.shared.Wounds
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
@@ -59,7 +61,9 @@ class Player {
     /** Текущая стойка: в сети приходит из снимка, в одиночной игре меняется локально. */
     var stance = CombatStance.NEUTRAL
         private set
+    var wounds = Wounds.NONE
     private var stanceReadyAt = 0f
+    private var woundPulseAge = WoundPulse.DURATION
 
     // HP и прогрессия (правила уровня в Leveling)
     var hp = Leveling.maxHp(1)
@@ -120,6 +124,8 @@ class Player {
         return kotlin.math.sin(progress * kotlin.math.PI.toFloat())
     }
 
+    fun pulseWoundedArm() { if (!isDead) woundPulseAge = 0f }
+    fun woundArmFlush() = if (isDead) 0f else WoundPulse.flush(woundPulseAge)
     fun feet() = ShotPoint(position.x, position.y, position.z)
 
     /** Локальная смена стойки для одиночной игры: те же цена и откат, что на сервере. */
@@ -242,6 +248,8 @@ class Player {
         model.draw()
     }
     private var remoteMotion = 0f
+    private var remoteSpeed = 0f
+    private var remoteSnapshotElapsed = 0f
     private var remoteVertical = 0f
     private var remote = false
     private var remoteTarget: PlayerSnapshot? = null
@@ -347,6 +355,10 @@ class Player {
         val dx = saved.x - (previous?.x ?: saved.x)
         val dz = saved.z - (previous?.z ?: saved.z)
         val dy = saved.y - (previous?.y ?: saved.y)
+        if (!snap && remoteSnapshotElapsed > 0.001f) {
+            remoteSpeed = kotlin.math.hypot(dx, dz) / remoteSnapshotElapsed
+        }
+        remoteSnapshotElapsed = 0f
         if (dx * dx + dz * dz > 0.0001f) remoteMotion = 0.18f
         if (kotlin.math.abs(dy) > 0.01f) remoteVertical = kotlin.math.sign(dy) * 0.13f
         applyServerState(saved)
@@ -354,6 +366,7 @@ class Player {
         if (snap) {
             adoptPose(saved)
             remoteMotion = 0f
+            remoteSpeed = 0f
             remoteVertical = 0f
         }
     }
@@ -362,6 +375,7 @@ class Player {
         wardrobe = saved.wardrobe
         swordSkill = saved.swordSkill
         stance = saved.stance
+        wounds = saved.wounds
         equip(saved.weapon)
         pistolReloading = saved.reloadSeconds > 0f
         if (saved.level > level) {
@@ -377,6 +391,7 @@ class Player {
             recoil = 0f
             misfireLeft = 0f
             stanceReadyAt = 0f
+            woundPulseAge = WoundPulse.DURATION
         }
         level = saved.level
         maxHp = saved.maxHp
@@ -565,10 +580,12 @@ class Player {
     }
 
     fun updateAnimations(dt: Float) {
+        if (remote) remoteSnapshotElapsed += dt
         drawLeft = (drawLeft - dt).coerceAtLeast(0f)
         parryLeft = (parryLeft - dt).coerceAtLeast(0f)
         recoil = (recoil - 6f * dt).coerceAtLeast(0f)
         misfireLeft = (misfireLeft - dt).coerceAtLeast(0f)
+        woundPulseAge = (woundPulseAge + dt).coerceAtMost(WoundPulse.DURATION)
         if (remote) {
             if (remoteSwingProgress > 0f) {
                 val previous = remoteSwingProgress
@@ -641,17 +658,19 @@ class Player {
         val forward = input.forward.compareTo(input.backward).toFloat()
         val sideways = input.right.compareTo(input.left).toFloat()
         val sprint = input.sprint && forward > 0f && !isCrouching && !blocking && !exhausted
+        val woundScale = WoundRules.speedFactor(wounds)
         val speed = when {
             isCrouching -> MOVE_SPEED * 0.4f
             sprint -> MOVE_SPEED * SPRINT_MULTIPLIER
             forward < 0f || blocking -> MOVE_SPEED * 0.75f
             else -> MOVE_SPEED
-        }
+        } * woundScale
         val scale = speed / kotlin.math.hypot(forward,sideways).coerceAtLeast(1f)
         val sinYaw = kotlin.math.sin(yaw)
         val cosYaw = kotlin.math.cos(yaw)
-        val dx = (if (dodging) dodgeX*MOVE_SPEED*SPRINT_MULTIPLIER else (sinYaw * forward - cosYaw * sideways) * scale) - velocity.x
-        val dz = (if (dodging) dodgeZ*MOVE_SPEED*SPRINT_MULTIPLIER else (-cosYaw * forward - sinYaw * sideways) * scale) - velocity.z
+        val dodgeSpeed = MOVE_SPEED * SPRINT_MULTIPLIER * woundScale
+        val dx = (if (dodging) dodgeX*dodgeSpeed else (sinYaw * forward - cosYaw * sideways) * scale) - velocity.x
+        val dz = (if (dodging) dodgeZ*dodgeSpeed else (-cosYaw * forward - sinYaw * sideways) * scale) - velocity.z
         val acceleration = when {
             dodging -> 50f
             !onGround -> 3f
@@ -701,7 +720,8 @@ class Player {
         if (position.x == startX) velocity.x = 0f
         if (position.z == startZ) velocity.z = 0f
         groundSpeed = kotlin.math.hypot(position.x-startX,position.z-startZ) / dt.coerceAtLeast(0.00001f)
-        sprintingNow = !dodging && sprint && groundSpeed > MOVE_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD
+        sprintingNow = !dodging && sprint && groundSpeed >
+            (MOVE_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD) * woundScale
         if (sprintingNow) {
             val wasExhausted = exhausted
             stamina = (stamina - StaminaRules.SPRINT_DRAIN_PER_SECOND*dt).coerceAtLeast(0f)
@@ -898,6 +918,7 @@ class Player {
 
         val attackProgress = getAttackAnimProgress()
         animateSkeleton(attackProgress)
+        model.rightArmFlush = woundArmFlush()
         if (isDead) {
             glTranslatef(0f, 0.12f, 0f)
             glRotatef(90f, 0f, 0f, 1f)
@@ -1083,21 +1104,28 @@ class Player {
         glDisable(GL_BLEND)
     }
 
-    private fun animateSkeleton(attackProgress: Float) {
+    internal fun locomotionState(): SkeletalAnimator.State {
         val moving = if (remote) remoteMotion > 0f else groundSpeed > 0.05f
         val rising = if (remote) remoteVertical > 0f else !onGround && velocity.y >= 0f
         val falling = if (remote) remoteVertical < 0f else !onGround && velocity.y < 0f
-        val state = when {
+        return when {
             rising -> SkeletalAnimator.State.JUMP
             falling -> SkeletalAnimator.State.FALL
             isCrouching && moving -> SkeletalAnimator.State.CROUCH_WALK
             isCrouching -> SkeletalAnimator.State.CROUCH
-            moving && groundSpeed > MOVE_SPEED + 0.3f -> SkeletalAnimator.State.SPRINT
+            moving && (if (remote) remoteSpeed else groundSpeed) >
+                (MOVE_SPEED + 0.3f) * WoundRules.speedFactor(wounds) -> SkeletalAnimator.State.SPRINT
             moving -> SkeletalAnimator.State.WALK
             else -> SkeletalAnimator.State.IDLE
         }
+    }
+
+    private fun animateSkeleton(attackProgress: Float) {
+        val state = locomotionState()
+        val rising = state == SkeletalAnimator.State.JUMP
         val rise = if (remote) { if (rising) 1f else 0f } else (0.5f + velocity.y / 9f).coerceIn(0f,1f)
-        SkeletalAnimator.animate(model, state, if (remote) animTime * 4f else animTime, crouchAmount, landing, rise)
+        SkeletalAnimator.animate(model, state, if (remote) animTime * 4f else animTime, crouchAmount, landing, rise,
+            legWounded = !isDead && wounds.hasLeg)
         if (weapon == Weapon.SWORD) {
             if (parryLeft > 0f && !isDead) {
                 SkeletalAnimator.block(model)

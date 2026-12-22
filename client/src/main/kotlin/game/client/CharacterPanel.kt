@@ -4,6 +4,8 @@ import game.shared.Attribute
 import game.shared.CharacterProgress
 import game.shared.Skill
 import game.shared.SkillStage
+import game.shared.WoundRules
+import game.shared.Wounds
 import java.awt.image.BufferedImage
 import org.lwjgl.opengl.GL11.*
 
@@ -32,6 +34,7 @@ internal object CharacterPanel {
 
     fun draw(
         progress: CharacterProgress, level: Int, width: Float, height: Float, cursorX: Float, cursorY: Float,
+        wounds: Wounds = Wounds.NONE,
         image: (String) -> BufferedImage? = { null },
         onControl: (Float, Float, Float, Float, () -> Unit) -> Unit = { _, _, _, _, _ -> },
         onNavigate: (String) -> Unit = {},
@@ -102,7 +105,10 @@ internal object CharacterPanel {
             text(selected.title, 604f, 30f, 30f, RED)
             NotebookArt.drawContained(pictures[idx], 597f, 82f, 456f, 405f)
             wrap(descriptions[idx], 454f, 23f).forEachIndexed { i, line -> text(line, 603f, 501f + i * 29f, 23f, 0x1C100B) }
-            text("Совесть  ${progress.conscience}", 44f, 583f, 17f, INK)
+            WoundRules.notebookLines(wounds).forEachIndexed { i, line ->
+                text(line, 44f, 528f + i * 16f, 15f, if (wounds.afflicted) RED else INK)
+            }
+            text("Совесть  ${progress.conscience}", 44f, 600f, 17f, INK)
             if (hoveredButton != null) tooltip(progress, level, hoveredButton!!)
         }
         glPopMatrix()

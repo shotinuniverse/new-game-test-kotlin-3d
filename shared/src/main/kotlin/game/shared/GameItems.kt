@@ -23,6 +23,7 @@ object GameItems {
     const val ARMOR = "armor"
     const val SWORD = "sword"
     const val POTION = "potion"
+    const val BANDAGE = "bandage"
     const val PISTOL_AMMO = "pistol_ammo"
     const val RING = "ring"
 
@@ -40,6 +41,7 @@ object GameItems {
         ARMOR -> "защита +5"
         SWORD -> "урон +10"
         POTION -> "лечит +50"
+        BANDAGE -> "снимает рану, а кровь останавливает и оставляет перевязанную рану"
         PISTOL_AMMO -> "Один выстрел из кремневого пистолета"
         RING -> "защ+2 урон+3 хп+20"
         else -> SkillBook.forItem(type)?.let { "Обучение • ${it.skill.title}" }.orEmpty()
@@ -49,7 +51,9 @@ object GameItems {
     fun bonusOf(types: Iterable<String>): Stats = types.fold(Stats.NONE) { sum, type -> sum + statsOf(type) }
 
     /** Расходник — исчезает при использовании. */
-    fun isConsumable(type: String): Boolean = statsOf(type).heal > 0
+    fun isConsumable(type: String): Boolean = statsOf(type).heal > 0 || type == BANDAGE
+
+    fun treatsWounds(type: String): Boolean = type == BANDAGE
 
     /** Торговец покупает предмет обратно за половину цены. */
     fun sellPrice(price: Int): Int = price / 2

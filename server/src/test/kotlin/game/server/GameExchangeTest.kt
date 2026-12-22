@@ -24,6 +24,8 @@ import game.shared.StaminaRules
 import game.shared.CombatStance
 import game.shared.StanceRules
 import game.shared.CombatKind
+import game.shared.WoundKind
+import game.shared.WoundRules
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -31,6 +33,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -245,6 +248,7 @@ class GameExchangeTest {
             it.setClockForTest(clock::get)
             // Обычные сценарии проверяют успешный выстрел; осечку включает отдельный тест.
             it.setFireRollForTest { 0.99f }
+            it.setWoundRollsForTest(1f, 1f)
         }
     private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
 
@@ -791,7 +795,7 @@ class GameExchangeTest {
         val txWorld = GameWorld(
             playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(), objects,
             TransactionTemplate(commits),
-        ).also { it.setClockForTest(clock::get) }
+        ).also { it.setClockForTest(clock::get); it.setWoundRollsForTest(1f, 1f) }
         val id = nextPlayerId.incrementAndGet()
         val shopZ = GameItems.MERCHANT_Z - 1.1f
         dbPlayers[id] = Player(
@@ -1086,6 +1090,190 @@ class GameExchangeTest {
         refuse(GameProtocol.useRequest(me, invId))
         exchange(GameProtocol.leaveRequest(me))
         assertEquals(90, joinAs(me).self().hp)
+    }
+
+    @Test
+    fun `a leg wound slows the step without stopping it and a bandage clears the wound`() {
+        val healthy = snapshot(exchange("JOIN")).selfId
+        clock.addAndGet(250_000_000L)
+        world.move(healthy, 1, 0, 0)
+        val healthyStep = kotlin.math.hypot(
+            exchange(GameProtocol.snapshotRequest(healthy)).self().x,
+            exchange(GameProtocol.snapshotRequest(healthy)).self().z,
+        )
+
+        val me = joinWithProgress(hp = 40, gold = 90)
+        world.locked { world.inflictWoundForTest(me, WoundKind.LEG) }
+        val wounded = snapshot(exchange(GameProtocol.snapshotRequest(me))).players.single { it.id == me }
+        assertTrue(wounded.legWound > 0f)
+        clock.addAndGet(250_000_000L)
+        world.move(me, 1, 0, 0)
+        val woundedPose = exchange(GameProtocol.snapshotRequest(me)).self()
+        val woundedStep = kotlin.math.hypot(woundedPose.x, woundedPose.z)
+        assertTrue(woundedStep > 0.05f)
+        assertEquals(healthyStep * WoundRules.LEG_SPEED, woundedStep, 0.02f)
+
+        world.locked { world.inflictWoundForTest(me, WoundKind.LEG) }
+        clock.addAndGet(250_000_000L)
+        val beforeRepeat = exchange(GameProtocol.snapshotRequest(me)).self()
+        world.move(me, 1, 0, 0)
+        val afterRepeat = exchange(GameProtocol.snapshotRequest(me)).self()
+        val repeatStep = kotlin.math.hypot(afterRepeat.x - beforeRepeat.x, afterRepeat.z - beforeRepeat.z)
+        assertEquals(woundedStep, repeatStep, 0.02f)
+
+        enterShop(me)
+        val potion = snapshot(exchange(GameProtocol.buyRequest(me, 3))).inventory.single().invId
+        val afterPotion = snapshot(exchange(GameProtocol.useRequest(me, potion)))
+        assertEquals(90, afterPotion.players.single { it.id == me }.hp)
+        assertTrue(afterPotion.players.single { it.id == me }.legWound > 0f)
+        val bought = snapshot(exchange(GameProtocol.buyRequest(me, 7)))
+        val invId = bought.inventory.single().invId
+        val treated = snapshot(exchange(GameProtocol.useRequest(me, invId)))
+        assertTrue(treated.inventory.isEmpty())
+        assertEquals(0f, treated.players.single { it.id == me }.legWound)
+        val spare = snapshot(exchange(GameProtocol.buyRequest(me, 7))).inventory.single().invId
+        refuse(GameProtocol.useRequest(me, spare))
+        assertEquals(1, snapshot(exchange(GameProtocol.snapshotRequest(me))).inventory.size)
+    }
+
+    @Test
+    fun `a wound survives leave and crash rejoin, and death clears it`() {
+        val me = joinWithProgress(hp = 10)
+        world.locked {
+            world.inflictWoundForTest(me, WoundKind.LEG)
+            world.inflictWoundForTest(me, WoundKind.ARM)
+        }
+        val beforeLeave = snapshot(exchange(GameProtocol.snapshotRequest(me))).players.single { it.id == me }
+        exchange(GameProtocol.leaveRequest(me))
+        world.awaitPersistence()
+        assertTrue(dbPlayers.getValue(me).legWound > 0f)
+        assertTrue(dbPlayers.getValue(me).armWound > 0f)
+        val rejoined = snapshot(joinAs(me)).players.single { it.id == me }
+        assertEquals(beforeLeave.legWound, rejoined.legWound, 0.05f)
+        assertEquals(beforeLeave.armWound, rejoined.armWound, 0.05f)
+
+        world.discardMemoryForTest()
+        val afterCrash = snapshot(joinAs(me)).players.single { it.id == me }
+        assertTrue(afterCrash.legWound > 0f)
+        assertTrue(afterCrash.armWound > 0f)
+
+        beginWindup(me)
+        world.locked { world.inflictBleedForTest(me, WoundKind.ARM) }
+        clock.addAndGet(300_000_000L)
+        val dead = snapshot(exchange(GameProtocol.snapshotRequest(me))).players.single { it.id == me }
+        assertTrue(dead.isDead)
+        assertEquals(0f, dead.legWound)
+        assertEquals(0f, dead.armWound)
+        assertEquals(0f, dead.legBleed)
+        assertEquals(0f, dead.armBleed)
+        clock.addAndGet(10_000_000_000L)
+        val revived = exchange(GameProtocol.snapshotRequest(me)).self()
+        assertFalse(revived.isDead)
+        assertEquals(0f, revived.legWound)
+        assertEquals(0f, revived.armWound)
+        assertEquals(0f, revived.legBleed)
+        assertEquals(0f, revived.armBleed)
+        assertEquals(0f, revived.x)
+    }
+
+    @Test
+    fun `a heavy hit can wound and an arm wound can spoil a sword strike`() {
+        world.setWoundRollsForTest(0f, 0.1f)
+        try {
+            val me = joinWithProgress(hp = 40)
+            beginWindup(me)
+            clock.addAndGet(300_000_000L)
+            val hurt = snapshot(exchange(GameProtocol.snapshotRequest(me))).players.single { it.id == me }
+            assertTrue(hurt.hp < 40)
+            assertTrue(hurt.legWound > 0f)
+        } finally {
+            world.setWoundRollsForTest(1f, 1f)
+        }
+
+        val swordsman = snapshot(exchange("JOIN")).selfId
+        walkIntoAttackRange(swordsman)
+        world.locked { world.inflictWoundForTest(swordsman, WoundKind.ARM) }
+        world.setSwordHitRollForTest(0.1f)
+        try {
+            val creep = snapshot(exchange(GameProtocol.snapshotRequest(swordsman))).entities.single { it.id == 1000L }
+            clock.addAndGet(500_000_000L)
+            val missed = snapshot(exchange(GameProtocol.attackRequest(swordsman, creep.id)))
+            assertEquals(creep.hp, missed.entities.single { it.id == 1000L }.hp)
+            val miss = missed.combat.single { it.kind == game.shared.CombatKind.MISS }
+            assertEquals(0, miss.amount)
+            assertEquals(swordsman, miss.defenderId)
+            assertEquals(1000L, miss.attackerId)
+            world.setSwordHitRollForTest(0.5f)
+            clock.addAndGet(500_000_000L)
+            val hit = snapshot(exchange(GameProtocol.attackRequest(swordsman, creep.id)))
+            assertTrue(hit.entities.single { it.id == 1000L }.hp < creep.hp)
+        } finally {
+            world.setSwordHitRollForTest(kotlin.random.Random.nextFloat())
+        }
+    }
+
+    @Test
+    fun `a failed wound can bleed, drain health, and a bandage stops the blood`() {
+        world.setWoundRollsForTest(1f, 0.1f, 0f, 0.1f)
+        try {
+            val me = joinWithProgress(hp = 40, gold = 90)
+            beginWindup(me)
+            clock.addAndGet(300_000_000L)
+            val hurt = snapshot(exchange(GameProtocol.snapshotRequest(me))).players.single { it.id == me }
+            assertTrue(hurt.hp < 40)
+            assertEquals(0f, hurt.legWound)
+            assertTrue(hurt.legBleed > 0f)
+            assertEquals(0f, hurt.armBleed)
+            val hpAfterHit = hurt.hp
+            clock.addAndGet(2_000_000_000L)
+            val later = exchange(GameProtocol.snapshotRequest(me)).self()
+            assertTrue(later.hp < hpAfterHit)
+            assertTrue(later.legBleed > 0f)
+            enterShop(me)
+            val potion = snapshot(exchange(GameProtocol.buyRequest(me, 3))).inventory.single().invId
+            val afterPotion = snapshot(exchange(GameProtocol.useRequest(me, potion))).players.single { it.id == me }
+            assertTrue(afterPotion.legBleed > 0f)
+            val invId = snapshot(exchange(GameProtocol.buyRequest(me, 7))).inventory.single().invId
+            val treated = snapshot(exchange(GameProtocol.useRequest(me, invId))).players.single { it.id == me }
+            assertEquals(0f, treated.legBleed)
+            assertEquals(0f, treated.legBleedRate)
+            assertTrue(treated.legWound > 0f)
+        } finally {
+            world.setWoundRollsForTest(1f, 1f)
+        }
+    }
+
+    @Test
+    fun `a successful wound does not also open a bleed`() {
+        world.setWoundRollsForTest(0f, 0.1f, 0f, 0.1f)
+        try {
+            val me = joinWithProgress(hp = 40)
+            beginWindup(me)
+            clock.addAndGet(300_000_000L)
+            val hurt = snapshot(exchange(GameProtocol.snapshotRequest(me))).players.single { it.id == me }
+            assertTrue(hurt.legWound > 0f)
+            assertEquals(0f, hurt.legBleed)
+            assertFalse(hurt.wounds.bleeding)
+        } finally {
+            world.setWoundRollsForTest(1f, 1f)
+        }
+    }
+
+    @Test
+    fun `bleeding survives leave and crash rejoin`() {
+        val me = joinWithProgress(hp = 40)
+        world.locked { world.inflictBleedForTest(me, WoundKind.LEG) }
+        val beforeLeave = snapshot(exchange(GameProtocol.snapshotRequest(me))).players.single { it.id == me }
+        assertTrue(beforeLeave.legBleed > 0f)
+        exchange(GameProtocol.leaveRequest(me))
+        world.awaitPersistence()
+        assertTrue(dbPlayers.getValue(me).legBleed > 0f)
+        val rejoined = snapshot(joinAs(me)).players.single { it.id == me }
+        assertEquals(beforeLeave.legBleed, rejoined.legBleed, 0.05f)
+        world.discardMemoryForTest()
+        val afterCrash = snapshot(joinAs(me)).players.single { it.id == me }
+        assertTrue(afterCrash.legBleed > 0f)
+        assertEquals(beforeLeave.legBleedRate, afterCrash.legBleedRate, 0.0001f)
     }
 
     @Test
@@ -1654,6 +1842,17 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `leg wounded sprint still costs server stamina`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        world.locked { world.inflictWoundForTest(me, WoundKind.LEG) }
+        clock.addAndGet(250_000_000L)
+        val step = 1.35f * WoundRules.LEG_SPEED
+        val ran = snapshot(exchange(GameProtocol.poseRequest(me, step, 0f, 0f, 0f, 0, false, true))).self()
+        assertEquals(step, ran.x, 0.01f)
+        assertEquals(StaminaRules.MAX - StaminaRules.SPRINT_DRAIN_PER_SECOND * 0.25f, ran.stamina, 0.01f)
+    }
+
+    @Test
     fun `continuous sprint drains stamina across regular network snapshots`() {
         val me = snapshot(exchange("JOIN")).selfId
         var hero = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
@@ -2090,6 +2289,7 @@ class GameExchangeTest {
                 Item(id = 4, name = "Кольцо", type = "ring", price = 200),
                 Item(id = 5, name = "Наставление о строении замков", type = "book_locks", price = 60),
                 Item(id = 6, name = "Пуля для пистолета", type = GameItems.PISTOL_AMMO, price = 5),
+                Item(id = 7, name = "Бинт", type = GameItems.BANDAGE, price = 20),
             )
             else -> error("$method is not stubbed: ${args?.contentToString()}")
         }
