@@ -284,10 +284,10 @@ class Player {
         entities: List<CombatEntity>,
         kind: CombatKind = CombatKind.HIT,
         skillBonus: Int = 0,
+        weaponFactor: Float = 1f,
         backstab: (CombatEntity) -> Float? = { null },
     ): List<Pair<CombatEntity, Int>> {
         if (isDead || blocking) return emptyList()
-
         val hits = mutableListOf<Pair<game.client.CombatEntity, Int>>()
 
         for (entity in entities) {
@@ -301,9 +301,9 @@ class Player {
                 val surprise = backstab(entity)
                 val hitKind = if (surprise != null) CombatKind.BACKSTAB else kind
                 val base = CombatRules.meleeDamage(level, damageBonus, skillBonus, if (surprise != null) CombatKind.HIT else kind)
-                val damage = StanceRules.outgoingDamage(
-                    if (surprise != null) (base * surprise).roundToInt().coerceAtLeast(base) else base, stance,
-                )
+                val raw = if (surprise != null) (base * surprise).roundToInt().coerceAtLeast(base) else base
+                val scaled = if (weaponFactor >= 1f) raw else maxOf(1, (raw * weaponFactor).toInt())
+                val damage = StanceRules.outgoingDamage(scaled, stance)
                 val dealt = minOf(entity.hp, damage)
                 entity.hp -= dealt
                 hits.add(entity to dealt)

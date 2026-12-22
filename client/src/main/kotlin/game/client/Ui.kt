@@ -7,6 +7,9 @@ import java.awt.Color
 import java.awt.Font
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Примитивы интерфейса: текст и прямоугольники в экранных пикселях, y растёт вниз (как у мыши).
@@ -238,5 +241,68 @@ object Ui {
         rect(x, y + height - line, width, line, r, g, b, alpha)
         rect(x, y, line, height, r, g, b, alpha)
         rect(x + width - line, y, line, height, r, g, b, alpha)
+    }
+
+    /** Заливка со скруглёнными углами радиуса [radius]. */
+    fun roundedRect(
+        x: Float, y: Float, width: Float, height: Float,
+        r: Float, g: Float, b: Float, alpha: Float, radius: Float,
+    ) {
+        if (radius <= 0f) {
+            rect(x, y, width, height, r, g, b, alpha)
+            return
+        }
+        val points = roundedPoints(x, y, width, height, radius)
+        glColor4f(r, g, b, alpha)
+        glBegin(GL_TRIANGLE_FAN)
+        glVertex2f(x + width / 2f, y + height / 2f)
+        for ((px, py) in points) glVertex2f(px, py)
+        val first = points.first()
+        glVertex2f(first.first, first.second)
+        glEnd()
+    }
+
+    /** Рамка толщиной [line] со скруглёнными углами радиуса [radius]. */
+    fun roundedFrame(
+        x: Float, y: Float, width: Float, height: Float,
+        r: Float, g: Float, b: Float, alpha: Float,
+        line: Float = 2f, radius: Float = 8f,
+    ) {
+        val innerWidth = width - line * 2f
+        val innerHeight = height - line * 2f
+        if (radius <= 0f || innerWidth <= 0f || innerHeight <= 0f) {
+            frame(x, y, width, height, r, g, b, alpha, line)
+            return
+        }
+        val outer = roundedPoints(x, y, width, height, radius)
+        val inner = roundedPoints(
+            x + line, y + line, innerWidth, innerHeight, (radius - line).coerceAtLeast(0f),
+        )
+        glColor4f(r, g, b, alpha)
+        glBegin(GL_QUAD_STRIP)
+        for (i in outer.indices) {
+            glVertex2f(outer[i].first, outer[i].second)
+            glVertex2f(inner[i].first, inner[i].second)
+        }
+        glVertex2f(outer[0].first, outer[0].second)
+        glVertex2f(inner[0].first, inner[0].second)
+        glEnd()
+    }
+
+    private fun roundedPoints(x: Float, y: Float, width: Float, height: Float, radius: Float): List<Pair<Float, Float>> {
+        val rad = radius.coerceIn(0f, minOf(width, height) / 2f)
+        val steps = 8
+        val points = ArrayList<Pair<Float, Float>>((steps + 1) * 4)
+        fun arc(cx: Float, cy: Float, startDeg: Float) {
+            for (i in 0..steps) {
+                val angle = (startDeg + 90f * i / steps) * PI.toFloat() / 180f
+                points += (cx + cos(angle) * rad) to (cy + sin(angle) * rad)
+            }
+        }
+        arc(x + width - rad, y + rad, -90f)
+        arc(x + width - rad, y + height - rad, 0f)
+        arc(x + rad, y + height - rad, 90f)
+        arc(x + rad, y + rad, 180f)
+        return points
     }
 }

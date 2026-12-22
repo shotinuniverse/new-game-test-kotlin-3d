@@ -23,4 +23,20 @@ class BagViewTest {
         assertEquals(150,BagView.stacks(rows,catalog,BagCategory.ALL,BagSort.PRICE).first().item!!.price)
         assertEquals(4,BagView.stacks(rows+InventoryEntry(15,99),catalog,BagCategory.ALL,BagSort.NAME).size)
     }
+    @Test fun weaponsWithDifferentDurabilityFormSeparateStacks() {
+        val swords = listOf(
+            InventoryEntry(21, 1, durability = 80),
+            InventoryEntry(22, 1, durability = 80),
+            InventoryEntry(23, 1, durability = 20),
+        )
+        val stacks = BagView.stacks(swords, catalog, BagCategory.WEAPONS, BagSort.NAME)
+        assertEquals(2, stacks.size)
+        val worn = stacks.single { stack -> stack.rows.size == 1 }
+        assertEquals(23, worn.rows.single().invId)
+        assertEquals(20, worn.rows.single().durability)
+        val sound = stacks.single { stack -> stack.rows.size == 2 }
+        assertEquals(setOf(21L, 22L), sound.rows.map { it.invId }.toSet())
+        assertTrue(sound.rows.all { it.durability == 80 })
+        assertEquals(21, sound.representative.invId)
+    }
 }
