@@ -563,7 +563,12 @@ class GameWindow(
                     dx*dx+dz*dz < 64f
                 }
                 val soundActive = !mainMenu && !isOverlayOpen && !player.isDead
-                if (!mainMenu) residents.update(System.currentTimeMillis()/1000.0, player.position.takeIf { soundActive })
+                if (!mainMenu) {
+                    val armed = (remotePlayers.values + player)
+                        .filter { !it.isDead && it.weapon != Weapon.HOLSTERED }
+                        .map { it.position }
+                    residents.update(System.currentTimeMillis()/1000.0, player.position.takeIf { soundActive }, armed)
+                }
                 if (soundActive && link == null) residents.reactToWeapon(System.currentTimeMillis()/1000.0,player.position,player.weapon != Weapon.HOLSTERED)
                 GameAudio.setMix(GameAudio.Mix(active = soundActive,
                     walking = recordedWalking, quiet = player.isCrouching, exhausted = player.exhausted,
