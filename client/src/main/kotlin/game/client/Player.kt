@@ -37,6 +37,7 @@ class Player {
         const val RESPAWN_TIME = Leveling.RESPAWN_SECONDS
         // Монету подбираем, подойдя вплотную
         const val GOLD_PICKUP_RANGE = 1.3f
+        const val MISFIRE_ANIMATION_SECONDS = 0.62f
 
         // Здоровье и урон растут с уровнем — правила в game.shared.Leveling
         const val LEVEL_UP_EFFECT_TIME = 1.5f
@@ -88,6 +89,7 @@ class Player {
     fun parryAnimation() { parryLeft = 0.25f }
     private var previousWeapon = Weapon.SWORD
     private var recoil = 0f
+    private var misfireLeft = 0f
     val weaponReady get() = drawLeft == 0f
 
     fun equip(weapon: Weapon) {
@@ -96,9 +98,28 @@ class Player {
         this.weapon = weapon
         drawLeft = Flintlock.DRAW_SECONDS
         combo.reset()
+        recoil = 0f
+        misfireLeft = 0f
     }
 
-    fun shotAnimation() { recoil = 1f }
+    fun shotAnimation() {
+        misfireLeft = 0f
+        recoil = 1f
+    }
+
+    /** Короткий клевок ствола книзу после осечки — не отдача выстрела. */
+    fun misfireAnimation() {
+        recoil = 0f
+        misfireLeft = MISFIRE_ANIMATION_SECONDS
+    }
+
+    /** 0 в покое и на краях, 1 в середине короткой анимации осечки. */
+    internal fun misfirePose(): Float {
+        if (misfireLeft <= 0f) return 0f
+        val progress = (1f - misfireLeft / MISFIRE_ANIMATION_SECONDS).coerceIn(0f, 1f)
+        return kotlin.math.sin(progress * kotlin.math.PI.toFloat())
+    }
+
     fun feet() = ShotPoint(position.x, position.y, position.z)
 
     /** Локальная смена стойки для одиночной игры: те же цена и откат, что на сервере. */
@@ -350,6 +371,8 @@ class Player {
             onGround = false
             jumpQueued = false
             combo.reset()
+            recoil = 0f
+            misfireLeft = 0f
             stanceReadyAt = 0f
         }
         level = saved.level
@@ -519,6 +542,7 @@ class Player {
         drawLeft = (drawLeft - dt).coerceAtLeast(0f)
         parryLeft = (parryLeft - dt).coerceAtLeast(0f)
         recoil = (recoil - 6f * dt).coerceAtLeast(0f)
+        misfireLeft = (misfireLeft - dt).coerceAtLeast(0f)
         if (remote) {
             if (remoteSwingProgress > 0f) {
                 val previous = remoteSwingProgress
@@ -1060,11 +1084,11 @@ class Player {
         val animWeapon = if (weapon == Weapon.HOLSTERED && drawLeft > 0f) previousWeapon else weapon
         if (animWeapon != Weapon.HOLSTERED && (animWeapon == Weapon.PISTOL || drawLeft > 0f)) {
             val progress = if (weapon == Weapon.HOLSTERED) drawLeft / Flintlock.DRAW_SECONDS else 1f - drawLeft / Flintlock.DRAW_SECONDS
-            SkeletalAnimator.readyWeapon(model, animWeapon, progress, pistolReloading, recoil)
+            SkeletalAnimator.readyWeapon(model, animWeapon, progress, pistolReloading, recoil, misfirePose())
         }
         if (!isDead && weapon != Weapon.HOLSTERED) {
             val freeArms = weaponReady && attackProgress <= 0.0001f && !blocking && parryLeft <= 0f &&
-                !pistolReloading && !dodging
+                !pistolReloading && !dodging && misfirePose() <= 0f
             SkeletalAnimator.stance(model, stance, freeArms)
         }
         // Уклонение читается и у своего героя, и у удалённого игрока: наклон,

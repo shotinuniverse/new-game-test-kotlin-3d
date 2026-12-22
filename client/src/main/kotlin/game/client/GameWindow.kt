@@ -70,6 +70,7 @@ class GameWindow(
     private companion object {
         const val OFFLINE_NOTICE = "Без сервера: прогресс не сохраняется"
         const val OFFLINE_NOTICE_SECONDS = 8f
+        const val MISFIRE_NOTICE = "Осечка! Пистолет разряжен — нажми R, чтобы перезарядить."
         val FIELD_OF_VIEW = Math.toRadians(65.0).toFloat()
     }
 
@@ -910,9 +911,17 @@ class GameWindow(
         if (link != null) link.firePistol(pitch)
         else {
             localLoaded = false
-            val spread = Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), offlineProgress.skillLevel(Skill.PISTOLS))
-            makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false)
-            player.shotAnimation()
+            val skill = offlineProgress.skillLevel(Skill.PISTOLS)
+            if (Flintlock.misfires(skill, kotlin.random.Random.nextFloat())) {
+                val origin = Flintlock.muzzle(player.feet())
+                recordLocal(CombatKind.MISFIRE, 0, origin.x, origin.y, origin.z)
+                player.misfireAnimation()
+                showNotice(MISFIRE_NOTICE, 3.5f)
+            } else {
+                val spread = Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), skill)
+                makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false)
+                player.shotAnimation()
+            }
         }
     }
 
@@ -1074,6 +1083,18 @@ class GameWindow(
                     (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
                         ?.takeIf { it.weapon == Weapon.PISTOL && Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
                         ?.shotAnimation()
+                }
+                if (event.kind == CombatKind.MISFIRE) {
+                    val shooter = event.attackerId?.let { id ->
+                        if (id == frame.selfId) player else remotePlayers[id]
+                    } ?: run {
+                        val at = ShotPoint(event.x, event.y, event.z)
+                        (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
+                            ?.takeIf { it.weapon == Weapon.PISTOL &&
+                                Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
+                    }
+                    shooter?.misfireAnimation()
+                    if (shooter === player) showNotice(MISFIRE_NOTICE, 3.5f)
                 }
                 latestCombat = event.id
             }
