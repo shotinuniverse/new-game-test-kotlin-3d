@@ -540,7 +540,8 @@ class GameWorld(
         }
         attacker.paidSwingSerial = attacker.swingSerial
         if (creep == null) return true
-        if (attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
+        if (attacker.lastHitSwingSerial == attacker.swingSerial ||
+            attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE } == true) return true
         val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
         val kind = CombatRules.swordHit(attacker.progress, counter)
         val power = CombatRules.meleeDamage(
@@ -548,6 +549,7 @@ class GameWorld(
         )
         hitCreep(creep, attacker, power, Skill.ONE_HANDED, now, kind)
         attacker.lastAttackAt = now
+        attacker.lastHitSwingSerial = attacker.swingSerial
         attacker.counterAt = null
         return true
     }
@@ -558,7 +560,11 @@ class GameWorld(
         updateStamina(player, now)
         if (player.isDead || player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
             now < player.weaponReadyAt || player.blocking(now) || player.dodging(now)) return false
-        if (player.lastSwingAt?.let { now - it < ATTACK_COOLDOWN_NANOS } == true) return true
+        val age = player.lastSwingAt?.let { now - it }
+        if (age != null && age < ATTACK_COOLDOWN_NANOS) {
+            val nextStage = player.swingStage % 3 + 1
+            if (age < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE || stage != nextStage) return true
+        }
         if (!spendMeleeStamina(player, now)) return false
         player.swingSerial++
         player.paidSwingSerial = player.swingSerial
@@ -1272,6 +1278,7 @@ class GameWorld(
                 player.updatedAt = now
                 player.poseBudget = WorldCollision.PoseBudget()
                 player.lastAttackAt = null
+                player.lastHitSwingSerial = -1L
                 player.respawnCount++
                 player.counterAt = null
                 player.weapon = Weapon.SWORD
@@ -1836,6 +1843,7 @@ class GameWorld(
         var respawnTimer: Float,
         var diedAt: Long,
         var lastAttackAt: Long? = null,
+        var lastHitSwingSerial: Long = -1L,
         var swingSerial: Long = 0,
         var lastSwingAt: Long? = null,
         var swingStartsAtWindup: Boolean = false,

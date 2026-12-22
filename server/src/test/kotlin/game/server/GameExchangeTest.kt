@@ -1523,6 +1523,65 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `continuous sprint drains stamina across regular network snapshots`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        var hero = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        var destination = 2f
+        repeat(100) {
+            clock.addAndGet(50_000_000L)
+            hero = snapshot(exchange(GameProtocol.poseRequest(me, destination, hero.y, hero.z,
+                hero.yaw, hero.respawnCount, false, true))).self()
+            if (kotlin.math.abs(hero.x - destination) < 0.3f) destination = -destination
+            // Other clients may request snapshots between movement packets.
+            hero = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        }
+        assertTrue(hero.stamina < 45f, "server stamina=${hero.stamina}, x=${hero.x}, z=${hero.z}")
+    }
+
+    @Test
+    fun `consecutive sword stages charge each swing despite packet timing`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.swordWindupRequest(me, 0, 1, false))
+        clock.addAndGet(450_000_000L)
+        exchange(GameProtocol.swordWindupRequest(me, 0, 2, false))
+        val player = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertEquals(60f, player.stamina, 0.01f)
+        assertEquals(2, player.swordSwingStage)
+        for (stage in listOf(3, 1, 2)) {
+            clock.addAndGet(450_000_000L)
+            exchange(GameProtocol.swordWindupRequest(me, 0, stage, false))
+        }
+        val exhausted = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertEquals(0f, exhausted.stamina, 0.01f)
+        assertTrue(exhausted.exhausted)
+        clock.addAndGet(450_000_000L)
+        refuse(GameProtocol.swordWindupRequest(me, 0, 3, false))
+    }
+
+    @Test
+    fun `early next combo stage hits once without losing the followup`() {
+        val me = joinWithProgress()
+        walkIntoAttackRange(me)
+        fun hp() = snapshot(exchange(GameProtocol.snapshotRequest(me))).entities.single { it.id == 1000L }.hp
+        val initial = hp()
+        exchange(GameProtocol.swordWindupRequest(me, 0, 1, false))
+        clock.addAndGet(250_000_000L)
+        exchange(GameProtocol.attackRequest(me))
+        val first = hp()
+        assertTrue(first < initial)
+        exchange(GameProtocol.attackRequest(me))
+        assertEquals(first, hp())
+        clock.addAndGet(200_000_000L)
+        exchange(GameProtocol.swordWindupRequest(me, 0, 2, false))
+        clock.addAndGet(250_000_000L)
+        exchange(GameProtocol.attackRequest(me))
+        val second = hp()
+        assertTrue(second < first)
+        exchange(GameProtocol.attackRequest(me))
+        assertEquals(second, hp())
+    }
+
+    @Test
     fun `dodge adds no range at any pose packet rate and no distance without time`() {
         val distances = listOf(10, 30, 120).map { rate ->
             val me = snapshot(exchange("JOIN")).selfId

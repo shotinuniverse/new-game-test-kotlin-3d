@@ -221,4 +221,19 @@ class DodgeTest {
         assertFalse(player.sprintingNow)
         assertTrue(player.stamina < 100f)
     }
+
+    @Test fun staleServerSnapshotsDoNotRestoreStaminaDuringContinuousSprint() {
+        val player = hero()
+        val stale = PlayerSnapshot(1, 0f, 0f, 0f, 0f, stamina = 100f)
+        player.initializeLocal(stale)
+        player.onGround = true
+        repeat(20) {
+            player.update(0.05f, PlayerInput(forward = true, sprint = true), emptyList())
+            player.applyServerState(stale)
+        }
+        assertTrue(player.sprintingNow)
+        assertTrue(player.stamina < 90f, "stamina=${player.stamina}")
+        player.applyServerState(stale.copy(stamina = 50f))
+        assertEquals(50f, player.stamina, 0.001f, "A lower authoritative value must still apply immediately")
+    }
 }

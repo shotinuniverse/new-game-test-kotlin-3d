@@ -594,6 +594,9 @@ class Player {
             stamina = (stamina - StaminaRules.SPRINT_DRAIN_PER_SECOND*dt).coerceAtLeast(0f)
             exhausted = stamina <= 0f
             recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
+            // An in-flight pose can still contain the pre-sprint stamina. Keep the
+            // predicted spend until the server has had time to process recent poses.
+            predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         } else {
             recoveryDelay = (recoveryDelay-dt).coerceAtLeast(0f)
             if (recoveryDelay == 0f && onGround) {
