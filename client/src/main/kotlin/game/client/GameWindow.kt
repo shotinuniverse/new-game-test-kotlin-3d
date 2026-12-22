@@ -72,6 +72,7 @@ class GameWindow(
     private companion object {
         const val OFFLINE_NOTICE = "Без сервера: прогресс не сохраняется"
         const val OFFLINE_NOTICE_SECONDS = 8f
+        const val MISFIRE_NOTICE = "Осечка! Пистолет разряжен — нажми R, чтобы перезарядить."
         val FIELD_OF_VIEW = Math.toRadians(65.0).toFloat()
     }
 
@@ -147,6 +148,7 @@ class GameWindow(
     private var awaitingBandage = false
     private val characterProgress
         get() = if (link == null) offlineProgress else lastServerSnapshot?.progress
+    private val progressSounds = ProgressSoundTracker()
     private val adventure: AdventureSnapshot?
         get() = if (link == null) offlineAdventure.snapshot() else lastServerSnapshot?.adventure
     private val churchDoors = ChurchDoors()
@@ -561,23 +563,34 @@ class GameWindow(
                     remotePlayers.values.any { churchDoors.near(it.position) })
 
                 var recordedWalking: String? = null
+                var swimming = false
                 if (detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
                     val wasOnGround = player.onGround
+                    val wasInWater = WaterAudio.inWater(player.position.x, player.position.y, player.position.z)
                     val beforeStepX = player.position.x
                     val beforeStepZ = player.position.z
                     player.update(dt, input, solids, churchDoors.passable)
                     val moved = kotlin.math.hypot(player.position.x-beforeStepX,player.position.z-beforeStepZ)
-                    if (wasOnGround && !player.onGround && player.velocity.y > 0f)
+                    val inWater = WaterAudio.inWater(player.position.x, player.position.y, player.position.z)
+                    if (wasOnGround && !player.onGround && player.velocity.y > 0f && !inWater)
                         GameAudio.play("jump_in_grass.wav",0.55f)
-                    val surface = Footsteps.surface(player.position.x,player.position.z)
-                    if (player.onGround && moved > 0.003f) {
-                        val running = moved/dt.coerceAtLeast(0.001f) > Player.MOVE_SPEED*1.25f
-                        if (surface != StepSurface.WOOD) recordedWalking =
-                            (if (running) "run" else "step") + (if (surface == StepSurface.STONE) "_on_concrete.wav" else "_on_grass.wav")
+                    if (!wasInWater && inWater && !player.onGround && player.velocity.y < -1f)
+                        GameAudio.play("jump_in_water.wav", 0.8f)
+                    if (inWater) {
+                        // The hero is wading/swimming rather than walking on the bank: no grass steps on the lake bed.
+                        stepCadence.advance(0f, false, false)
+                        swimming = moved > 0.003f
+                    } else {
+                        val surface = Footsteps.surface(player.position.x,player.position.z)
+                        if (player.onGround && moved > 0.003f) {
+                            val running = moved/dt.coerceAtLeast(0.001f) > Player.MOVE_SPEED*1.25f
+                            if (surface != StepSurface.WOOD) recordedWalking =
+                                (if (running) "run" else "step") + (if (surface == StepSurface.STONE) "_on_concrete.wav" else "_on_grass.wav")
+                        }
+                        if (stepCadence.advance(moved,player.onGround,player.isCrouching) && surface == StepSurface.WOOD)
+                            Footsteps.play(surface,player.isCrouching)
                     }
-                    if (stepCadence.advance(moved,player.onGround,player.isCrouching) && surface == StepSurface.WOOD)
-                        Footsteps.play(surface,player.isCrouching)
                 }
                 val nearTrees = WorldCollision.trees.any {
                     val dx = it.x-player.position.x
@@ -585,6 +598,16 @@ class GameWindow(
                     dx*dx+dz*dz < 64f
                 }
                 val soundActive = !mainMenu && !isOverlayOpen && !player.isDead
+                if (player.consumeLevelUpSound() && soundActive) GameAudio.play("levelup.wav", 0.85f)
+                if (!mainMenu) {
+                    val cues = progressSounds.advance(characterProgress)
+                    if (soundActive) {
+                        for (attribute in cues.attributes)
+                            GameAudio.play(SynthSfx.attributeSound(attribute), 0.75f)
+                        for (skill in cues.skills)
+                            GameAudio.play(SynthSfx.skillSound(skill), 0.55f)
+                    }
+                }
                 if (!mainMenu) {
                     val armed = (remotePlayers.values + player)
                         .filter { !it.isDead && it.weapon != Weapon.HOLSTERED }
@@ -595,6 +618,8 @@ class GameWindow(
                 GameAudio.setMix(GameAudio.Mix(active = soundActive,
                     walking = recordedWalking, quiet = player.isCrouching, exhausted = player.exhausted,
                     night = 1f-daylight(), leaves = if (nearTrees) 1f else 0f,
+                    swimming = swimming && WaterAudio.inWater(player.position.x, player.position.y, player.position.z),
+                    lake = WaterAudio.lakeProximity(player.position.x, player.position.z),
                     npcSteps = residents.people.mapIndexedNotNull { index,npc ->
                         val distance = player.position.distance(npc.pos)
                         if (!npc.walking || distance >= 10f) null
@@ -761,7 +786,11 @@ class GameWindow(
             player.gold += talk.gold
             player.gainXp(talk.xp)
             showNotice("Задание выполнено: ${FirstQuest.title}")
-        } else if (talk.accepted) showNotice("Получено задание: ${FirstQuest.title}")
+            GameAudio.play(SynthSfx.QUEST_COMPLETED, 0.7f)
+        } else if (talk.accepted) {
+            showNotice("Получено задание: ${FirstQuest.title}")
+            GameAudio.play(SynthSfx.QUEST_ACCEPTED, 0.65f)
+        }
     }
 
     private fun onOfflineKill(entity: CombatEntity, skill: Skill = Skill.ONE_HANDED) {
@@ -893,6 +922,7 @@ class GameWindow(
             showNotice("Нет пуль. Их можно купить у торговца.")
             return
         }
+        GameAudio.play("reload_pistol.wav", 0.8f)
         if (link != null) link.reloadPistol()
         else {
             localReload = Flintlock.reloadSeconds(offlineProgress.skillLevel(Skill.PISTOLS))
@@ -911,12 +941,20 @@ class GameWindow(
         if (link != null) link.firePistol(pitch)
         else {
             localLoaded = false
-            val spread = WoundRules.pistolSpread(
-                Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), offlineProgress.skillLevel(Skill.PISTOLS)),
-                player.wounds,
-            )
-            makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false)
-            player.shotAnimation()
+            val skill = offlineProgress.skillLevel(Skill.PISTOLS)
+            if (Flintlock.misfires(skill, kotlin.random.Random.nextFloat())) {
+                val origin = Flintlock.muzzle(player.feet())
+                recordLocal(CombatKind.MISFIRE, 0, origin.x, origin.y, origin.z)
+                player.misfireAnimation()
+                showNotice(MISFIRE_NOTICE, 3.5f)
+            } else {
+                val spread = WoundRules.pistolSpread(
+                    Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), skill),
+                    player.wounds,
+                )
+                makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false)
+                player.shotAnimation()
+            }
         }
     }
 
@@ -948,7 +986,7 @@ class GameWindow(
                 if (target.isDead) continue
                 val dealt = minOf(StanceRules.outgoingDamage(damage, player.stance), target.hp)
                 target.hp -= dealt
-                recordLocal(CombatKind.HIT, dealt, impact.point.x, impact.point.y, impact.point.z)
+                recordLocal(CombatKind.SHOT_HIT, dealt, impact.point.x, impact.point.y, impact.point.z)
                 if (target.hp == 0) {
                     target.isDead = true
                     target.deathTime = 0f
@@ -1046,9 +1084,15 @@ class GameWindow(
         val nextStep = frame.adventure?.questStep
         if (previousStep != null && nextStep != null && nextStep > previousStep) {
             when (nextStep) {
-                1 -> showNotice("Получено задание: ${FirstQuest.title}")
+                1 -> {
+                    showNotice("Получено задание: ${FirstQuest.title}")
+                    GameAudio.play(SynthSfx.QUEST_ACCEPTED, 0.65f)
+                }
                 2 -> showNotice("Вернись к торговцу")
-                3 -> showNotice("Задание выполнено: ${FirstQuest.title}")
+                3 -> {
+                    showNotice("Задание выполнено: ${FirstQuest.title}")
+                    GameAudio.play(SynthSfx.QUEST_COMPLETED, 0.7f)
+                }
             }
         }
         for (saved in frame.players) {
@@ -1081,7 +1125,9 @@ class GameWindow(
 
         for (event in frame.combat) {
             if (event.id > latestCombat) {
-                battleFeedback.record(event, player.position)
+                val soundKind = combatSoundKind(event, frame.players)
+                val heard = if (soundKind == event.kind) event else event.copy(kind = soundKind)
+                battleFeedback.record(heard, player.position)
                 if (event.kind == CombatKind.PARRY) {
                     val defender = if (event.defenderId == frame.selfId) player else remotePlayers[event.defenderId]
                     defender?.parryAnimation()
@@ -1093,6 +1139,18 @@ class GameWindow(
                     (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
                         ?.takeIf { it.weapon == Weapon.PISTOL && Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
                         ?.shotAnimation()
+                }
+                if (event.kind == CombatKind.MISFIRE) {
+                    val shooter = event.attackerId?.let { id ->
+                        if (id == frame.selfId) player else remotePlayers[id]
+                    } ?: run {
+                        val at = ShotPoint(event.x, event.y, event.z)
+                        (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
+                            ?.takeIf { it.weapon == Weapon.PISTOL &&
+                                Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
+                    }
+                    shooter?.misfireAnimation()
+                    if (shooter === player) showNotice(MISFIRE_NOTICE, 3.5f)
                 }
                 if (event.kind == CombatKind.MISS) {
                     val swordsman = if (event.defenderId == frame.selfId) player else remotePlayers[event.defenderId]
@@ -1312,6 +1370,7 @@ class GameWindow(
                     image = staticImages::image,
                     onControl = { x1, y1, x2, y2, action -> uiRects += UiRect(x1, y1, x2, y2, action) },
                     onNavigate = ::navigateNotebook,
+                    onPageTurn = { GameAudio.pageTurn() },
                 ) { x1, y1, x2, y2, attribute, target ->
                     uiRects += UiRect(x1, y1, x2, y2) { raiseAttribute(attribute, target) }
                 }
@@ -1495,6 +1554,11 @@ class GameWindow(
         inventoryRows.clear()
         menu = null
         glfwSetInputMode(windowHandle, GLFW_CURSOR, GLFW_CURSOR_NORMAL)
+        when (mode) {
+            UiMode.ATTRIBUTES -> GameAudio.play("open_skill.wav", 0.75f)
+            UiMode.INVENTORY, UiMode.QUESTS, UiMode.SHOP -> GameAudio.pageTurn()
+            UiMode.NONE -> Unit
+        }
     }
 
     private inline fun withWindowSize(action: (Float, Float) -> Unit) {

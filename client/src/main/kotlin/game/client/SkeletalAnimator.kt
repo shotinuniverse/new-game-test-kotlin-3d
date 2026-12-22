@@ -328,7 +328,10 @@ object SkeletalAnimator {
         }
     }
 
-    fun readyWeapon(model: SkeletalModel, weapon: Weapon, drawProgress: Float, reload: Boolean, recoil: Float) {
+    fun readyWeapon(
+        model: SkeletalModel, weapon: Weapon, drawProgress: Float, reload: Boolean, recoil: Float,
+        misfire: Float = 0f,
+    ) {
         val t = drawProgress * drawProgress * (3f - 2f * drawProgress)
         if (weapon == Weapon.SWORD) {
             model.rightArm.animRot.x = 0.38f * (1f - t) + model.rightArm.animRot.x * t
@@ -345,6 +348,14 @@ object SkeletalAnimator {
         if (reload) {
             model.leftArm.animRot.set(-0.85f, -0.42f, 0.15f)
             model.leftElbow.animRot.x = -1.2f
+        } else if (misfire > 0f) {
+            // Курок сорвался впустую: ствол клюёт вниз и заваливается, а не вскидывается от отдачи.
+            val hit = misfire.coerceIn(0f, 1f)
+            model.rightArm.animRot.x += hit * 0.26f
+            model.rightArm.animRot.z += hit * 0.22f
+            model.elbow.animRot.x -= hit * 0.14f
+            model.wrist.animRot.x += hit * 0.46f
+            model.spine.animRot.z -= hit * 0.055f
         }
     }
 

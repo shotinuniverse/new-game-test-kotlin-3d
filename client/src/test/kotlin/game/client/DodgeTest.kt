@@ -39,6 +39,7 @@ class DodgeTest {
         val player = hero()
         player.initializeLocal(PlayerSnapshot(1, 0f, 0f, 0f, 0f, stamina = 25f))
         assertEquals(25f, player.stamina)
+        assertFalse(player.exhausted)
         assertTrue(player.dodge(PlayerInput()))
         assertEquals(0f, player.stamina)
         assertTrue(player.exhausted)

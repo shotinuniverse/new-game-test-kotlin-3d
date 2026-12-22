@@ -30,6 +30,20 @@ object Flintlock {
     const val AMMO_PRICE = 5
     const val MAX_SECONDS = 0.57f
     const val BANDIT_TYPE = "bandit"
+    const val MAX_CONDITION = 100
+
+    /**
+     * Осечка — свойство одного заряда: он тратится, пули и выстрела нет.
+     * Навык снижает шанс с 10% до 1%, износ (#32) добавляет до 6%,
+     * а сырость/дождь — 15%. Пока системы обслуживания и погоды нет,
+     * сервер передаёт чистый сухой пистолет: condition = 100, wet = false.
+     */
+    const val BASE_MISFIRE_CHANCE = 0.10f
+    const val MASTERED_MISFIRE_REDUCTION = 0.09f
+    const val WORN_MISFIRE_BONUS = 0.06f
+    const val WET_MISFIRE_BONUS = 0.15f
+    const val MAX_MISFIRE_CHANCE = 0.35f
+
     fun bladeClear(attacker: ShotPoint, target: ShotPoint) =
         clearLine(muzzle(attacker), target.copy(y = target.y + 1.05f))
 
@@ -44,6 +58,22 @@ object Flintlock {
     fun reloadSeconds(skill: Int): Float = 3.6f - 0.013f * skill
     fun damage(elapsed: Float, fromBandit: Boolean): Int =
         ((if (fromBandit) 21 else 46) * (1f - 0.48f * elapsed / MAX_SECONDS)).toInt()
+
+    fun misfireChance(skill: Int, condition: Int = MAX_CONDITION, wet: Boolean = false): Float {
+        val trained = skill.coerceIn(0, 100) / 100f
+        val wear = (MAX_CONDITION - condition.coerceIn(0, MAX_CONDITION)) / MAX_CONDITION.toFloat()
+        return (BASE_MISFIRE_CHANCE - MASTERED_MISFIRE_REDUCTION * trained +
+            WORN_MISFIRE_BONUS * wear + if (wet) WET_MISFIRE_BONUS else 0f)
+            .coerceIn(0f, MAX_MISFIRE_CHANCE)
+    }
+
+    /** [roll] — равномерное случайное число из [0, 1); решение всегда принимает сервер. */
+    fun misfires(
+        skill: Int,
+        roll: Float,
+        condition: Int = MAX_CONDITION,
+        wet: Boolean = false,
+    ): Boolean = roll < misfireChance(skill, condition, wet)
 
     fun muzzle(feet: ShotPoint) = feet.copy(y = feet.y + MUZZLE_HEIGHT)
 

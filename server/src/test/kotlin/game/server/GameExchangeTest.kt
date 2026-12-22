@@ -23,6 +23,7 @@ import game.shared.WorldCollision
 import game.shared.StaminaRules
 import game.shared.CombatStance
 import game.shared.StanceRules
+import game.shared.CombatKind
 import game.shared.WoundKind
 import game.shared.WoundRules
 import java.lang.reflect.Proxy
@@ -243,7 +244,12 @@ class GameExchangeTest {
         }.`when`(it).open(1001L)
     }
     private val world = GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(), objects)
-        .also { it.setClockForTest(clock::get); it.setWoundRollsForTest(1f, 1f) }
+        .also {
+            it.setClockForTest(clock::get)
+            // Обычные сценарии проверяют успешный выстрел; осечку включает отдельный тест.
+            it.setFireRollForTest { 0.99f }
+            it.setWoundRollsForTest(1f, 1f)
+        }
     private val mvc = MockMvcBuilders.standaloneSetup(GameController(world)).build()
 
     @Test
@@ -353,6 +359,78 @@ class GameExchangeTest {
         assertEquals(muzzle.y, shotForShooter.y, 0.001f)
         assertEquals(muzzle.z, shotForShooter.z, 0.001f)
         assertEquals(1, observer.combat.count { it.id == shotForWitness.id }, "The event must be delivered once")
+    }
+
+    @Test
+    fun `misfire spends the chamber without a projectile and reload restores readiness`() {
+        val shooter = joinWithProgress(gold = 40)
+        val witness = joinWithProgress()
+        enterShop(shooter)
+        exchange("BUY $shooter 6")
+        var rolls = 0
+        world.setFireRollForTest {
+            rolls++
+            0f
+        }
+        exchange("EQUIP $shooter PISTOL")
+        // Доставание оружия ещё не закончено: отказ не должен тратить случайный бросок.
+        refuse("FIRE $shooter 0")
+        assertEquals(0, rolls)
+        clock.addAndGet(600_000_000L)
+
+        // Наблюдатель должен стоять в 28 метрах от дула, иначе событие ему не шлётся.
+        enterShop(witness)
+        val before = snapshot(exchange(GameProtocol.snapshotRequest(shooter)))
+        val beforeWitness = snapshot(exchange(GameProtocol.snapshotRequest(witness)))
+        val beforeId = before.combat.maxOfOrNull { it.id } ?: 0L
+        val beforeWitnessId = beforeWitness.combat.maxOfOrNull { it.id } ?: 0L
+
+        val misfire = snapshot(exchange(GameProtocol.fireRequest(shooter, 0f)))
+        val observed = snapshot(exchange(GameProtocol.snapshotRequest(witness)))
+        val hero = misfire.self()
+        val event = misfire.combat.single { it.id > beforeId }
+        assertTrue(!hero.pistolLoaded)
+        assertTrue(misfire.projectiles.isEmpty(), "A misfire must not create a bullet")
+        assertEquals(CombatKind.MISFIRE, event.kind)
+        assertEquals(0, event.amount)
+        assertEquals(shooter, event.attackerId)
+        assertEquals(event, observed.combat.single { it.id > beforeWitnessId })
+        assertTrue(misfire.combat.none { it.kind == CombatKind.SHOT })
+        assertTrue(observed.combat.none { it.id > beforeWitnessId && it.kind == CombatKind.SHOT })
+        assertEquals(1, rolls)
+
+        // Повтор того же FIRE по пустому стволу отклоняется без второго броска и без траты пули.
+        refuse(GameProtocol.fireRequest(shooter, 0f))
+        assertEquals(1, rolls)
+        val afterRetry = snapshot(exchange(GameProtocol.snapshotRequest(shooter)))
+        assertTrue(afterRetry.projectiles.isEmpty())
+        assertTrue(afterRetry.combat.none { it.id > event.id })
+        assertEquals(1, afterRetry.inventory.count { it.itemId == 6L })
+
+        // Разряженный после осечки пистолет переживает переподключение.
+        world.flushPersistence()
+        world.discardMemoryForTest()
+        assertTrue(!snapshot(joinAs(shooter)).self().pistolLoaded)
+        assertEquals(1, snapshot(exchange(GameProtocol.snapshotRequest(shooter))).inventory.size)
+
+        exchange(GameProtocol.equipRequest(shooter, Weapon.PISTOL))
+        clock.addAndGet(600_000_000L)
+        val reloading = snapshot(exchange(GameProtocol.reloadRequest(shooter))).self()
+        assertEquals(game.shared.Flintlock.reloadSeconds(0), reloading.reloadSeconds, 0.01f)
+        clock.addAndGet(1_500_000_000L)
+        val midway = snapshot(exchange(GameProtocol.snapshotRequest(shooter))).self()
+        assertTrue(midway.reloadSeconds > 0f && midway.reloadSeconds < reloading.reloadSeconds)
+        clock.addAndGet(3_000_000_000L)
+        val ready = snapshot(exchange(GameProtocol.snapshotRequest(shooter)))
+        assertTrue(ready.self().pistolLoaded)
+        assertTrue(ready.inventory.isEmpty(), "Reload after a misfire must consume exactly one spare round")
+
+        world.setFireRollForTest { 0.99f }
+        val recovered = snapshot(exchange(GameProtocol.fireRequest(shooter, 0f)))
+        assertTrue(recovered.projectiles.isNotEmpty(), "The reloaded pistol must fire normally")
+        assertTrue(recovered.combat.any { it.kind == CombatKind.SHOT })
+        assertTrue(!recovered.self().pistolLoaded)
+        refuse(GameProtocol.reloadRequest(shooter))
     }
 
     @Test
@@ -1740,6 +1818,27 @@ class GameExchangeTest {
         val rested = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
         assertEquals(StaminaRules.MAX, rested.stamina, 0.01f)
         assertTrue(!rested.exhausted)
+    }
+
+    @Test
+    fun `final fast pose without sprint flag still exhausts stamina at zero`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        var hero = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        var x = 0f
+        repeat(79) {
+            clock.addAndGet(100_000_000L)
+            x = if (x == 0f) 0.4f else 0f
+            hero = snapshot(exchange(GameProtocol.poseRequest(me, x, hero.y, hero.z, 0f, 0, false, true))).self()
+        }
+        assertEquals(1.25f, hero.stamina, 0.01f)
+        assertTrue(!hero.exhausted)
+
+        // Клиент уже остановился из-за нуля и снял SPRINT, но этот шаг всё ещё быстрый.
+        clock.addAndGet(100_000_000L)
+        x = if (x == 0f) 0.4f else 0f
+        val exhausted = snapshot(exchange(GameProtocol.poseRequest(me, x, hero.y, hero.z, 0f))).self()
+        assertEquals(0f, exhausted.stamina, 0.001f)
+        assertTrue(exhausted.exhausted)
     }
 
     @Test
