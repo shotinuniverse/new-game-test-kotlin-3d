@@ -38,9 +38,9 @@ class ServerLinkTest {
             }
             val response = when {
                 body.startsWith("LEAVE") -> "OK"
-                body.startsWith("BUY") -> "V 1\n1\n1 0 0 10 0 90 100 100 25 0 1\nI 7 1"
-                body.startsWith("SNAPSHOT") -> "V 1\n1\n1 0 0 0 0\n2 1 0 1 0"
-                else -> "V 1\n1\n1 0 0 0 0 100 100 0 0 0 1"
+                body.startsWith("BUY") -> "V ${GameProtocol.VERSION}\n1\n1 0 0 10 0 90 100 100 25 0 1\nI 7 1"
+                body.startsWith("SNAPSHOT") -> "V ${GameProtocol.VERSION}\n1\n1 0 0 0 0\n2 1 0 1 0"
+                else -> "V ${GameProtocol.VERSION}\n1\n1 0 0 0 0 100 100 0 0 0 1"
             }
             val bytes = response.toByteArray()
             exchange.responseHeaders.add("X-Game-Session", "stub-token")

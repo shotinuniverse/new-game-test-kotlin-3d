@@ -73,12 +73,13 @@ class Player {
     private var drawLeft = 0f
     private var parryLeft = 0f
     fun parryAnimation() { parryLeft = 0.25f }
-
+    private var previousWeapon = Weapon.SWORD
     private var recoil = 0f
     val weaponReady get() = drawLeft == 0f
 
     fun equip(weapon: Weapon) {
         if (this.weapon == weapon) return
+        previousWeapon = this.weapon
         this.weapon = weapon
         drawLeft = Flintlock.DRAW_SECONDS
         combo.reset()
@@ -105,6 +106,19 @@ class Player {
     private var dodgeX = 0f
     private var dodgeZ = 0f
     val dodging get() = dodgeLeft > 0f
+
+    /**
+     * Списывает выносливость за взмах клинком. Удар не начинается, пока герой
+     * не наберёт нужный запас или пока не отдышится.
+     */
+    fun spendAttackStamina(oneHandedSkillLevel: Int): Boolean {
+        val cost = CombatRules.meleeStaminaCost(oneHandedSkillLevel)
+        if (isDead || blocking || exhausted || stamina < cost) return false
+        stamina = (stamina - cost).coerceAtLeast(0f)
+        exhausted = stamina <= 0f
+        recoveryDelay = CombatRules.MELEE_STAMINA_RECOVERY_DELAY
+        return true
+    }
 
     fun dodge(input: PlayerInput): Boolean {
         if (isDead || !onGround || isCrouching || blocking || pistolReloading ||
@@ -639,7 +653,12 @@ class Player {
             glRotatef(90f, 0f, 0f, 1f)
             SkeletalAnimator.draw(model)
         } else {
-            SkeletalAnimator.draw(model, if (weapon == Weapon.PISTOL) PistolModel::draw else SwordModel::draw)
+            val visibleWeapon = if (weapon == Weapon.HOLSTERED && drawLeft > 0f) previousWeapon else weapon
+            SkeletalAnimator.draw(model, when (visibleWeapon) {
+                Weapon.PISTOL -> PistolModel::draw
+                Weapon.SWORD -> SwordModel::draw
+                Weapon.HOLSTERED -> null
+            })
         }
 
         // Кольцо повышения уровня расходится под ногами
@@ -811,8 +830,10 @@ class Player {
                 if (remote) remoteSwingLinked else combo.linkedFromPrevious,
                 if (remote) remoteSwingLinking else combo.linking)
         }
-        if (weapon == Weapon.PISTOL || drawLeft > 0f) {
-            SkeletalAnimator.readyWeapon(model, weapon, 1f - drawLeft / Flintlock.DRAW_SECONDS, pistolReloading, recoil)
+        val animWeapon = if (weapon == Weapon.HOLSTERED && drawLeft > 0f) previousWeapon else weapon
+        if (animWeapon != Weapon.HOLSTERED && (animWeapon == Weapon.PISTOL || drawLeft > 0f)) {
+            val progress = if (weapon == Weapon.HOLSTERED) drawLeft / Flintlock.DRAW_SECONDS else 1f - drawLeft / Flintlock.DRAW_SECONDS
+            SkeletalAnimator.readyWeapon(model, animWeapon, progress, pistolReloading, recoil)
         }
     }
 }

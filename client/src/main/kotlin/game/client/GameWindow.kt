@@ -78,6 +78,9 @@ class GameWindow(
     private val entities = mutableListOf<CombatEntity>()
     private var displayMessage: String? = null
     private var messageTimer = 0f
+    private var detentionFade = 0f
+    private var detentionFine = 0
+    private var surrenderGold: Int? = null
     private var isCrouching = false
     private var lastServerSnapshot: WorldSnapshot? = null
     private val remotePlayers = mutableMapOf<Long, Player>()
@@ -302,6 +305,7 @@ class GameWindow(
             }
 
             glfwSetKeyCallback(window) { _, physical, _, action, _ ->
+                if (detentionFade > 0f && action != GLFW_RELEASE) return@glfwSetKeyCallback
                 if (controls.open && physical != GLFW_KEY_ESCAPE) {
                     if (action == GLFW_PRESS) controls.capture(physical)
                     return@glfwSetKeyCallback
@@ -352,6 +356,7 @@ class GameWindow(
                             // Открытая панель закрывается той же клавишей, что и открывалась
                             uiMode != UiMode.NONE -> closeUi()
                             player.isDead -> Unit
+                            surrenderToGuard() -> Unit
                             lootNearbyCorpse() -> Unit
                             interactWithNearbyQuest() -> Unit
                             GameItems.isNearMerchant(player.position.x, player.position.z) -> {
@@ -378,6 +383,7 @@ class GameWindow(
                         GLFW_KEY_K -> if (action == GLFW_PRESS) togglePanel(UiMode.ATTRIBUTES)
                         GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
                         GLFW_KEY_R -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) reloadPistol()
+                        GLFW_KEY_X -> if (action == GLFW_PRESS && uiMode == UiMode.NONE && !player.isDead) selectWeapon(Weapon.HOLSTERED)
                         GLFW_KEY_Q -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) player.dodge(input)
                         in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
                             val slot = key - GLFW_KEY_1
@@ -481,32 +487,46 @@ class GameWindow(
                 } else {
                     applySnapshot(link.snapshot)
                     link.pollNotice()?.let { note ->
-                        displayMessage = note
-                        messageTimer = 2f
+                        if (note == "Вы сдались стражнику") {
+                            val remainingGold = link.snapshot.players.firstOrNull { it.id == link.selfId }?.gold ?: 0
+                            detentionFine = ((surrenderGold ?: 0) - remainingGold).coerceAtLeast(0)
+                            surrenderGold = null
+                            detentionFade = 4f
+                            input = PlayerInput()
+                            attacking = false
+                            attackPressed = false
+                        } else {
+                            if (note == "Не удалось сдаться стражнику") surrenderGold = null
+                            displayMessage = note
+                            messageTimer = 2f
+                        }
                     }
                     player.updateAnimations(dt)
                     serverCreeps.values.forEach { it.updateVisuals(dt) }
                     remotePlayers.values.forEach { it.updateAnimations(dt) }
                 }
 
-                val canFight = !mapOpen && !isOverlayOpen && !player.isDead && !player.dodging && uiMode == UiMode.NONE
+                val canFight = detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead && !player.dodging && uiMode == UiMode.NONE
                 player.swordSkill = characterProgress?.skillLevel(Skill.ONE_HANDED) ?: 0
                 val wasBlocking = player.blocking
                 player.blocking = canFight && player.weapon == Weapon.SWORD && player.weaponReady &&
                     characterProgress?.let(CombatRules::canBlock) == true && bindings.blockHeld(window)
                 if (!canFight) attacking = false
                 if (player.isDead) player.combo.reset()
-                else if (!canFight || player.blocking || !player.weaponReady || player.weapon == Weapon.PISTOL) {
+                else if (!canFight || player.blocking || !player.weaponReady || player.weapon != Weapon.SWORD) {
                     player.combo.cancel()
                     player.combo.advance(dt)
                 } else {
                     val previousSwing = player.combo.swingSerial
                     val wasLinking = player.combo.linking
                     val held = attacking
-                    if (player.combo.advance(dt, held)) {
+                    val paySwing = {
+                        player.spendAttackStamina(characterProgress?.skillLevel(Skill.ONE_HANDED) ?: 0)
+                    }
+                    if (player.combo.advance(dt, held, paySwing)) {
                         if (link == null) attackOffline() else link.attack(player.respawnCount)
                     }
-                    if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press()
+                    if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press(paySwing)
                     if (!wasLinking && player.combo.linking) link?.swordLink(player.respawnCount)
                     if (player.combo.swingSerial != previousSwing) {
                         link?.swordWindup(player.respawnCount, player.combo.stage, player.combo.linkedFromPrevious)
@@ -519,7 +539,7 @@ class GameWindow(
                     remotePlayers.values.any { churchDoors.near(it.position) })
 
                 var recordedWalking: String? = null
-                if (!mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
+                if (detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
                     val wasOnGround = player.onGround
                     val beforeStepX = player.position.x
@@ -543,7 +563,13 @@ class GameWindow(
                     dx*dx+dz*dz < 64f
                 }
                 val soundActive = !mainMenu && !isOverlayOpen && !player.isDead
-                if (!mainMenu) residents.update(System.currentTimeMillis()/1000.0, player.position.takeIf { soundActive })
+                if (!mainMenu) {
+                    val armed = (remotePlayers.values + player)
+                        .filter { !it.isDead && it.weapon != Weapon.HOLSTERED }
+                        .map { it.position }
+                    residents.update(System.currentTimeMillis()/1000.0, player.position.takeIf { soundActive }, armed)
+                }
+                if (soundActive && link == null) residents.reactToWeapon(System.currentTimeMillis()/1000.0,player.position,player.weapon != Weapon.HOLSTERED)
                 GameAudio.setMix(GameAudio.Mix(active = soundActive,
                     walking = recordedWalking, quiet = player.isCrouching, exhausted = player.exhausted,
                     night = 1f-daylight(), leaves = if (nearTrees) 1f else 0f,
@@ -583,6 +609,12 @@ class GameWindow(
                 if (messageTimer > 0f) {
                     messageTimer -= dt
                     if (messageTimer <= 0f) displayMessage = null
+                }
+                if (detentionFade > 0f) {
+                    val before = detentionFade
+                    detentionFade = (detentionFade - dt).coerceAtLeast(0f)
+                    if (before > 1f && detentionFade <= 1f)
+                        showNotice("Вы провели время в тюрьме. Штраф: $detentionFine золота", 5f)
                 }
 
                 val target = if (mainMenu) Vector3f(-6f,0.9f,-16f) else
@@ -711,6 +743,21 @@ class GameWindow(
             player.position.x, player.position.y + 0.95f, player.position.z), player.position)
     }
 
+    private fun surrenderToGuard(): Boolean {
+        val server = link ?: return false
+        val guard = server.snapshot.entities.firstOrNull {
+            it.type == WorldRules.CITY_GUARD_TYPE && it.windup && it.hp >= 3 &&
+                player.position.distanceSquared(it.x,it.y,it.z) <= 9f
+        } ?: return false
+        surrenderGold = selfSnapshot?.gold ?: 0
+        if (!server.offer(GameProtocol.interactRequest(server.selfId,guard.id),
+                "Вы сдались стражнику", "Не удалось сдаться стражнику")) {
+            surrenderGold = null
+            showNotice("Не удалось отправить запрос")
+        }
+        return true
+    }
+
     private fun lootNearbyCorpse(): Boolean {
         val range = WorldRules.INTERACTION_RANGE
         if (link != null) {
@@ -797,6 +844,7 @@ class GameWindow(
         val origin = Flintlock.muzzle(feet)
         localShots += LocalShot(Flintlock.fire(origin, yaw, pitch, spread), hostile)
         recordLocal(CombatKind.SHOT, 0, origin.x, origin.y, origin.z)
+        residents.reactToShot(System.currentTimeMillis()/1000.0,origin.x,origin.y,origin.z)
     }
 
     private fun advanceLocalShots(dt: Float) {
@@ -910,6 +958,9 @@ class GameWindow(
         }
         for (saved in frame.players) {
             if (saved.id == frame.selfId) {
+                val previous = lastServerSnapshot?.players?.firstOrNull { it.id == frame.selfId }
+                if (previous != null && !previous.isDead && saved.isDead && saved.gold < previous.gold)
+                    showNotice("Штраф стражи: ${previous.gold - saved.gold} золота", 5f)
                 if (lastServerSnapshot != null) GameAudio.weaponChange(player.weapon,saved.weapon)
                 if (lastServerSnapshot == null) player.initializeLocal(saved) else player.applyServerState(saved)
                 link?.pendingWardrobe?.let { player.wardrobe = it }
@@ -919,6 +970,7 @@ class GameWindow(
             }
         }
         remotePlayers.keys.retainAll(frame.players.map { it.id }.toSet())
+        residents.applyGuards(frame.entities.filter { it.type == WorldRules.CITY_GUARD_TYPE })
 
         val creeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE || it.type == Flintlock.BANDIT_TYPE }
         for (saved in creeps) serverCreeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)
@@ -933,6 +985,7 @@ class GameWindow(
                     serverCreeps[event.attackerId]?.stagger()
                 }
                 if (event.kind == CombatKind.SHOT) {
+                    residents.reactToShot(System.currentTimeMillis()/1000.0,event.x,event.y,event.z)
                     val at = ShotPoint(event.x, event.y, event.z)
                     (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
                         ?.takeIf { it.weapon == Weapon.PISTOL && Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
@@ -983,7 +1036,7 @@ class GameWindow(
         LaboratoryRenderer.draw(labStage)
         TownRenderer.draw(churchDoors.angle)
         if (bellStage == BellQuest.SEARCH) TownRenderer.clapper(time)
-        if (player.position.z > -5f) residents.draw(time)
+        residents.draw(time, drawCivilians = player.position.z > -5f)
         glDisable(GL_FOG)
         for (obj in interactables) obj.draw(player.position)
         for (chest in serverChests.values) chest.draw(player.position)
@@ -1022,6 +1075,10 @@ class GameWindow(
         if (!mainMenu) {
             val night = 1f - daylight()
             Ui.rect(0f, 0f, w, h, 0.025f, 0.035f, 0.085f, night * 0.60f)
+        }
+        if (detentionFade > 0f) {
+            val alpha = minOf((4f - detentionFade) / 0.6f, detentionFade / 0.8f, 1f).coerceIn(0f, 1f)
+            Ui.rect(0f, 0f, w, h, 0f, 0f, 0f, alpha)
         }
 
         if (!mainMenu && !isOverlayOpen) {

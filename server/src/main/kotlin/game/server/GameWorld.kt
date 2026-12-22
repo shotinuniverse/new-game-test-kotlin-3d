@@ -89,6 +89,22 @@ class GameWorld(
     private val sessionByPlayer = HashMap<Long, String>()
     private val random = SecureRandom()
     private val creeps = (CreepCamp.slots + Flintlock.bandit).map(::SimCreep)
+    private class WatchGuard(val id: Long, val homeX: Float) {
+        val navigation = CreepNavigation()
+        var x = homeX
+        var z = 30f
+        var yaw = 0f
+        var target = 0L
+        var warnings = 0
+        var nextWarning = 0L
+        var hostile = false
+        var nextAttack = 0L
+        var strikeAt: Long? = null
+        var attackEndsAt = 0L
+        var weaponReadyAt = 0L
+        var missingSince: Long? = null
+    }
+    private val watch = listOf(WatchGuard(2100,-4f),WatchGuard(2101,4f))
     private val bullets = mutableListOf<FlyingShot>()
     private var nextCombatEvent = 0L
     private var chestOpen: Boolean? = null
@@ -371,6 +387,7 @@ class GameWorld(
         val attacker = activePlayer(playerId) ?: return false
         val now = clock()
         if (attacker.isDead || attacker.weapon != Weapon.SWORD || now < attacker.weaponReadyAt || attacker.blocking(now)) return false
+        watch.filter { it.target == playerId && it.warnings >= 3 }.forEach { it.hostile = true }
 
         val creep = nearestCreep(attacker, CombatRules.PLAYER_ATTACK_RANGE, targetId)
         if (creep == null && targetId != null) return false
@@ -476,6 +493,7 @@ class GameWorld(
         if (player.isDead || player.weapon != Weapon.PISTOL || clock() < player.weaponReadyAt)
             return Outcome.Refused("Пистолет ещё не готов")
         if (!player.pistolLoaded) return Outcome.Refused("Пистолет не заряжен")
+        watch.filter { it.target == id && it.warnings >= 3 }.forEach { it.hostile = true }
         saveProgress(player.copy(pistolLoaded = false))
         player.pistolLoaded = false
         startShot(player.feet(), player.yaw, pitch,
@@ -577,6 +595,23 @@ class GameWorld(
     fun interact(playerId: Long, targetId: Long): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
+        watch.firstOrNull { it.id == targetId }?.let { guard ->
+            if (guard.target != playerId || guard.warnings < 3 || guard.hostile ||
+                distanceTo(player,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) > 9f)
+                return Outcome.Refused("Задержание недоступно")
+            player.weapon = Weapon.HOLSTERED
+            player.weaponReadyAt = clock() + (Flintlock.DRAW_SECONDS*1_000_000_000L).toLong()
+            player.gold = (player.gold-300).coerceAtLeast(0)
+            saveProgress(player)
+            watch.filter { it.target == playerId }.forEach {
+                it.target = 0
+                it.warnings = 0
+                it.hostile = false
+                it.strikeAt = null
+                it.attackEndsAt = 0L
+            }
+            return Outcome.Ok(snapshot(playerId))
+        }
         creeps.firstOrNull { it.slot.id == targetId }?.let { corpse ->
             if (!corpse.isDead) return Outcome.Refused("Противник ещё жив")
             if (distanceTo(player, corpse.x, Terrain.walkingHeight(corpse.x,corpse.z),corpse.z) > WorldRules.INTERACTION_RANGE)
@@ -828,6 +863,108 @@ class GameWorld(
             val before = listOf(creep.hp,creep.x,creep.z,creep.yaw)
             updateCreep(creep, now, dt)
             if (before != listOf(creep.hp,creep.x,creep.z,creep.yaw)) queueCreep(creep, GLOBAL_OWNER)
+        }
+        updateWatch(now,dt)
+    }
+
+    private fun updateWatch(now: Long, dt: Float) {
+        for ((index,guard) in watch.withIndex()) {
+            val tracked = players[guard.target]
+            if (guard.target != 0L && (tracked == null || !sessionIsActive(tracked,now))) {
+                if (guard.missingSince == null) guard.missingSince = now
+                if (now - guard.missingSince!! < 60_000_000_000L) continue
+            } else guard.missingSince = null
+            var target = players[guard.target]?.takeIf {
+                !it.isDead && sessionIsActive(it,now) && (guard.hostile || guard.warnings >= 3 || it.weapon != Weapon.HOLSTERED) &&
+                    distanceTo(it,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) < 225f
+            }
+            if (target == null) {
+                guard.target = 0
+                guard.warnings = 0
+                guard.hostile = false
+                guard.strikeAt = null
+                guard.attackEndsAt = 0L
+                guard.missingSince = null
+                guard.navigation.reset()
+                target = players.values.filter {
+                    !it.isDead && sessionIsActive(it,now) && it.weapon != Weapon.HOLSTERED &&
+                        distanceTo(it,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) < 36f
+                }.minByOrNull { distanceTo(it,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) }
+                if (target == null) {
+                    val incident = watch.firstOrNull { it !== guard && it.target != 0L && it.warnings >= 3 }
+                    target = incident?.let { players[it.target] }?.takeIf {
+                        !it.isDead && sessionIsActive(it, now) &&
+                            distanceTo(it, guard.x, Terrain.walkingHeight(guard.x, guard.z), guard.z) < 225f
+                    }
+                    if (target != null) {
+                        guard.warnings = 3
+                        guard.hostile = incident!!.hostile
+                        guard.weaponReadyAt = now + (Flintlock.DRAW_SECONDS * 1_000_000_000L).toLong()
+                    }
+                }
+                if (target != null) { guard.target = target.id; guard.nextWarning = now }
+            }
+            if (target != null) {
+                val incident = watch.firstOrNull { it !== guard && it.target == target.id && it.warnings >= 3 }
+                if (incident != null && guard.warnings < 3) {
+                    guard.warnings = 3
+                    guard.weaponReadyAt = now + (Flintlock.DRAW_SECONDS * 1_000_000_000L).toLong()
+                }
+                if (incident?.hostile == true) guard.hostile = true
+            }
+            val phase = ((System.currentTimeMillis()/1000.0 + index*34) % 68).toFloat()
+            val patrolZ = 23f + (if (phase < 34f) phase/34f else (68f-phase)/34f)*25f
+            val dx = (target?.x ?: guard.homeX)-guard.x
+            val dz = (target?.z ?: patrolZ)-guard.z
+            val distance = kotlin.math.hypot(dx,dz)
+            if (now >= guard.attackEndsAt && distance > if (target == null) 0.1f else 1.2f) {
+                val speed = if (target != null && guard.warnings >= 3) 3f else 1.4f
+                val step = if (target == null) dt*speed else minOf(dt*speed, (distance - 1.2f).coerceAtLeast(0f))
+                val (nx,nz) = guard.navigation.step(guard.x,guard.z,target?.x ?: guard.homeX,target?.z ?: patrolZ,step)
+                if (nx != guard.x || nz != guard.z) guard.yaw = atan2(nx-guard.x,nz-guard.z)
+                guard.x = nx
+                guard.z = nz
+            }
+            if (target != null && distance < 6f && guard.warnings < 3 && now >= guard.nextWarning) {
+                guard.warnings++
+                if (guard.warnings == 3) guard.weaponReadyAt = now + (Flintlock.DRAW_SECONDS * 1_000_000_000L).toLong()
+                guard.nextWarning = now + 4_000_000_000L
+            }
+            val strikeAt = guard.strikeAt
+            if (strikeAt != null && now >= strikeAt) {
+                guard.strikeAt = null
+                if (target == null || !guard.hostile ||
+                    distanceTo(target,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) >= 1.7f * 1.7f ||
+                    !guard.navigation.canReach(guard.x,guard.z,target.x,target.z)) continue
+                val damage = CombatRules.mitigatedDamage(15, itemBonuses(target.id).defense, target.wardrobe.protection)
+                val blocked = if (target.blocking(now))
+                    target.guard.absorb(damage, target.yaw, guard.x-target.x, guard.z-target.z,
+                        now, strikeAt - 250_000_000L, target.progress) else 0
+                if (blocked > 0) {
+                    val parried = blocked == damage
+                    broadcastCombat(target, CombatEvent(++nextCombatEvent,
+                        if (parried) CombatKind.PARRY else CombatKind.ABSORBED, blocked,
+                        target.x, target.y + 1.75f, target.z, guard.x, target.y + 0.95f, guard.z,
+                        target.id, guard.id))
+                    if (parried) {
+                        guard.nextAttack = now + (CombatRules.STAGGER_SECONDS * 1e9).toLong()
+                        if (CombatRules.canCounter(target.progress)) target.counterAt = now
+                    }
+                }
+                hurtPlayer(target, damage - blocked, now, mitigated = true)
+                if (target.isDead) {
+                    target.gold = (target.gold - 1000).coerceAtLeast(0)
+                    saveProgress(target)
+                }
+            } else if (strikeAt == null && target != null && guard.hostile &&
+                distanceTo(target,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) < 1.5f * 1.5f &&
+                guard.navigation.canReach(guard.x,guard.z,target.x,target.z) &&
+                now >= guard.nextAttack && now >= guard.weaponReadyAt && now >= guard.attackEndsAt) {
+                guard.yaw = atan2(target.x - guard.x, target.z - guard.z)
+                guard.strikeAt = now + 250_000_000L
+                guard.attackEndsAt = now + 500_000_000L
+                guard.nextAttack = now + 1_200_000_000L
+            }
         }
     }
 
@@ -1435,7 +1572,16 @@ class GameWorld(
                 isDead = creep.isDead,
                 windup = creep.strikeAt != null && !creep.isDead,
                 weapon = if (creep.bandit) creep.arms.weapon else Weapon.SWORD,
+                attackProgress = if (creep.bandit && creep.strikeAt != null && !creep.isDead)
+                    (1f - (creep.strikeAt!! - clock()) / CombatRules.WINDUP_NANOS.toFloat()).coerceIn(0f, 1f) else -1f,
             )
+        } + watch.map { guard ->
+            EntitySnapshot(guard.id,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z,
+                guard.yaw,WorldRules.CITY_GUARD_TYPE,guard.warnings,3,
+                windup = guard.target == selfId,
+                weapon = if (guard.warnings >= 3) Weapon.SWORD else Weapon.HOLSTERED,
+                attackProgress = if (clock() < guard.attackEndsAt)
+                    ((clock() - (guard.attackEndsAt - 500_000_000L)) / 500_000_000f).coerceIn(0f, 1f) else -1f)
         },
         chests = listOf(chest.copy(isOpen = isChestOpen())),
         // Каталог лавки — всем, инвентарь — только тому, кто спросил

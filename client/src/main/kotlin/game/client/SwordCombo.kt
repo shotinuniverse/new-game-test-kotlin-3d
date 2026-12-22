@@ -18,8 +18,8 @@ internal class SwordCombo {
     val cooldown get() = (WorldRules.ATTACK_COOLDOWN - age).coerceAtLeast(0f)
     val progress get() = if (stage != 0 && cooldown > 0f) age / WorldRules.ATTACK_COOLDOWN else 0f
 
-    fun press() {
-        if (cooldown > 0f) queued = true else start()
+    fun press(canStart: () -> Boolean = { true }) {
+        if (cooldown > 0f) queued = true else if (canStart()) start()
     }
 
     private fun start() {
@@ -45,7 +45,7 @@ internal class SwordCombo {
         cancel()
     }
 
-    fun advance(dt: Float, held: Boolean = false): Boolean {
+    fun advance(dt: Float, held: Boolean = false, canStart: () -> Boolean = { true }): Boolean {
         val previous = progress
         age += dt
         if (cooldown == 0f) linkedFromPrevious = false
@@ -56,7 +56,12 @@ internal class SwordCombo {
         }
         val impact = pending && age >= WorldRules.ATTACK_COOLDOWN * 0.5f
         if (impact) pending = false
-        if (queued && cooldown == 0f) start()
+        if (queued && cooldown == 0f) {
+            if (canStart()) start() else {
+                queued = false
+                linking = false
+            }
+        }
         return impact
     }
 }

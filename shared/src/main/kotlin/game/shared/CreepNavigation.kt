@@ -21,7 +21,7 @@ class CreepNavigation {
             val px = x+(tx-x)*step/steps
             val pz = z+(tz-z)*step/steps
             abs(px) <= WorldCollision.MAP_LIMIT && abs(pz) <= WorldCollision.MAP_LIMIT &&
-                !WorldCollision.blocked(px,Terrain.height(px,pz),pz)
+                !WorldCollision.blocked(px,Terrain.walkingHeight(px,pz),pz)
         }
     }
 

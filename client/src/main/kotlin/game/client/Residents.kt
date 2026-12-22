@@ -15,10 +15,29 @@ internal class Residents {
         Stop(61,9f,35f), Stop(63,7f,35f), Stop(67,7f,30f), Stop(72,7f,30f)
     )
     class Citizen(val name: String, val lines: List<String>) {
+        var guard = false
         val pos = Vector3f()
         var yaw = 0f
         var walking = false
+        var fleeing = false
+        internal var civilianInitialized = false
+        internal var returningToRoute = false
+        internal var fleeUntil = 0.0
+        internal val threat = Vector3f()
+        internal val navigation = CreepNavigation()
+        var receivedPosition = false
+        internal val guardTarget = Vector3f()
+        internal val lastGuardPosition = Vector3f()
+        internal var movingUntil = 0.0
+        internal var stridePhase = 0f
+        var weapon = Weapon.HOLSTERED
+        var previousWeapon = Weapon.HOLSTERED
+        var weaponChangedAt = 0.0
+        var attackProgress = -1f
+        var attackObservedAt = 0.0
         var speaking: String? = null
+        var alarmUntil = 0.0
+        var alarmText = ""
         internal val steps = StepCadence()
         private var next = 0
         fun reply() = "$name — " + lines[next++ % lines.size]
@@ -29,16 +48,97 @@ internal class Residents {
         Citizen("Марк, аптекарь", listOf("Лавка под бордовой вывеской.", "Спросите, почём нынче забвение.")),
         Citizen("Лев, посыльный", listOf("Несу письмо в лабораторию.", "Печать тёплая. Оно дышит.")),
         Citizen("Пётр, сторож", listOf("Не стойте под шпилем.", "С него каплет воск. Даже зимой.")),
-        Citizen("Савва, печатник", listOf("Печатаю отпущения оптом.", "Беднякам полагается полгреха."))
+        Citizen("Савва, печатник", listOf("Печатаю отпущения оптом.", "Беднякам полагается полгреха.")),
+        Citizen("Андрей, городской стражник", listOf("Порядок на улице — забота канцелярии.")).apply { guard = true },
+        Citizen("Михаил, городской стражник", listOf("Держите оружие в ножнах.")).apply { guard = true }
     )
+    private var lastWeaponAlarm = Double.NEGATIVE_INFINITY
+    private var serverGuards = false
+    fun applyGuards(guards: List<EntitySnapshot>, seconds: Double = System.currentTimeMillis()/1000.0) {
+        serverGuards = guards.isNotEmpty()
+        guards.forEach { saved ->
+            people.getOrNull(6+(saved.id-2100).toInt())?.takeIf { it.guard }?.let {
+                if (!it.receivedPosition) {
+                    it.pos.set(saved.x,saved.y,saved.z)
+                } else if (it.lastGuardPosition.distanceSquared(saved.x,saved.y,saved.z) > 0.000001f) {
+                    it.movingUntil = seconds + 0.16
+                }
+                it.receivedPosition = true
+                it.lastGuardPosition.set(saved.x,saved.y,saved.z)
+                it.guardTarget.set(saved.x,saved.y,saved.z)
+                it.yaw = Math.toDegrees(saved.yaw.toDouble()).toFloat()
+                it.attackProgress = saved.attackProgress
+                it.attackObservedAt = System.currentTimeMillis()/1000.0
+                if (it.weapon != saved.weapon) {
+                    it.previousWeapon = it.weapon
+                    it.weapon = saved.weapon
+                    it.weaponChangedAt = System.currentTimeMillis()/1000.0
+                }
+                if (saved.windup && saved.hp > 0) {
+                    it.alarmUntil = System.currentTimeMillis()/1000.0 + 1.0
+                    it.alarmText = if (saved.hp >= 3) "Сдавайтесь! Взаимодействуйте со стражником."
+                        else "Предупреждение ${saved.hp}/3: уберите оружие!"
+                }
+            }
+        }
+    }
+    fun reactToWeapon(seconds: Double, player: Vector3f, armed: Boolean) {
+        if (!armed || seconds - lastWeaponAlarm < 15.0) return
+        val witnesses = people.filter { it.pos.distanceSquared(player) < 36f }
+        if (witnesses.isEmpty()) return
+        lastWeaponAlarm = seconds
+        witnesses.forEach { it.alarmUntil = seconds + 4.0; it.alarmText = if (it.guard) "По приказу канцелярии, уберите оружие!" else "Уберите оружие!" }
+    }
+    fun reactToShot(seconds: Double, x: Float, y: Float, z: Float) {
+        people.filter { it.pos.distanceSquared(x,y,z) < 144f }.forEach {
+            it.alarmUntil = seconds + 5.0
+            it.alarmText = if (it.guard) "Выстрел! Прекратить стрельбу!" else "Выстрел! Берегитесь!"
+            if (!it.guard && it.civilianInitialized) {
+                it.threat.set(x,y,z)
+                it.fleeUntil = seconds + 5.0
+                it.returningToRoute = true
+            }
+        }
+    }
     private val gossip = listOf(
         "Ты тоже слышал звон?" to "Тише. В башне пусто.",
         "Опять подорожали свечи?" to "Теперь и тени платят за свет.",
         "Видел вчерашний указ?" to "Да. Сны теперь сдают под расписку."
     )
+    private var previousUpdate: Double? = null
 
-    fun update(seconds: Double, listener: Vector3f? = null) {
+    fun update(seconds: Double, listener: Vector3f? = null, armedPlayers: List<Vector3f> = emptyList()) {
+        val dt = previousUpdate?.let { (seconds - it).toFloat().coerceIn(0f, 0.1f) } ?: 0f
+        previousUpdate = seconds
         people.forEachIndexed { i, p ->
+            if (p.guard) {
+                if (serverGuards) {
+                    val beforeX = p.pos.x
+                    val beforeZ = p.pos.z
+                    val fraction = 1f - exp(-14f * dt)
+                    p.pos.x += (p.guardTarget.x - p.pos.x) * fraction
+                    p.pos.z += (p.guardTarget.z - p.pos.z) * fraction
+                    if (p.pos.distanceSquared(p.guardTarget.x,p.pos.y,p.guardTarget.z) < 0.000025f) {
+                        p.pos.x = p.guardTarget.x
+                        p.pos.z = p.guardTarget.z
+                    }
+                    p.pos.y = Terrain.walkingHeight(p.pos.x,p.pos.z)
+                    p.walking = seconds < p.movingUntil
+                    if (p.walking) p.stridePhase += hypot(p.pos.x-beforeX,p.pos.z-beforeZ) * 6f
+                    p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
+                    return@forEachIndexed
+                }
+                val phase = ((seconds + (i-6)*34) % 68).toFloat()
+                val progress = if (phase < 34f) phase/34f else (68f-phase)/34f
+                val x = if (i == 6) -4f else 4f
+                val z = 23f+progress*25f
+                p.pos.set(x,Terrain.walkingHeight(x,z),z)
+                p.yaw = if (phase < 34f) 0f else 180f
+                p.walking = true
+                p.stridePhase += dt * 8f
+                p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
+                return@forEachIndexed
+            }
             val side = if (i%2 == 0) -1f else 1f
             val t = ((seconds + i/2*24) % 72).toFloat().coerceAtMost(71.99999f)
             val k = route.indexOfFirst { it.time > t }
@@ -49,7 +149,60 @@ internal class Residents {
             val dz = b.z-a.z
             val x = side*a.x+fraction*dx
             val z = a.z+fraction*dz
-            p.pos.set(x,0f,z)
+            if (!p.civilianInitialized) {
+                p.pos.set(x, Terrain.walkingHeight(x,z), z)
+                p.civilianInitialized = true
+            }
+            val armed = armedPlayers.filter { p.pos.distanceSquared(it) < 64f }
+                .minByOrNull { p.pos.distanceSquared(it) }
+            if (armed != null) {
+                if (seconds >= p.fleeUntil) {
+                    p.alarmText = "Уберите оружие!"
+                    p.alarmUntil = seconds + 4.0
+                }
+                p.threat.set(armed)
+                p.fleeUntil = maxOf(p.fleeUntil, seconds + 3.0)
+                p.returningToRoute = true
+            }
+            if (seconds < p.fleeUntil) {
+                p.fleeing = true
+                val dxAway = p.pos.x - p.threat.x
+                val dzAway = p.pos.z - p.threat.z
+                val length = hypot(dxAway,dzAway)
+                if (length < 12f && dt > 0f) {
+                    val heading = if (length > 0.001f) atan2(dxAway,dzAway) else i * 1.1f
+                    val step = dt * 3.5f
+                    val candidate = listOf(0f, 0.55f, -0.55f, 1.1f, -1.1f, 1.57f, -1.57f)
+                        .map { angle -> p.pos.x + sin(heading+angle)*step to p.pos.z + cos(heading+angle)*step }
+                        .firstOrNull { (nx,nz) -> p.navigation.canReach(p.pos.x,p.pos.z,nx,nz) }
+                    if (candidate != null) {
+                        val (nx,nz) = candidate
+                        p.yaw = Math.toDegrees(atan2(nx-p.pos.x,nz-p.pos.z).toDouble()).toFloat()
+                        p.pos.set(nx,Terrain.walkingHeight(nx,nz),nz)
+                        p.walking = true
+                        p.stridePhase += step * 6f
+                    } else p.walking = false
+                } else p.walking = false
+                p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
+                return@forEachIndexed
+            }
+            p.fleeing = false
+            if (p.returningToRoute) {
+                val distance = hypot(x-p.pos.x,z-p.pos.z)
+                if (distance > 0.15f) {
+                    val (nx,nz) = p.navigation.step(p.pos.x,p.pos.z,x,z,dt*2.5f)
+                    val moved = hypot(nx-p.pos.x,nz-p.pos.z)
+                    p.walking = moved > 0.0001f
+                    if (p.walking) p.yaw = Math.toDegrees(atan2(nx-p.pos.x,nz-p.pos.z).toDouble()).toFloat()
+                    p.pos.set(nx,Terrain.walkingHeight(nx,nz),nz)
+                    p.stridePhase += moved*6f
+                    p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
+                    return@forEachIndexed
+                }
+                p.returningToRoute = false
+                p.navigation.reset()
+            }
+            p.pos.set(x,Terrain.walkingHeight(x,z),z)
             p.walking = dx != 0f || dz != 0f
             p.yaw = when {
                 p.walking -> Math.toDegrees(atan2(dx,dz).toDouble()).toFloat()
@@ -57,6 +210,7 @@ internal class Residents {
                 else -> 0f
             }
             p.speaking = when {
+                seconds < p.alarmUntil -> p.alarmText
                 a.time != 9 -> null
                 t < 13 && side < 0 -> gossip[i/2].first
                 t >= 13 && side > 0 -> gossip[i/2].second
@@ -71,12 +225,13 @@ internal class Residents {
             WorldCollision.blocked(eye.x+(it.pos.x-eye.x)*f,0f,eye.z+(it.pos.z-eye.z)*f)
         } }
 
-    fun draw(time: Float) {
+    fun draw(time: Float, drawCivilians: Boolean = true) {
         people.forEachIndexed { i, p ->
+            if (!p.guard && !drawCivilians) return@forEachIndexed
             glPushMatrix()
-            glTranslatef(p.pos.x,0f,p.pos.z)
+            glTranslatef(p.pos.x,p.pos.y,p.pos.z)
             glRotatef(p.yaw,0f,1f,0f)
-            drawPerson(i,p.walking,time)
+            if (p.guard) drawGuard(p,time) else drawPerson(i,p.walking,time,p.fleeing,p.stridePhase)
             glPopMatrix()
         }
     }
@@ -89,11 +244,26 @@ internal class Residents {
                 if (i%3 != 2) wardrobe = wardrobe.toggle(WearSlot.SHOULDERS)
             }
         }
+        private val guardModel = SkeletalModel().apply { wardrobe = wardrobe.select(Outfit.ARMOR) }
+        private fun drawGuard(guard: Citizen, time: Float) {
+            SkeletalAnimator.animate(guardModel,if (guard.walking) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE,if (guard.walking) guard.stridePhase else time*2f,0f)
+            val elapsed = (System.currentTimeMillis()/1000.0 - guard.weaponChangedAt).toFloat()
+            val progress = (elapsed / Flintlock.DRAW_SECONDS).coerceIn(0f, 1f)
+            val visible = if (guard.weapon == Weapon.HOLSTERED && progress < 1f) guard.previousWeapon else guard.weapon
+            if (visible == Weapon.SWORD) {
+                val attack = if (guard.attackProgress >= 0f)
+                    (guard.attackProgress + ((System.currentTimeMillis()/1000.0 - guard.attackObservedAt) / 0.5).toFloat()).coerceIn(0f, 1f)
+                else 0f
+                SkeletalAnimator.attack(guardModel, attack)
+                SkeletalAnimator.readyWeapon(guardModel, visible, if (guard.weapon == Weapon.HOLSTERED) 1f-progress else progress, false, 0f)
+                SkeletalAnimator.draw(guardModel, SwordModel::draw)
+            } else SkeletalAnimator.draw(guardModel)
+        }
 
-        fun drawPerson(i: Int, moving: Boolean = false, time: Float = 0f) {
+        fun drawPerson(i: Int, moving: Boolean = false, time: Float = 0f, fleeing: Boolean = false, stride: Float = 0f) {
             val model = models[i]
-            val state = if (moving) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE
-            SkeletalAnimator.animate(model,state,time*(if (moving) 8f else 2f)+i,0f)
+            val state = if (moving && fleeing) SkeletalAnimator.State.SPRINT else if (moving) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE
+            SkeletalAnimator.animate(model,state,if (fleeing && moving) stride else time*(if (moving) 8f else 2f)+i,0f)
             model.head.animRot.x += 0.17f
             glPushMatrix()
             glScalef(1f,0.93f+0.024f*i,1f)

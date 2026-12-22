@@ -18,6 +18,15 @@ class GameProtocolTest {
     }
 
     @Test
+    fun `guard attack animation travels in entity snapshots`() {
+        val guard = EntitySnapshot(2100, 1f, 0f, 2f, 0f, WorldRules.CITY_GUARD_TYPE,
+            3, 3, windup = true, weapon = Weapon.SWORD, attackProgress = 0.5f)
+        val parsed = GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(
+            WorldSnapshot(1, listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f)), entities = listOf(guard))))
+        assertEquals(guard, parsed.entities.single())
+    }
+
+    @Test
     fun `level travels in alive and dead player lines`() {
         val alive = PlayerSnapshot(1, 1f, 2f, 3f, 0.5f, hp = 80, maxHp = 120, gold = 15, xp = 125, level = 2)
         val dead = PlayerSnapshot(2, 1f, 2f, 3f, 0.5f, isDead = true, respawnTimer = 3.5f, level = 7, respawnCount = 2)
@@ -47,7 +56,7 @@ class GameProtocolTest {
     @Test
     fun `snapshot without level is read as level one`() {
         // Формат до появления уровня: живой игрок и мёртвый с таймером возрождения
-        val parsed = GameProtocol.parseSnapshot("V 1\n1\n7 1 2 3 0.5 80 100 15 125 0\n8 1 2 3 0.5 0 100 0 0 1 4.25")
+        val parsed = GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n7 1 2 3 0.5 80 100 15 125 0\n8 1 2 3 0.5 0 100 0 0 1 4.25")
 
         assertEquals(listOf(1, 1), parsed.players.map { it.level })
         assertEquals(4.25f, parsed.players[1].respawnTimer, 1e-6f)
@@ -78,7 +87,7 @@ class GameProtocolTest {
 
     @Test
     fun `shop and inventory travel in snapshot lines`() {
-        val body = "V 1\n1\n" +
+        val body = "V ${GameProtocol.VERSION}\n1\n" +
             "1 0 0 0 0 100 100 50 25 0 1\n" +
             "E 1000 5 0 5 0 creep 80 80 0\n" +
             "S 1 100 armor Броня\n" +

@@ -64,6 +64,17 @@ class CombatRulesTest {
     }
 
     @Test
+    fun `melee stamina cost drops linearly from twenty to ten with one handed skill`() {
+        assertEquals(20f, CombatRules.meleeStaminaCost(0), 0.0001f)
+        assertEquals(17.5f, CombatRules.meleeStaminaCost(25), 0.0001f)
+        assertEquals(15f, CombatRules.meleeStaminaCost(50), 0.0001f)
+        assertEquals(10.1f, CombatRules.meleeStaminaCost(99), 0.0001f)
+        assertEquals(8f, CombatRules.meleeStaminaCost(100), 0.0001f)
+        assertEquals(20f, CombatRules.meleeStaminaCost(-5), 0.0001f)
+        assertEquals(8f, CombatRules.meleeStaminaCost(150), 0.0001f)
+    }
+
+    @Test
     fun `armor never reduces a landed hit below one`() {
         assertEquals(1, CombatRules.mitigatedDamage(10, 8, 5))
         assertEquals(7, CombatRules.mitigatedDamage(10, 2, 1))

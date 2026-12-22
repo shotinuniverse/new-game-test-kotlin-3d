@@ -101,6 +101,32 @@ class SwordComboTest {
     }
 
     @Test
+    fun `swing does not start when its stamina cost cannot be paid`() {
+        val combo = SwordCombo()
+        combo.press { false }
+        assertEquals(0, combo.stage)
+        assertEquals(0L, combo.swingSerial)
+        assertFalse(combo.advance(0.25f))
+
+        var paid = 0
+        combo.press { paid++; true }
+        assertEquals(1, combo.stage)
+        assertEquals(1L, combo.swingSerial)
+        assertEquals(1, paid)
+        combo.press()
+        assertTrue(combo.advance(0.5f) { paid++; false })
+        assertEquals(1L, combo.swingSerial)
+        assertEquals(2, paid)
+        assertFalse(combo.advance(0.25f, held = true) { paid++; false })
+        assertEquals(1L, combo.swingSerial)
+        assertEquals(2, paid)
+        combo.press { paid++; true }
+        assertEquals(2, combo.swingSerial)
+        assertEquals(2, combo.stage)
+        assertEquals(3, paid)
+    }
+
+    @Test
     fun `long pause restarts overhead and cancel clears pending damage and queued strike`() {
         val combo = SwordCombo()
         combo.press()

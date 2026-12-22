@@ -102,9 +102,12 @@ internal object GameAudio {
             put("wind.wav",0.15f)
             if (state.leaves > 0f) put("rustling of leaves.wav",0.12f*state.leaves)
             if (state.night > 0f) put("twilight.wav",0.20f*state.night)
-            if (state.exhausted) put("shortness.wav",0.5f)
-            state.walking?.let { put(it,if (state.quiet) 0.25f else 0.7f) }
-            state.npcSteps.forEach { (id,gain) -> put("npc-step-$id",gain) }
+            if (state.exhausted) put("shortness.wav",0.75f)
+            state.walking?.let {
+                val base = if (state.quiet) 0.25f else 0.7f
+                put(it,base * if (it == "step_on_concrete.wav") 1.5f else 1f)
+            }
+            state.npcSteps.forEach { (id,gain) -> put("npc-step-$id",gain*1.5f) }
         }
         for ((name,clip) in loops) if (name !in desired && clip.isRunning) clip.stop()
         for ((name,gain) in desired) {

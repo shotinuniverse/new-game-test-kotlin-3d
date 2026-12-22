@@ -48,6 +48,138 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
  * `X-Game-Session`: тест запоминает, какой секрет кому выдан, и подписывает им команды.
  */
 class GameExchangeTest {
+    @Test
+    fun `watch retains warnings when player reconnects`() {
+        val account = createAccount()
+        dbPlayers[account.id] = account.copy(x=-4f,y=Terrain.walkingHeight(-4f,30f),z=30f)
+        val id = account.id
+        snapshot(joinAs(id))
+        world.locked { world.updateWorld() }
+        val guard = snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.first {
+            it.type == game.shared.WorldRules.CITY_GUARD_TYPE && it.windup
+        }
+        assertEquals(1,guard.hp)
+        exchange(GameProtocol.leaveRequest(id))
+        clock.addAndGet(2_000_000_000L)
+        world.locked { world.updateWorld() }
+        val rejoined = snapshot(joinAs(id))
+        assertEquals(1,rejoined.entities.single { it.id == guard.id }.hp)
+        assertTrue(rejoined.entities.single { it.id == guard.id }.windup)
+    }
+    @Test
+    fun `resisting after warnings triggers server damage`() {
+        val account = createAccount(hp = 100)
+        dbPlayers[account.id] = account.copy(x=-4f,y=Terrain.walkingHeight(-4f,30f),z=30f)
+        val id = account.id
+        snapshot(joinAs(id))
+        fun tick(seconds: Long) {
+            clock.addAndGet(seconds*1_000_000_000L)
+            world.locked { world.updateWorld() }
+            exchange(GameProtocol.snapshotRequest(id))
+        }
+        tick(1)
+        val guard = snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.first { it.type == game.shared.WorldRules.CITY_GUARD_TYPE && it.windup }
+        tick(4)
+        tick(4)
+        assertEquals(3,snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.single { it.id == guard.id }.hp)
+        exchange(GameProtocol.attackRequest(id))
+        tick(1)
+        assertTrue(snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.single { it.id == guard.id }.attackProgress >= 0f)
+        tick(1)
+        val after = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+        assertTrue(after.players.single { it.id == id }.hp < 100)
+        refuse("INTERACT $id ${guard.id}")
+    }
+    @Test
+    fun `death from city watch charges the fine once`() {
+        val account = createAccount(hp = 1, gold = 1500)
+        dbPlayers[account.id] = account.copy(x = -4f, y = Terrain.walkingHeight(-4f, 30f), z = 30f)
+        val id = account.id
+        snapshot(joinAs(id))
+        fun tick(seconds: Long) {
+            clock.addAndGet(seconds * 1_000_000_000L)
+            world.locked { world.updateWorld() }
+            exchange(GameProtocol.snapshotRequest(id))
+        }
+        tick(1); tick(4); tick(4)
+        exchange(GameProtocol.attackRequest(id))
+        tick(1); tick(1)
+        val dead = snapshot(exchange(GameProtocol.snapshotRequest(id))).players.single { it.id == id }
+        assertTrue(dead.isDead)
+        assertEquals(500, dead.gold)
+        tick(1)
+        assertEquals(500, snapshot(exchange(GameProtocol.snapshotRequest(id))).players.single { it.id == id }.gold)
+    }
+    @Test
+    fun `city watch attack respects a raised front block`() {
+        val account = createAccount(hp = 100)
+        var progress = game.shared.CharacterProgress.START
+        for (strength in 2..9) progress = progress.raise(Attribute.STRENGTH, 10, strength)!!
+        dbPlayers[account.id] = account.copy(x = -4f, y = Terrain.walkingHeight(-4f, 29f), z = 29f,
+            characterProgress = progress.practice(Skill.ONE_HANDED, 100).encode())
+        val id = account.id
+        snapshot(joinAs(id))
+        fun tick(nanos: Long) {
+            clock.addAndGet(nanos)
+            world.locked { world.updateWorld() }
+            exchange(GameProtocol.snapshotRequest(id))
+        }
+        tick(1_000_000_000L); tick(4_000_000_000L); tick(4_000_000_000L)
+        exchange(GameProtocol.attackRequest(id))
+        tick(1_000_000_000L)
+        val frame = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+        val hero = frame.players.single { it.id == id }
+        val guard = frame.entities.single { it.id == 2100L }
+        val yaw = kotlin.math.atan2(guard.x - hero.x, hero.z - guard.z)
+        exchange(GameProtocol.poseRequest(id, hero.x, hero.y, hero.z, yaw, 0, true))
+        tick(500_000_000L)
+        val result = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+        assertTrue(result.combat.any { it.kind == game.shared.CombatKind.ABSORBED && it.amount > 0 })
+    }
+    @Test
+    fun `watch warns follows and accepts surrender only once`() {
+        val account = createAccount(gold = 400)
+        dbPlayers[account.id] = account.copy(x=-4f,y=Terrain.walkingHeight(-4f,30f),z=30f,gold=400)
+        val first = account.id
+        snapshot(joinAs(first))
+        val second = joinWithProgress()
+        fun tick(seconds: Long) {
+            clock.addAndGet(seconds*1_000_000_000L)
+            world.locked { world.updateWorld() }
+        }
+        tick(1)
+        var frame = snapshot(exchange(GameProtocol.snapshotRequest(first)))
+        val guard = frame.entities.first { it.type == game.shared.WorldRules.CITY_GUARD_TYPE && it.windup }
+        assertEquals(1,guard.hp)
+        refuse("INTERACT $first ${guard.id}")
+        tick(4)
+        exchange(GameProtocol.snapshotRequest(first))
+        tick(4)
+        frame = snapshot(exchange(GameProtocol.snapshotRequest(first)))
+        assertEquals(3,frame.entities.single { it.id == guard.id }.hp)
+        assertTrue(frame.entities.count { it.type == game.shared.WorldRules.CITY_GUARD_TYPE && it.windup } == 2)
+        assertEquals(3,snapshot(exchange(GameProtocol.snapshotRequest(second))).entities.single { it.id == guard.id }.hp)
+        refuse("INTERACT $second ${guard.id}")
+        val surrendered = snapshot(exchange("INTERACT $first ${guard.id}"))
+        assertEquals(Weapon.HOLSTERED,surrendered.players.single { it.id == first }.weapon)
+        assertEquals(100,surrendered.players.single { it.id == first }.gold)
+        refuse("INTERACT $first ${guard.id}")
+    }
+    @Test
+    fun `holstered weapon is visible to others and cannot attack or fire`() {
+        val first = joinWithProgress()
+        val second = joinWithProgress()
+        exchange("EQUIP $first HOLSTERED")
+        val observed = snapshot(exchange(GameProtocol.snapshotRequest(second)))
+        assertEquals(Weapon.HOLSTERED, observed.players.single { it.id == first }.weapon)
+        refuse("ATTACK $first")
+        refuse("FIRE $first 0")
+        refuse("RELOAD $first")
+        exchange("EQUIP $first PISTOL")
+        refuse("FIRE $first 0")
+        clock.addAndGet(600_000_000L)
+        assertEquals(Weapon.PISTOL,snapshot(exchange(GameProtocol.snapshotRequest(first))).players.single { it.id == first }.weapon)
+    }
     private val clock = AtomicLong(1_000_000_000L)
     private val nextPlayerId = AtomicLong()
     private val nextUsername = AtomicLong()
@@ -200,6 +332,42 @@ class GameExchangeTest {
         val hit = melee.indexOfFirst { it.players.single { p -> p.id == close }.hp < 100 }
         assertTrue(windup >= 0)
         assertEquals(windup + 6, hit, "The blade must be visible for six 100 ms ticks before contact")
+    }
+
+    @Test
+    fun `level 60 can parry the bandit sword after the visible windup`() {
+        val spawn = game.shared.Flintlock.bandit
+        val origin = game.shared.Flintlock.muzzle(game.shared.ShotPoint(spawn.x, Terrain.walkingHeight(spawn.x, spawn.z), spawn.z))
+        val (x, z) = listOf(spawn.x + 1.25f to spawn.z, spawn.x - 1.25f to spawn.z,
+            spawn.x to spawn.z + 1.25f, spawn.x to spawn.z - 1.25f).first { (x, z) ->
+            game.shared.Flintlock.clearLine(origin, game.shared.ShotPoint(x, Terrain.walkingHeight(x, z) + 1.05f, z))
+        }
+        var progress = game.shared.CharacterProgress.START
+        for (strength in 2..9) progress = progress.raise(Attribute.STRENGTH, 10, strength)!!
+        val account = createAccount(hp = 100)
+        dbPlayers[account.id] = account.copy(x = x, y = Terrain.walkingHeight(x, z), z = z,
+            characterProgress = progress.practice(Skill.ONE_HANDED, 60 * 4).encode())
+        val id = account.id
+        snapshot(joinAs(id))
+        var frame = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+        repeat(30) {
+            if (!frame.entities.single { it.id == spawn.id }.windup) {
+                clock.addAndGet(100_000_000L)
+                frame = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+            }
+        }
+        val bandit = frame.entities.single { it.id == spawn.id }
+        assertTrue(bandit.windup)
+        val hero = frame.players.single { it.id == id }
+        clock.addAndGet(200_000_000L)
+        val visible = snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.single { it.id == spawn.id }
+        assertTrue(visible.attackProgress in 0.3f..0.4f)
+        val yaw = kotlin.math.atan2(bandit.x - hero.x, hero.z - bandit.z)
+        assertTrue(snapshot(exchange(GameProtocol.poseRequest(id, hero.x, hero.y, hero.z, yaw, 0, true))).players.single { it.id == id }.blocking)
+        clock.addAndGet(400_000_000L)
+        frame = snapshot(exchange(GameProtocol.snapshotRequest(id)))
+        assertEquals(hero.hp, frame.players.single { it.id == id }.hp)
+        assertTrue(frame.combat.any { it.kind == game.shared.CombatKind.PARRY && it.attackerId == spawn.id })
     }
 
     @Test
@@ -1260,7 +1428,8 @@ class GameExchangeTest {
         post("/game").contentType(MediaType.TEXT_PLAIN).content(message)
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
 
-    private fun playerLines(body: String) = body.trim().lines().drop(2).filterNot { it.startsWith("D ") }
+    private fun playerLines(body: String) = body.trim().lines().drop(2)
+        .filterNot { it.startsWith("D ") || it.contains(" city_guard ") }
 
     // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
     private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
