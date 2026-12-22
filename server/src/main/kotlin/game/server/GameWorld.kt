@@ -91,6 +91,8 @@ class GameWorld(
     private val players = LinkedHashMap<Long, SimPlayer>()
     private val sessionByPlayer = HashMap<Long, String>()
     private val random = SecureRandom()
+    // Отдельный бросок для исхода выстрела: тесты могут сделать его воспроизводимым.
+    private var fireRoll: () -> Float = { random.nextFloat() }
     private val creeps = (CreepCamp.slots + Flintlock.bandit).map(::SimCreep)
     private class WatchGuard(val id: Long, val homeX: Float) {
         val navigation = CreepNavigation()
@@ -736,12 +738,19 @@ class GameWorld(
 
     fun fire(id: Long, pitch: Float): Outcome {
         val player = activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
-        if (player.isDead || player.weapon != Weapon.PISTOL || clock() < player.weaponReadyAt)
+        val now = clock()
+        if (player.isDead || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
             return Outcome.Refused("Пистолет ещё не готов")
         if (!player.pistolLoaded) return Outcome.Refused("Пистолет не заряжен")
         watch.filter { it.target == id && it.warnings >= 3 }.forEach { it.hostile = true }
         saveProgress(player.copy(pistolLoaded = false))
         player.pistolLoaded = false
+        // Заряд расходуется в любом случае. Осечка не создаёт пулю, дым и выстрел;
+        // повторный FIRE до перезарядки отклоняется до броска, поэтому не переигрывает исход.
+        if (Flintlock.misfires(player.progress.skillLevel(Skill.PISTOLS), fireRoll())) {
+            emitMisfire(player, Flintlock.muzzle(player.feet()))
+            return Outcome.Ok(snapshot(id))
+        }
         startShot(player.feet(), player.yaw, pitch,
             Flintlock.spread(player.progress.attribute(Attribute.DEXTERITY), player.progress.skillLevel(Skill.PISTOLS)),
             player, player.stance)
@@ -775,6 +784,19 @@ class GameWorld(
         for (observer in players.values) {
             if (observer.feet().distanceSquared(muzzle) < 28f * 28f)
                 record(observer, CombatKind.SHOT, 0, muzzle.x, muzzle.y, muzzle.z)
+        }
+    }
+
+    /** Осечку видят и слышат все ближние игроки; пули и порохового облака нет. */
+    private fun emitMisfire(shooter: SimPlayer, muzzle: ShotPoint) {
+        val event = CombatEvent(
+            ++nextCombatEvent, CombatKind.MISFIRE, 0,
+            muzzle.x, muzzle.y, muzzle.z,
+            shooter.x, shooter.y + 0.95f, shooter.z,
+            attackerId = shooter.id,
+        )
+        for (observer in players.values) {
+            if (observer.feet().distanceSquared(muzzle) < 28f * 28f) observer.receive(event)
         }
     }
 
@@ -1455,6 +1477,10 @@ class GameWorld(
 
     internal fun setClockForTest(clock: () -> Long) {
         this.clock = clock
+    }
+
+    internal fun setFireRollForTest(roll: () -> Float) {
+        fireRoll = roll
     }
 
     /** Память процесса пропала, база — нет. Так тест изображает аварийную остановку. */

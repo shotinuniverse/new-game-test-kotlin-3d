@@ -181,6 +181,7 @@ object GameProtocol {
      * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
      */
     // Version 4: server-owned combat stance (STANCE command and G snapshot line).
+    // MISFIRE uses the same ten-column B row; older readers skip its unknown kind.
     const val VERSION = 4
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
@@ -471,7 +472,12 @@ object GameProtocol {
         snapshot.progress?.let { append("\nP ${it.encode()}") }
         for (event in snapshot.combat) with(event) {
             // Older clients ignore unknown event tags and still parse the ten-column row.
-            val tag = if (defenderId != null && attackerId != null) "$kind:$defenderId:$attackerId" else kind.name
+            val tag = when {
+                defenderId != null && attackerId != null -> "$kind:$defenderId:$attackerId"
+                // A shooter-only event such as MISFIRE keeps its actor for the animation.
+                attackerId != null -> "$kind::$attackerId"
+                else -> kind.name
+            }
             append("\nB $id $tag $amount")
             for (coordinate in listOf(x, y, z, fromX, fromY, fromZ)) append(" ${format(coordinate)}")
         }
@@ -514,7 +520,7 @@ object GameProtocol {
                 combat += CombatEvent(parts[1].toLong(), kind, parts[3].toInt(),
                     parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat(),
                     parts[7].toFloat(), parts[8].toFloat(), parts[9].toFloat(),
-                    tag.getOrNull(1)?.toLong(), tag.getOrNull(2)?.toLong())
+                    tag.getOrNull(1)?.toLongOrNull(), tag.getOrNull(2)?.toLongOrNull())
             } else if (parts.firstOrNull() == "W") {
                 require(parts.size == 5) { "Bad weapon state" }
                 gear[parts[1].toLong()] = Triple(Weapon.valueOf(parts[2]), parts[3] == "1", parts[4].toFloat())
