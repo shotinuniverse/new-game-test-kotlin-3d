@@ -22,7 +22,7 @@ class StaticImagesTest {
         val lung = jdbc.queryForObject("SELECT image_data FROM static_images WHERE image_key = 'lung-stamina'", ByteArray::class.java)
         val resource = javaClass.getResourceAsStream("/static-images/lung-stamina.png")!!.use { it.readBytes() }
         assertArrayEquals(resource, lung)
-        for (key in listOf("wound-arm", "wound-leg", "hotbar-saber", "hotbar-pistol", "skills-atlas", "skills-revised-atlas")) {
+        for (key in listOf("wound-arm", "wound-leg", "bleeding-arm", "bleeding-leg", "hotbar-saber", "hotbar-pistol", "skills-atlas", "skills-revised-atlas")) {
             val stored = jdbc.queryForObject("SELECT image_data FROM static_images WHERE image_key = ?", ByteArray::class.java, key)
             val source = javaClass.getResourceAsStream("/static-images/$key.png")!!.use { it.readBytes() }
             assertArrayEquals(source, stored)

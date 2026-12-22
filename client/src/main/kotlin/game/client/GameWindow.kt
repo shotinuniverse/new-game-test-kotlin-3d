@@ -262,6 +262,8 @@ class GameWindow(
                 staticImages.load("lung-stamina")
                 staticImages.load("wound-arm")
                 staticImages.load("wound-leg")
+                staticImages.load("bleeding-arm")
+                staticImages.load("bleeding-leg")
                 staticImages.load("hotbar-saber")
                 staticImages.load("hotbar-pistol")
                 staticImages.load("skills-atlas")
@@ -1348,8 +1350,12 @@ class GameWindow(
         val woundSize = minOf(40f, ((x - 24f - 6f) / 2f).coerceAtLeast(0f))
         val woundY = kotlin.math.floor(y + (height - woundSize) / 2f)
         if (woundSize > 0f) {
-            if (player.wounds.hasArm || player.wounds.hasArmBleed) Ui.icon("wound-arm", staticImages.image("wound-arm"), "Р", x - 12f - 2f * woundSize - 6f, woundY, woundSize)
-            if (player.wounds.hasLeg || player.wounds.hasLegBleed) Ui.icon("wound-leg", staticImages.image("wound-leg"), "Н", x - 12f - woundSize, woundY, woundSize)
+            WoundHud.armIcon(player.wounds)?.let { key ->
+                Ui.icon(key, staticImages.image(key), "Р", x - 12f - 2f * woundSize - 6f, woundY, woundSize)
+            }
+            WoundHud.legIcon(player.wounds)?.let { key ->
+                Ui.icon(key, staticImages.image(key), "Н", x - 12f - woundSize, woundY, woundSize)
+            }
         }
 
         val vx = x + inset

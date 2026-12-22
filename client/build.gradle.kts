@@ -36,6 +36,8 @@ tasks.test {
     inputs.files(
         project(":server").file("src/main/resources/static-images/skills-atlas.png"),
         project(":server").file("src/main/resources/static-images/skills-revised-atlas.png"),
+        project(":server").file("src/main/resources/static-images/bleeding-arm.png"),
+        project(":server").file("src/main/resources/static-images/bleeding-leg.png"),
     )
 }
 
