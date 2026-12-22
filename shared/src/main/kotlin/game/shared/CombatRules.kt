@@ -27,7 +27,7 @@ object CombatRules {
     const val BANDIT_SHOT_SPREAD = 0.14f
     const val MELEE_STAMINA_BASE = 20f
     const val MELEE_STAMINA_MAX_REDUCTION = 0.5f
-    const val MELEE_STAMINA_RECOVERY_DELAY = 1.25f
+    const val MELEE_STAMINA_RECOVERY_DELAY = StaminaRules.RECOVERY_DELAY_SECONDS
 
     /** Линейное снижение до 99-го уровня и награда за полное мастерство. */
     fun meleeStaminaCost(oneHandedSkillLevel: Int): Float {

@@ -5,6 +5,7 @@ import game.shared.WearSlot
 import org.lwjgl.glfw.GLFW.*
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.GL11.*
+import org.lwjgl.opengl.GL30.*
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.ByteBuffer
@@ -16,13 +17,30 @@ class InventoryRenderTest {
         org.junit.jupiter.api.Assumptions.assumeTrue(!java.awt.GraphicsEnvironment.isHeadless())
         check(glfwInit())
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE)
-        glfwWindowHint(GLFW_SAMPLES, 4)
+        glfwWindowHint(GLFW_SAMPLES, 0)
         val w = 1140
         val h = 752
         val win = glfwCreateWindow(w,h,"preview",0,0)
         check(win != 0L)
         glfwMakeContextCurrent(win)
         GL.createCapabilities()
+        // A hidden window's default framebuffer can be affected by the desktop compositor.
+        // Render into an owned, non-multisampled framebuffer for repeatable pixel comparisons.
+        val framebuffer = glGenFramebuffers()
+        val color = glGenTextures()
+        val depth = glGenRenderbuffers()
+        glBindTexture(GL_TEXTURE_2D, color)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0L)
+        glBindRenderbuffer(GL_RENDERBUFFER, depth)
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h)
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0)
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth)
+        assertEquals(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER))
+        glViewport(0, 0, w, h)
+        glReadBuffer(GL_COLOR_ATTACHMENT0)
         Ui.init()
         glMatrixMode(GL_PROJECTION)
         glOrtho(0.0,w.toDouble(),h.toDouble(),0.0,-1.0,1.0)
@@ -75,6 +93,10 @@ class InventoryRenderTest {
         } finally {
             Ui.dispose()
             ObjModels.dispose()
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            glDeleteRenderbuffers(depth)
+            glDeleteTextures(color)
+            glDeleteFramebuffers(framebuffer)
             glfwDestroyWindow(win)
             glfwTerminate()
         }

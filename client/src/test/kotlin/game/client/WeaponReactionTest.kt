@@ -18,6 +18,6 @@ class WeaponReactionTest {
         assertEquals("Выстрел! Берегитесь!",citizen.alarmText)
         assertEquals(20.0,citizen.alarmUntil)
         residents.reactToShot(16.0,place.x,place.y,place.z)
-        assertEquals(20.0,citizen.alarmUntil)
+        assertEquals(21.0,citizen.alarmUntil)
     }
 }

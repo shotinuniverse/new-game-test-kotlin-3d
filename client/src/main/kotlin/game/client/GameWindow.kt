@@ -384,7 +384,7 @@ class GameWindow(
                         GLFW_KEY_J -> if (action == GLFW_PRESS) togglePanel(UiMode.QUESTS)
                         GLFW_KEY_R -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) reloadPistol()
                         GLFW_KEY_X -> if (action == GLFW_PRESS && uiMode == UiMode.NONE && !player.isDead) selectWeapon(Weapon.HOLSTERED)
-                        GLFW_KEY_Q -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) player.dodge(input)
+                        GLFW_KEY_Q -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) requestDodge()
                         in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
                             val slot = key - GLFW_KEY_1
                             if (uiMode == UiMode.SHOP) {
@@ -580,7 +580,8 @@ class GameWindow(
                     }.toMap()))
                 if ((!mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) || wasBlocking) {
                     link?.setPose(
-                        player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount, player.blocking,
+                        player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount,
+                        player.blocking, player.sprintingNow,
                     )
                 }
 
@@ -810,6 +811,20 @@ class GameWindow(
         }
     }
 
+    /**
+     * Уклонение отзывчивое, но не самовольное: локальный прогноз запускает рывок,
+     * а сервер получает ту же команду с осями ввода и yaw из ближайшего POSE.
+     * Если сервер откажет, снимок без новой серии откатит прогноз в [Player].
+     */
+    private fun requestDodge() {
+        if (!player.dodge(input)) return
+        val connection = link ?: return
+        val forward = input.forward.compareTo(input.backward)
+        val strafe = input.right.compareTo(input.left)
+        connection.dodge(player.respawnCount, forward, strafe)
+        player.awaitDodgeAck()
+    }
+
     private fun reloadPistol() {
         if (player.isDead || player.weapon != Weapon.PISTOL || !player.weaponReady || loaded || reloadLeft > 0f) return
         if (spareRounds == 0) {
@@ -971,6 +986,7 @@ class GameWindow(
         }
         remotePlayers.keys.retainAll(frame.players.map { it.id }.toSet())
         residents.applyGuards(frame.entities.filter { it.type == WorldRules.CITY_GUARD_TYPE })
+        residents.applyCivilians(frame.entities.filter { it.type == WorldRules.TOWN_RESIDENT_TYPE })
 
         val creeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE || it.type == Flintlock.BANDIT_TYPE }
         for (saved in creeps) serverCreeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)

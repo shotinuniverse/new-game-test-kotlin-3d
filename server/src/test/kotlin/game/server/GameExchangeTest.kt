@@ -20,6 +20,7 @@ import game.shared.Leveling
 import game.shared.Terrain
 import game.shared.Weapon
 import game.shared.WorldCollision
+import game.shared.StaminaRules
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -48,6 +49,26 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
  * `X-Game-Session`: тест запоминает, какой секрет кому выдан, и подписывает им команды.
  */
 class GameExchangeTest {
+    @Test
+    fun `observers receive the same fleeing resident positions`() {
+        val first = joinWithProgress()
+        val initial = snapshot(exchange(GameProtocol.snapshotRequest(first))).entities.first { it.type == "town_resident" }
+        val account = createAccount()
+        val (x,z) = listOf(initial.x-2f to initial.z, initial.x+2f to initial.z,
+            initial.x to initial.z-2f, initial.x to initial.z+2f).first { (x,z) ->
+            !WorldCollision.blocked(x,Terrain.walkingHeight(x,z),z)
+        }
+        dbPlayers[account.id] = account.copy(x = x, y = Terrain.walkingHeight(x,z), z = z)
+        val second = account.id
+        snapshot(joinAs(second))
+        clock.addAndGet(100_000_000L)
+        world.locked { world.updateWorld() }
+        fun civilians(id: Long) = snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.filter { it.type == "town_resident" }
+        val seenFirst = civilians(first)
+        val seenSecond = civilians(second)
+        assertTrue(seenFirst.any { it.windup })
+        assertEquals(seenFirst, seenSecond)
+    }
     @Test
     fun `watch retains warnings when player reconnects`() {
         val account = createAccount()
@@ -1295,6 +1316,337 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `dodge cost cooldown and direction are decided by the server`() {
+        val join = exchange("JOIN")
+        val me = snapshot(join).selfId
+        val observer = snapshot(exchange("JOIN")).selfId
+        val start = snapshot(join).players.single { it.id == me }
+        assertEquals(StaminaRules.MAX, start.stamina, 0.001f)
+        assertEquals(-1f, start.dodgeAge, 0.001f)
+
+        val first = snapshot(exchange(GameProtocol.dodgeRequest(me, 0)))
+        val dodger = first.players.single { it.id == me }
+        assertEquals(1, dodger.dodgeSerial)
+        assertEquals(StaminaRules.MAX - StaminaRules.DODGE_COST, dodger.stamina, 0.001f)
+        assertTrue(dodger.dodgeAge in 0f..StaminaRules.DODGE_SECONDS)
+        assertEquals(0f, dodger.dodgeDirX, 0.001f)
+        assertEquals(1f, dodger.dodgeDirZ, 0.001f)
+        // Другой игрок видит ту же серию, запас и направление.
+        val seen = snapshot(exchange(GameProtocol.snapshotRequest(observer))).players.single { it.id == me }
+        assertEquals(dodger, seen)
+
+        // Сколько ни повторяй команду в том же окне, серия и запас не меняются.
+        repeat(8) {
+            val again = snapshot(exchange(GameProtocol.dodgeRequest(me, 0))).self()
+            assertEquals(1, again.dodgeSerial)
+            assertEquals(dodger.stamina, again.stamina, 0.001f)
+        }
+
+        clock.addAndGet(300_000_000L)
+        assertEquals(-1f, snapshot(exchange(GameProtocol.snapshotRequest(me))).self().dodgeAge, 0.001f)
+        clock.addAndGet(620_000_000L)
+        val second = snapshot(exchange(GameProtocol.dodgeRequest(me, 0, 1, 0))).self()
+        assertEquals(2, second.dodgeSerial)
+        assertEquals(StaminaRules.MAX - 2 * StaminaRules.DODGE_COST, second.stamina, 0.001f)
+        assertEquals(0f, second.dodgeDirX, 0.001f)
+        assertEquals(-1f, second.dodgeDirZ, 0.001f)
+    }
+
+    @Test
+    fun `repeated dodges exhaust stamina and exhaustion blocks the next one`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        fun dodge() = snapshot(exchange(GameProtocol.dodgeRequest(me, 0))).self()
+        var last = dodge()
+        assertEquals(1, last.dodgeSerial)
+        repeat(3) {
+            clock.addAndGet(900_000_000L)
+            last = dodge()
+        }
+        assertEquals(4, last.dodgeSerial)
+        assertEquals(0f, last.stamina, 0.001f)
+        assertTrue(last.exhausted)
+
+        clock.addAndGet(900_000_000L)
+        val refused = dodge()
+        assertEquals(4, refused.dodgeSerial)
+        assertEquals(0f, refused.stamina, 0.001f)
+        assertTrue(refused.exhausted)
+
+        // After the recovery delay and idle rest, 30 stamina clears exhaustion.
+        clock.addAndGet(2_100_000_000L)
+        val rested = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertTrue(!rested.exhausted) { "stamina=${rested.stamina}" }
+        assertTrue(rested.stamina in StaminaRules.EXHAUSTION_CLEAR..StaminaRules.EXHAUSTION_CLEAR + 6f) {
+            "stamina=${rested.stamina}"
+        }
+        val paid = dodge()
+        assertEquals(5, paid.dodgeSerial)
+        assertEquals(rested.stamina - StaminaRules.DODGE_COST, paid.stamina, 0.001f)
+    }
+
+    @Test
+    fun `blocked stance refuses dodge on the server and releasing it reopens the maneuver`() {
+        val account = createAccount()
+        val progress = game.shared.CharacterProgress.START.practice(Skill.ONE_HANDED, 25 * 4)
+        dbPlayers[account.id] = account.copy(characterProgress = progress.encode())
+        val me = account.id
+        val joined = snapshot(joinAs(me)).players.single { it.id == me }
+        val blocking = snapshot(
+            exchange(GameProtocol.poseRequest(me, joined.x, joined.y, joined.z, 0f, 0, true)),
+        ).self()
+        assertTrue(blocking.blocking)
+        val refused = snapshot(exchange(GameProtocol.dodgeRequest(me, 0, 1, 0))).self()
+        assertEquals(0, refused.dodgeSerial)
+        assertEquals(StaminaRules.MAX, refused.stamina, 0.001f)
+
+        val lowered = snapshot(
+            exchange(GameProtocol.poseRequest(me, joined.x, joined.y, joined.z, 0f, 0, false)),
+        ).self()
+        assertTrue(!lowered.blocking)
+        val allowed = snapshot(exchange(GameProtocol.dodgeRequest(me, 0, 1, 0))).self()
+        assertEquals(1, allowed.dodgeSerial)
+        assertEquals(StaminaRules.MAX - StaminaRules.DODGE_COST, allowed.stamina, 0.001f)
+
+        // A stale respawn counter cannot trigger the maneuver either.
+        val stale = snapshot(exchange(GameProtocol.dodgeRequest(me, 7, 0, 0))).self()
+        assertEquals(1, stale.dodgeSerial)
+    }
+
+    @Test
+    fun `weapon draw and reload keep dodge closed on the server`() {
+        fun pistolOwner(): Long {
+            val account = createAccount(gold = 40)
+            joinAs(account.id)
+            enterShop(account.id)
+            assertEquals(1, snapshot(exchange("BUY ${account.id} 6")).inventory.size)
+            return account.id
+        }
+
+        val drawing = pistolOwner()
+        exchange(GameProtocol.equipRequest(drawing, Weapon.PISTOL))
+        val duringDraw = snapshot(exchange(GameProtocol.dodgeRequest(drawing, 0))).self()
+        assertEquals(0, duringDraw.dodgeSerial)
+        assertEquals(StaminaRules.MAX, duringDraw.stamina, 0.001f)
+        clock.addAndGet(600_000_000L)
+        val afterDraw = snapshot(exchange(GameProtocol.dodgeRequest(drawing, 0))).self()
+        assertEquals(1, afterDraw.dodgeSerial)
+        assertEquals(StaminaRules.MAX - StaminaRules.DODGE_COST, afterDraw.stamina, 0.001f)
+
+        val reloading = pistolOwner()
+        exchange(GameProtocol.equipRequest(reloading, Weapon.PISTOL))
+        clock.addAndGet(600_000_000L)
+        val shot = snapshot(exchange(GameProtocol.fireRequest(reloading, 0f))).self()
+        assertTrue(!shot.pistolLoaded)
+        val reload = snapshot(exchange(GameProtocol.reloadRequest(reloading))).self()
+        assertTrue(reload.reloadSeconds > 0f)
+        val duringReload = snapshot(exchange(GameProtocol.dodgeRequest(reloading, 0))).self()
+        assertEquals(0, duringReload.dodgeSerial)
+        assertEquals(StaminaRules.MAX, duringReload.stamina, 0.001f)
+        clock.addAndGet(4_000_000_000L)
+        val loaded = snapshot(exchange(GameProtocol.snapshotRequest(reloading))).self()
+        assertTrue(loaded.pistolLoaded)
+        val afterReload = snapshot(exchange(GameProtocol.dodgeRequest(reloading, 0))).self()
+        assertEquals(1, afterReload.dodgeSerial)
+    }
+
+    @Test
+    fun `airborne and sword recovery close dodge until the state changes`() {
+        val jumping = snapshot(exchange("JOIN")).selfId
+        clock.addAndGet(250_000_000L)
+        val air = snapshot(exchange(GameProtocol.poseRequest(jumping, 0f, 1.5f, 0f, 0f))).self()
+        assertTrue(air.y > 1f)
+        assertEquals(0, snapshot(exchange(GameProtocol.dodgeRequest(jumping, 0))).self().dodgeSerial)
+        clock.addAndGet(250_000_000L)
+        val grounded = snapshot(exchange(GameProtocol.poseRequest(jumping, 0f, 0f, 0f, 0f))).self()
+        assertEquals(0f, grounded.y, 0.001f)
+        val landedDodge = snapshot(exchange(GameProtocol.dodgeRequest(jumping, 0))).self()
+        assertEquals(1, landedDodge.dodgeSerial)
+        assertEquals(StaminaRules.MAX - StaminaRules.DODGE_COST, landedDodge.stamina, 0.001f)
+
+        val fighter = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.swordWindupRequest(fighter, 0, 1, false))
+        val afterWindup = snapshot(exchange(GameProtocol.snapshotRequest(fighter))).self()
+        assertEquals(StaminaRules.MAX - 20f, afterWindup.stamina, 0.001f)
+        val duringSwing = snapshot(exchange(GameProtocol.dodgeRequest(fighter, 0))).self()
+        assertEquals(0, duringSwing.dodgeSerial)
+        assertEquals(afterWindup.stamina, duringSwing.stamina, 0.001f)
+        clock.addAndGet(500_000_000L)
+        val afterSwing = snapshot(exchange(GameProtocol.dodgeRequest(fighter, 0))).self()
+        assertEquals(1, afterSwing.dodgeSerial)
+        assertEquals(afterWindup.stamina - StaminaRules.DODGE_COST, afterSwing.stamina, 0.001f)
+        // Neither a raised guard nor a new windup starts during the dodge.
+        val blockedDuringDodge = snapshot(
+            exchange(GameProtocol.poseRequest(fighter, 0f, 0f, 0f, 0f, 0, true)),
+        ).self()
+        assertTrue(!blockedDuringDodge.blocking)
+        refuse(GameProtocol.swordWindupRequest(fighter, 0, 1, false))
+        assertEquals(afterSwing.stamina, snapshot(exchange(GameProtocol.snapshotRequest(fighter))).self().stamina, 0.001f)
+    }
+
+    @Test
+    fun `sword windups pay once while a direct attack without windup still pays`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.swordWindupRequest(me, 0, 1, false))
+        val afterWindup = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertEquals(StaminaRules.MAX - 20f, afterWindup.stamina, 0.001f)
+        exchange(GameProtocol.swordWindupRequest(me, 0, 1, false))
+        assertEquals(afterWindup.stamina, snapshot(exchange(GameProtocol.snapshotRequest(me))).self().stamina, 0.001f)
+        exchange(GameProtocol.attackRequest(me))
+        assertEquals(afterWindup.stamina, snapshot(exchange(GameProtocol.snapshotRequest(me))).self().stamina, 0.001f)
+
+        clock.addAndGet(500_000_000L)
+        exchange(GameProtocol.swordWindupRequest(me, 0, 2, false))
+        assertEquals(afterWindup.stamina - 20f, snapshot(exchange(GameProtocol.snapshotRequest(me))).self().stamina, 0.001f)
+        clock.addAndGet(500_000_000L)
+        exchange(GameProtocol.attackRequest(me))
+        assertEquals(afterWindup.stamina - 40f, snapshot(exchange(GameProtocol.snapshotRequest(me))).self().stamina, 0.001f)
+    }
+
+    @Test
+    fun `sprint intent charges stamina on the server and rest restores it`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        clock.addAndGet(250_000_000L)
+        val ran = snapshot(
+            exchange(GameProtocol.poseRequest(me, 1.35f, 0f, 0f, 0f, 0, false, true)),
+        ).self()
+        assertEquals(1.35f, ran.x, 0.01f)
+        assertEquals(
+            StaminaRules.MAX - StaminaRules.SPRINT_DRAIN_PER_SECOND * 0.25f, ran.stamina, 0.01f,
+        )
+        clock.addAndGet(250_000_000L)
+        val walked = snapshot(exchange(GameProtocol.poseRequest(me, 1.9f, 0f, 0f, 0f))).self()
+        assertEquals(ran.stamina, walked.stamina, 0.01f)
+        clock.addAndGet(2_000_000_000L)
+        val rested = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertEquals(StaminaRules.MAX, rested.stamina, 0.01f)
+        assertTrue(!rested.exhausted)
+    }
+
+    @Test
+    fun `continuous sprint drains stamina across regular network snapshots`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        var hero = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        var destination = 2f
+        repeat(100) {
+            clock.addAndGet(50_000_000L)
+            hero = snapshot(exchange(GameProtocol.poseRequest(me, destination, hero.y, hero.z,
+                hero.yaw, hero.respawnCount, false, true))).self()
+            if (kotlin.math.abs(hero.x - destination) < 0.3f) destination = -destination
+            // Other clients may request snapshots between movement packets.
+            hero = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        }
+        assertTrue(hero.stamina < 45f, "server stamina=${hero.stamina}, x=${hero.x}, z=${hero.z}")
+    }
+
+    @Test
+    fun `consecutive sword stages charge each swing despite packet timing`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        exchange(GameProtocol.swordWindupRequest(me, 0, 1, false))
+        clock.addAndGet(450_000_000L)
+        exchange(GameProtocol.swordWindupRequest(me, 0, 2, false))
+        val player = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertEquals(60f, player.stamina, 0.01f)
+        assertEquals(2, player.swordSwingStage)
+        for (stage in listOf(3, 1, 2)) {
+            clock.addAndGet(450_000_000L)
+            exchange(GameProtocol.swordWindupRequest(me, 0, stage, false))
+        }
+        val exhausted = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertEquals(0f, exhausted.stamina, 0.01f)
+        assertTrue(exhausted.exhausted)
+        clock.addAndGet(450_000_000L)
+        refuse(GameProtocol.swordWindupRequest(me, 0, 3, false))
+    }
+
+    @Test
+    fun `early next combo stage hits once without losing the followup`() {
+        val me = joinWithProgress()
+        walkIntoAttackRange(me)
+        fun hp() = snapshot(exchange(GameProtocol.snapshotRequest(me))).entities.single { it.id == 1000L }.hp
+        val initial = hp()
+        exchange(GameProtocol.swordWindupRequest(me, 0, 1, false))
+        clock.addAndGet(250_000_000L)
+        exchange(GameProtocol.attackRequest(me))
+        val first = hp()
+        assertTrue(first < initial)
+        exchange(GameProtocol.attackRequest(me))
+        assertEquals(first, hp())
+        clock.addAndGet(200_000_000L)
+        exchange(GameProtocol.swordWindupRequest(me, 0, 2, false))
+        clock.addAndGet(250_000_000L)
+        exchange(GameProtocol.attackRequest(me))
+        val second = hp()
+        assertTrue(second < first)
+        exchange(GameProtocol.attackRequest(me))
+        assertEquals(second, hp())
+    }
+
+    @Test
+    fun `dodge adds no range at any pose packet rate and no distance without time`() {
+        val distances = listOf(10, 30, 120).map { rate ->
+            val me = snapshot(exchange("JOIN")).selfId
+            val start = clock.get()
+            assertTrue(world.dodge(me, 0, 0, 0) != null)
+            for (i in 1..rate) {
+                clock.set(start + i * 500_000_000L / rate)
+                world.setPose(me, 30f, 0f, 0f, 0f, 0)
+            }
+            val x = world.snapshot(me).players.single { it.id == me }.x
+            clock.set(start)
+            x
+        }
+        val limit = WorldCollision.MAX_HORIZONTAL_SPEED * 0.5f + WorldCollision.POSE_SLACK + 0.001f
+        for (distance in distances) {
+            assertTrue(distance <= limit) { "Dodge carried $distance, budget $limit" }
+            assertEquals(distances.first(), distance, 0.02f, distances.toString())
+        }
+
+        val me = snapshot(exchange("JOIN")).selfId
+        val start = clock.get()
+        world.dodge(me, 0, 0, 0)
+        clock.set(start + 500_000_000L)
+        world.setPose(me, 30f, 0f, 0f, 0f, 0)
+        val moved = world.snapshot(me).players.single { it.id == me }.x
+        world.setPose(me, 30f, 0f, 0f, 0f, 0)
+        assertEquals(moved, world.snapshot(me).players.single { it.id == me }.x, 0.0001f)
+    }
+
+    @Test
+    fun `dodge stops at a wall and works from a raised platform edge`() {
+        val walled = createAccount()
+        dbPlayers[walled.id] = walled.copy(x = 3f, y = 0f, z = -1.2f)
+        val me = walled.id
+        val joined = snapshot(joinAs(me)).self()
+        assertEquals(0f, joined.y, 0.01f)
+        assertEquals(1, snapshot(exchange(GameProtocol.dodgeRequest(me, 0, 1, 0))).self().dodgeSerial)
+        repeat(20) {
+            clock.addAndGet(17_000_000L)
+            val here = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+            exchange(GameProtocol.poseRequest(me, here.x, here.y, here.z - 0.09f, 0f))
+        }
+        val stopped = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        assertTrue(stopped.z >= -2.1f - 0.001f, "Tunnelled into the cube: z=${stopped.z}")
+        assertTrue(stopped.z < -1.5f, "Should advance to the cube face, z=${stopped.z}")
+        assertTrue(!WorldCollision.blocked(stopped.x, stopped.y, stopped.z))
+
+        val raised = createAccount()
+        dbPlayers[raised.id] = raised.copy(x = 3f, y = 1.6f, z = 3f)
+        val top = raised.id
+        val platform = snapshot(joinAs(top)).self()
+        assertEquals(1.6f, platform.y, 0.001f)
+        val onPlatform = snapshot(exchange(GameProtocol.dodgeRequest(top, 0))).self()
+        assertEquals(1, onPlatform.dodgeSerial)
+        assertEquals(StaminaRules.MAX - StaminaRules.DODGE_COST, onPlatform.stamina, 0.001f)
+        clock.addAndGet(300_000_000L)
+        val edge = snapshot(exchange(GameProtocol.poseRequest(top, 3f, 1.6f, 4.4f, 0f))).self()
+        assertEquals(4.4f, edge.z, 0.05f)
+        clock.addAndGet(200_000_000L)
+        val landed = snapshot(exchange(GameProtocol.poseRequest(top, 3f, 0f, 4.4f, 0f))).self()
+        assertTrue(landed.y < 0.1f, "Should land below the platform, y=${landed.y}")
+        assertTrue(!WorldCollision.blocked(landed.x, landed.y, landed.z))
+    }
+
+    @Test
     fun `login command checks the password and a saved id needs that session`() {
         val registered = exchange(GameProtocol.registerRequest("hero", "secret", "Hero"))
         assertTrue(registered.startsWith("REGISTERED "))
@@ -1379,6 +1731,7 @@ class GameExchangeTest {
 
     // Строка снимка о том игроке, от чьего имени пришёл запрос
     private fun String.self() = snapshot(this).let { s -> s.players.first { it.id == s.selfId } }
+    private fun game.shared.WorldSnapshot.self() = players.first { it.id == selfId }
 
     /** Отправляет команду от имени игрока, чей id в ней стоит; выданный в ответе секрет запоминает. */
     private fun exchange(message: String): String {
@@ -1429,7 +1782,7 @@ class GameExchangeTest {
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
 
     private fun playerLines(body: String) = body.trim().lines().drop(2)
-        .filterNot { it.startsWith("D ") || it.contains(" city_guard ") }
+        .filterNot { it.startsWith("D ") || it.contains(" city_guard ") || it.contains(" town_resident ") }
 
     // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
     private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
