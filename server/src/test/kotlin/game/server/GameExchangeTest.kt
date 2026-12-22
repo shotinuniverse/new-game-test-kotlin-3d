@@ -320,6 +320,37 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `two players see one shot event at the same muzzle position and a refused shot emits none`() {
+        val shooter = joinWithProgress()
+        val witness = joinWithProgress()
+        exchange("EQUIP $shooter PISTOL")
+        fun latestEvent(id: Long) = snapshot(exchange(GameProtocol.snapshotRequest(id))).combat.maxOfOrNull { it.id } ?: 0L
+        val witnessBefore = latestEvent(witness)
+        val shooterBefore = latestEvent(shooter)
+
+        refuse("FIRE $shooter 0")
+        assertTrue(snapshot(exchange(GameProtocol.snapshotRequest(witness))).combat.none {
+            it.id > witnessBefore && it.kind == game.shared.CombatKind.SHOT
+        }, "A refused shot must not create smoke")
+
+        clock.addAndGet(600_000_000L)
+        val fired = snapshot(exchange("FIRE $shooter 0"))
+        val observer = snapshot(exchange(GameProtocol.snapshotRequest(witness)))
+        val shotForShooter = fired.combat.single { it.id > shooterBefore && it.kind == game.shared.CombatKind.SHOT }
+        val shotForWitness = observer.combat.single { it.id > witnessBefore && it.kind == game.shared.CombatKind.SHOT }
+        assertEquals(shotForShooter.x, shotForWitness.x)
+        assertEquals(shotForShooter.y, shotForWitness.y)
+        assertEquals(shotForShooter.z, shotForWitness.z)
+
+        val player = fired.players.single { it.id == shooter }
+        val muzzle = game.shared.Flintlock.muzzle(game.shared.ShotPoint(player.x, player.y, player.z))
+        assertEquals(muzzle.x, shotForShooter.x, 0.001f)
+        assertEquals(muzzle.y, shotForShooter.y, 0.001f)
+        assertEquals(muzzle.z, shotForShooter.z, 0.001f)
+        assertEquals(1, observer.combat.count { it.id == shotForWitness.id }, "The event must be delivered once")
+    }
+
+    @Test
     fun `the bandit fires at range and changes to steel when approached`() {
         val spawn = game.shared.Flintlock.bandit
         val muzzle = game.shared.Flintlock.muzzle(game.shared.ShotPoint(
