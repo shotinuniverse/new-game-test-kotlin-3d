@@ -49,6 +49,26 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
  */
 class GameExchangeTest {
     @Test
+    fun `observers receive the same fleeing resident positions`() {
+        val first = joinWithProgress()
+        val initial = snapshot(exchange(GameProtocol.snapshotRequest(first))).entities.first { it.type == "town_resident" }
+        val account = createAccount()
+        val (x,z) = listOf(initial.x-2f to initial.z, initial.x+2f to initial.z,
+            initial.x to initial.z-2f, initial.x to initial.z+2f).first { (x,z) ->
+            !WorldCollision.blocked(x,Terrain.walkingHeight(x,z),z)
+        }
+        dbPlayers[account.id] = account.copy(x = x, y = Terrain.walkingHeight(x,z), z = z)
+        val second = account.id
+        snapshot(joinAs(second))
+        clock.addAndGet(100_000_000L)
+        world.locked { world.updateWorld() }
+        fun civilians(id: Long) = snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.filter { it.type == "town_resident" }
+        val seenFirst = civilians(first)
+        val seenSecond = civilians(second)
+        assertTrue(seenFirst.any { it.windup })
+        assertEquals(seenFirst, seenSecond)
+    }
+    @Test
     fun `watch retains warnings when player reconnects`() {
         val account = createAccount()
         dbPlayers[account.id] = account.copy(x=-4f,y=Terrain.walkingHeight(-4f,30f),z=30f)
@@ -1429,7 +1449,7 @@ class GameExchangeTest {
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
 
     private fun playerLines(body: String) = body.trim().lines().drop(2)
-        .filterNot { it.startsWith("D ") || it.contains(" city_guard ") }
+        .filterNot { it.startsWith("D ") || it.contains(" city_guard ") || it.contains(" town_resident ") }
 
     // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
     private fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->

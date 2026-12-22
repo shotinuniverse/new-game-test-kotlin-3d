@@ -5,6 +5,10 @@ import game.shared.GameProtocol
 import java.net.InetSocketAddress
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import game.shared.Outfit
+import game.shared.Wardrobe
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -16,12 +20,22 @@ class ServerLinkTest {
     private val requests = CopyOnWriteArrayList<String>()
     private var failSnapshots = 0
     private var failBuys = 0
+    @Volatile private var dressStarted: CountDownLatch? = null
+    @Volatile private var dressRelease: CountDownLatch? = null
 
     // Заглушка отвечает снимком с одним живым игроком, а на LEAVE — как настоящий сервер, «OK»
     private val stub = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { http ->
         http.createContext(GameProtocol.PATH) { exchange ->
             val body = exchange.requestBody.reader().readText()
             requests += body
+            if (body.startsWith("DRESS ")) {
+                val started = dressStarted
+                if (started != null) {
+                    dressStarted = null
+                    started.countDown()
+                    dressRelease?.await(5, TimeUnit.SECONDS)
+                }
+            }
             if (body.startsWith("BUY") && failBuys > 0) {
                 failBuys--
                 val denied = "temporary".toByteArray()
@@ -132,6 +146,46 @@ class ServerLinkTest {
             }
         } finally {
             failBuys = 0
+            stub.stop(0)
+        }
+    }
+
+    @Test
+    fun `wardrobe update in flight preserves newer choice and stops resending`() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        dressStarted = started
+        dressRelease = release
+        try {
+            link().use { link ->
+                link.join()
+                val first = Wardrobe().select(Outfit.ARMOR)
+                val second = Wardrobe().select(Outfit.STEALTH)
+                link.dress(first)
+                link.startSync()
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                link.dress(second)
+                release.countDown()
+                await { requests.count { it.startsWith("DRESS ") } >= 2 && link.pendingWardrobe == null }
+                Thread.sleep(250)
+                assertEquals(listOf("DRESS 1 ${first.code}", "DRESS 1 ${second.code}"),
+                    requests.filter { it.startsWith("DRESS ") })
+            }
+        } finally {
+            release.countDown()
+            stub.stop(0)
+        }
+    }
+
+    @Test
+    fun `full action queue reports that action was not sent`() {
+        try {
+            link().use { link ->
+                link.join()
+                repeat(9) { link.attack(respawnCount = 0) }
+                assertEquals("Сервер не успевает принять действие", link.pollNotice())
+            }
+        } finally {
             stub.stop(0)
         }
     }

@@ -51,6 +51,7 @@ data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float,
 
 object WorldRules {
     const val CITY_GUARD_TYPE = "city_guard"
+    const val TOWN_RESIDENT_TYPE = "town_resident"
     const val CREEP_TYPE = "creep"
     const val ATTACK_COOLDOWN = 0.5f
     /** 120 degree forward arc. Round remaining damage up so a hit always costs at least one HP. */
@@ -150,7 +151,8 @@ object GameProtocol {
      * Версия текстового протокола. Меняется вместе с раскладкой снимка или команд:
      * клиент и сервер с другой версией отказываются от обмена, а не разбирают чужой формат.
      */
-    const val VERSION = 2
+    // Version 3 requires shared server-owned town residents on every connected client.
+    const val VERSION = 3
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
     const val VERSION_HEADER = "X-Game-Protocol"

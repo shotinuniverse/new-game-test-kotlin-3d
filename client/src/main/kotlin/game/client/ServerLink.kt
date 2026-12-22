@@ -31,14 +31,15 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
     private val pose = AtomicReference<Pose?>(null)
     // Only the latest complete outfit matters, even if several slots changed in one frame.
-    private val clothing = AtomicReference<Wardrobe?>(null)
-    val pendingWardrobe get() = clothing.get()
-    fun dress(value: Wardrobe) = clothing.set(value)
+    private data class PendingWardrobe(val value: Wardrobe)
+    private val clothing = AtomicReference<PendingWardrobe?>(null)
+    val pendingWardrobe get() = clothing.get()?.value
+    fun dress(value: Wardrobe) = clothing.set(PendingWardrobe(value))
 
     private fun flushWardrobe() {
         val request = clothing.get() ?: return
         try {
-            snapshot = GameProtocol.parseSnapshot(post("DRESS $selfId ${request.code}"))
+            snapshot = GameProtocol.parseSnapshot(post("DRESS $selfId ${request.value.code}"))
         } catch (error: GameResponseException) {
             if (error.status != 400) throw error
             notice.set("Сервер отклонил смену одежды")
@@ -95,31 +96,35 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     fun equipWeapon(weapon: game.shared.Weapon) {
-        actions.offer(Action(GameProtocol.equipRequest(selfId, weapon), ownRespawnCount()))
+        enqueue(Action(GameProtocol.equipRequest(selfId, weapon), ownRespawnCount()))
     }
 
     fun reloadPistol() {
-        actions.offer(Action(GameProtocol.reloadRequest(selfId), ownRespawnCount(), failureNote = "Перезарядка недоступна"))
+        enqueue(Action(GameProtocol.reloadRequest(selfId), ownRespawnCount(), failureNote = "Перезарядка недоступна"))
     }
 
     fun firePistol(pitch: Float) {
-        actions.offer(Action(GameProtocol.fireRequest(selfId, pitch), ownRespawnCount()))
+        enqueue(Action(GameProtocol.fireRequest(selfId, pitch), ownRespawnCount()))
     }
 
     fun attack(respawnCount: Int) {
-        actions.offer(Action(GameProtocol.attackRequest(selfId), respawnCount))
+        enqueue(Action(GameProtocol.attackRequest(selfId), respawnCount))
     }
 
     fun swordWindup(respawnCount: Int, stage: Int, linked: Boolean) {
-        actions.offer(Action(GameProtocol.swordWindupRequest(selfId, respawnCount, stage, linked), respawnCount))
+        enqueue(Action(GameProtocol.swordWindupRequest(selfId, respawnCount, stage, linked), respawnCount))
     }
 
     fun swordLink(respawnCount: Int) {
-        actions.offer(Action(GameProtocol.swordLinkRequest(selfId, respawnCount), respawnCount))
+        enqueue(Action(GameProtocol.swordLinkRequest(selfId, respawnCount), respawnCount))
     }
 
     fun interact(targetId: Long, respawnCount: Int) {
-        actions.offer(Action(GameProtocol.interactRequest(selfId, targetId), respawnCount))
+        enqueue(Action(GameProtocol.interactRequest(selfId, targetId), respawnCount))
+    }
+
+    private fun enqueue(action: Action) {
+        if (!actions.offer(action)) notice.set("Сервер не успевает принять действие")
     }
 
     /** Сделки с торговцем: успех обновляет снимок (в нём новый инвентарь), отказ — false. */
