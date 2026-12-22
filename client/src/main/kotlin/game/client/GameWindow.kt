@@ -1425,10 +1425,25 @@ class GameWindow(
         val levelLabel = "Уровень ${player.level}"
         val headerHeight = 22f
         val slotsBlock = headerHeight + slot
-        val headerY = kotlin.math.floor(y + (height - slotsBlock) / 2f)
-        Ui.text(levelLabel, slotsX + (slotsW - Ui.textWidth(levelLabel, 16f)) / 2f,
-            headerY, 16f, 0.95f, 0.82f, 0.55f)
-        val slotsY = headerY + headerHeight
+        val slotsY = kotlin.math.floor(y + (height - slotsBlock) / 2f) + headerHeight
+        val levelSize = 16f
+        val levelHeight = Ui.textHeight(levelSize)
+        val levelY = kotlin.math.floor(y + (slotsY - y - levelHeight) / 2f)
+        // Надпись уровня — над первыми четырьмя слотами, опыт — над пятым–десятым.
+        val leftBlockWidth = 4f * slot + 3f * gap
+        Ui.text(levelLabel, slotsX + (leftBlockWidth - Ui.textWidth(levelLabel, levelSize)) / 2f,
+            levelY, levelSize, 0.95f, 0.82f, 0.55f)
+        val xpX = slotsX + 4f * (slot + gap)
+        val xpWidth = slotsX + slotsW - xpX
+        val xpHeight = 12f
+        val xpY = kotlin.math.floor(y + (slotsY - y - xpHeight) / 2f)
+        val xpFraction = Leveling.progressToNext(player.xp).coerceIn(0f, 1f)
+        Ui.rect(xpX, xpY, xpWidth, xpHeight, 0.035f, 0.03f, 0.025f, 1f)
+        if (xpFraction > 0f) {
+            Ui.rect(xpX + 1f, xpY + 1f, (xpWidth - 2f) * xpFraction, xpHeight - 2f,
+                0.82f, 0.65f, 0.28f, 0.95f)
+        }
+        Ui.frame(xpX, xpY, xpWidth, xpHeight, 0.48f, 0.35f, 0.19f, 0.9f, 1f)
         for (i in 0 until 10) {
             val sx = slotsX + i * (slot + gap)
             Ui.rect(sx, slotsY, slot, slot, 0.62f, 0.50f, 0.34f, 0.96f)
