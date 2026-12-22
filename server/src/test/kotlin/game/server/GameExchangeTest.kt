@@ -1633,6 +1633,27 @@ class GameExchangeTest {
     }
 
     @Test
+    fun `final fast pose without sprint flag still exhausts stamina at zero`() {
+        val me = snapshot(exchange("JOIN")).selfId
+        var hero = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()
+        var x = 0f
+        repeat(79) {
+            clock.addAndGet(100_000_000L)
+            x = if (x == 0f) 0.4f else 0f
+            hero = snapshot(exchange(GameProtocol.poseRequest(me, x, hero.y, hero.z, 0f, 0, false, true))).self()
+        }
+        assertEquals(1.25f, hero.stamina, 0.01f)
+        assertTrue(!hero.exhausted)
+
+        // Клиент уже остановился из-за нуля и снял SPRINT, но этот шаг всё ещё быстрый.
+        clock.addAndGet(100_000_000L)
+        x = if (x == 0f) 0.4f else 0f
+        val exhausted = snapshot(exchange(GameProtocol.poseRequest(me, x, hero.y, hero.z, 0f))).self()
+        assertEquals(0f, exhausted.stamina, 0.001f)
+        assertTrue(exhausted.exhausted)
+    }
+
+    @Test
     fun `continuous sprint drains stamina across regular network snapshots`() {
         val me = snapshot(exchange("JOIN")).selfId
         var hero = snapshot(exchange(GameProtocol.snapshotRequest(me))).self()

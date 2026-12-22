@@ -333,6 +333,7 @@ class GameWorld(
     fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         val now = clock()
+        player.wasSprinting = false
         updateStamina(player, now)
         if (player.isDead) return snapshot(playerId)
         val dt = player.consumeMovementTime(now)
@@ -382,14 +383,18 @@ class GameWorld(
         updatePosition(player, nx, ny, nz, yaw)
         val moved = kotlin.math.hypot(nx - fromX, nz - fromZ)
         if (moved > 0.0005f) player.lastMovedAt = now
-        // Бег клиент объявляет флагом SPRINT в POSE. Сервер списывает выносливость
-        // за ту же долю времени, только если шаг действительно быстрее ходьбы.
-        // Рывок уклонения уже оплачен и отдельным бегом не считается.
-        if (sprinting && elapsed > 0f && moved > 0f && !player.dodging(now) && !player.exhausted &&
+        // Бег клиент объявляет флагом SPRINT в POSE. Если он уже остановился из-за нуля,
+        // запоздавший POSE без флага всё равно должен списать последний быстрый отрезок:
+        // иначе сервер оставит 1–2 силы и не включит одышку.
+        val fastStep = elapsed > 0f && moved > 0f && !player.dodging(now) &&
             moved / elapsed > WorldCollision.WALK_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD
+        val missedSprint = StaminaRules.SPRINT_DRAIN_PER_SECOND * elapsed
+        if (!player.exhausted && fastStep &&
+            (sprinting || player.wasSprinting && player.stamina <= missedSprint)
         ) {
             drainSprint(player, elapsed, now)
         }
+        player.wasSprinting = sprinting && !player.exhausted
 
         return snapshot(playerId)
     }
@@ -403,6 +408,7 @@ class GameWorld(
     fun dodge(playerId: Long, respawnCount: Int, forward: Int, strafe: Int): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         val now = clock()
+        player.wasSprinting = false
         updateStamina(player, now)
         if (player.isDead || respawnCount != player.respawnCount) return snapshot(playerId)
         if (player.blocking(now) || player.reloadAt != null || player.dodging(now)) return snapshot(playerId)
@@ -421,10 +427,7 @@ class GameWorld(
         player.dodgeStartedAt = now
         player.dodgeReadyAt = now + StaminaRules.nanos(StaminaRules.DODGE_COOLDOWN_SECONDS)
         player.stamina = (player.stamina - StaminaRules.DODGE_COST).coerceAtLeast(0f)
-        if (player.stamina <= 0f) {
-            player.stamina = 0f
-            player.exhausted = true
-        }
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         player.recoveryReadyAt = maxOf(
             player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
         )
@@ -450,10 +453,7 @@ class GameWorld(
         if (!StanceRules.canSwitch(player.stamina, player.exhausted, now, player.stanceReadyAt))
             return Outcome.Refused("На смену стойки пока не хватает сил")
         player.stamina = (player.stamina - StanceRules.SWITCH_COST).coerceAtLeast(0f)
-        if (player.stamina <= 0f) {
-            player.stamina = 0f
-            player.exhausted = true
-        }
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         // Только продлеваем задержку восстановления, никогда не сокращаем её.
         player.recoveryReadyAt = maxOf(
             player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
@@ -465,6 +465,7 @@ class GameWorld(
 
     /** Восстановление и одышка идут по часам сервера, пока игрок в мире. */
     private fun updateStamina(player: SimPlayer, now: Long) {
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         val from = player.staminaAt
         if (now <= from) return
         player.staminaAt = now
@@ -492,7 +493,7 @@ class GameWorld(
             if (seconds > 0f) {
                 player.stamina = (player.stamina + StaminaRules.recoveryPerSecond(idle) * seconds)
                     .coerceAtMost(StaminaRules.MAX)
-                if (player.exhausted && player.stamina >= StaminaRules.EXHAUSTION_CLEAR) player.exhausted = false
+                player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
             }
             cursor = next
         }
@@ -501,10 +502,7 @@ class GameWorld(
     private fun drainSprint(player: SimPlayer, seconds: Float, now: Long) {
         if (player.isDead || player.dodging(now)) return
         player.stamina = (player.stamina - StaminaRules.SPRINT_DRAIN_PER_SECOND * seconds).coerceAtLeast(0f)
-        if (player.stamina <= 0f) {
-            player.stamina = 0f
-            player.exhausted = true
-        }
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         player.recoveryReadyAt = maxOf(
             player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
         )
@@ -517,10 +515,7 @@ class GameWorld(
         val cost = meleeStaminaCost(player)
         if (!StaminaRules.canPay(player.stamina, player.exhausted, cost)) return false
         player.stamina = (player.stamina - cost).coerceAtLeast(0f)
-        if (player.stamina <= 0f) {
-            player.stamina = 0f
-            player.exhausted = true
-        }
+        player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
         player.recoveryReadyAt = maxOf(
             player.recoveryReadyAt, now + StaminaRules.nanos(StaminaRules.RECOVERY_DELAY_SECONDS),
         )
@@ -1382,6 +1377,7 @@ class GameWorld(
             player.dodgeStartedAt = null
             player.stamina = StaminaRules.MAX
             player.exhausted = false
+            player.wasSprinting = false
             player.stance = CombatStance.NEUTRAL
             player.stanceReadyAt = Long.MIN_VALUE
             player.swingStance = CombatStance.NEUTRAL
@@ -1423,6 +1419,7 @@ class GameWorld(
                 player.weaponReadyAt = Long.MIN_VALUE
                 player.stamina = StaminaRules.MAX
                 player.exhausted = false
+                player.wasSprinting = false
                 player.stance = CombatStance.NEUTRAL
                 player.stanceReadyAt = Long.MIN_VALUE
                 player.swingStance = CombatStance.NEUTRAL
@@ -2005,6 +2002,7 @@ class GameWorld(
         var paidSwingSerial: Long = -1L,
         var stamina: Float = StaminaRules.MAX,
         var exhausted: Boolean = false,
+        var wasSprinting: Boolean = false,
         var staminaAt: Long,
         var recoveryReadyAt: Long = Long.MIN_VALUE,
         var lastMovedAt: Long,

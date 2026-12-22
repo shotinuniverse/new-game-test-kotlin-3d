@@ -127,7 +127,7 @@ class Player {
         if (isDead || next == stance || simTime < stanceReadyAt) return false
         if (!StaminaRules.canPay(stamina, exhausted, StanceRules.SWITCH_COST)) return false
         stamina = (stamina - StanceRules.SWITCH_COST).coerceAtLeast(0f)
-        exhausted = stamina <= 0f
+        exhausted = StaminaRules.exhaustionState(stamina, exhausted)
         recoveryDelay = maxOf(recoveryDelay, StaminaRules.RECOVERY_DELAY_SECONDS)
         predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         stanceReadyAt = simTime + StanceRules.SWITCH_COOLDOWN_SECONDS
@@ -172,6 +172,8 @@ class Player {
     private var awaitingDodgeAck = false
     private var awaitingDodgeSince = 0f
     private var predictSpendUntil = 0f
+    /** Бег уже предсказал ноль сил, но старый снимок сервера ещё может не знать об одышке. */
+    private var awaitingExhaustionAck = false
     val dodging get() = dodgeLeft > 0f
 
     /**
@@ -182,7 +184,7 @@ class Player {
         val cost = CombatRules.meleeStaminaCost(oneHandedSkillLevel)
         if (isDead || blocking || !StaminaRules.canPay(stamina, exhausted, cost)) return false
         stamina = (stamina - cost).coerceAtLeast(0f)
-        exhausted = stamina <= 0f
+        exhausted = StaminaRules.exhaustionState(stamina, exhausted)
         recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
         predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         return true
@@ -202,7 +204,7 @@ class Player {
         dodgeLeft = StaminaRules.DODGE_SECONDS
         dodgeCooldown = StaminaRules.DODGE_COOLDOWN_SECONDS
         stamina = (stamina - StaminaRules.DODGE_COST).coerceAtLeast(0f)
-        exhausted = stamina <= 0f
+        exhausted = StaminaRules.exhaustionState(stamina, exhausted)
         recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
         predictSpendUntil = simTime + PREDICTION_GRACE_SECONDS
         combo.cancel()
@@ -224,6 +226,7 @@ class Player {
         stamina = StaminaRules.MAX
         exhausted = false
         recoveryDelay = 0f
+        awaitingExhaustionAck = false
         groundSpeed = 0f
         sprintingNow = false
         awaitingDodgeAck = false
@@ -405,6 +408,7 @@ class Player {
             lastServerDodgeSerial = saved.dodgeSerial
             stamina = saved.stamina
             exhausted = saved.exhausted
+            awaitingExhaustionAck = false
             // Переподключились посреди уклонения — доигрываем остаток, как его видит сервер.
             if (saved.dodgeAge >= 0f && !saved.isDead) {
                 dodgeLeft = (StaminaRules.DODGE_SECONDS - saved.dodgeAge).coerceAtLeast(0f)
@@ -431,14 +435,36 @@ class Player {
         when {
             force || saved.stamina < stamina - 0.001f -> {
                 stamina = saved.stamina
-                exhausted = saved.exhausted
+                adoptServerExhaustion(saved)
             }
-            predicting -> if (saved.exhausted) exhausted = true
+            predicting -> if (saved.exhausted) {
+                exhausted = true
+                awaitingExhaustionAck = false
+            }
             kotlin.math.abs(saved.stamina - stamina) >= STAMINA_SYNC_EPSILON || saved.exhausted != exhausted -> {
                 stamina = saved.stamina
-                exhausted = saved.exhausted
+                adoptServerExhaustion(saved)
             }
         }
+    }
+
+    /**
+     * Одышка, предсказанная бегом, не снимается старым снимком с остатком 1–2 силы:
+     * сервер мог не успеть списать последний рывок перед остановкой. Ждём его
+     * подтверждения или восстановления до 30.
+     */
+    private fun adoptServerExhaustion(saved: PlayerSnapshot) {
+        if (saved.exhausted) {
+            awaitingExhaustionAck = false
+            exhausted = true
+            return
+        }
+        if (awaitingExhaustionAck && saved.stamina < StaminaRules.EXHAUSTION_CLEAR) {
+            exhausted = true
+            return
+        }
+        awaitingExhaustionAck = false
+        exhausted = false
     }
 
     private fun startRemoteDodge(saved: PlayerSnapshot) {
@@ -677,8 +703,10 @@ class Player {
         groundSpeed = kotlin.math.hypot(position.x-startX,position.z-startZ) / dt.coerceAtLeast(0.00001f)
         sprintingNow = !dodging && sprint && groundSpeed > MOVE_SPEED + StaminaRules.SPRINT_SPEED_THRESHOLD
         if (sprintingNow) {
+            val wasExhausted = exhausted
             stamina = (stamina - StaminaRules.SPRINT_DRAIN_PER_SECOND*dt).coerceAtLeast(0f)
-            exhausted = stamina <= 0f
+            exhausted = StaminaRules.exhaustionState(stamina, exhausted)
+            if (!wasExhausted && exhausted) awaitingExhaustionAck = true
             recoveryDelay = StaminaRules.RECOVERY_DELAY_SECONDS
             // An in-flight pose can still contain the pre-sprint stamina. Keep the
             // predicted spend until the server has had time to process recent poses.
@@ -688,7 +716,8 @@ class Player {
             if (recoveryDelay == 0f && onGround) {
                 val recovery = StaminaRules.recoveryPerSecond(groundSpeed < 0.1f)
                 stamina = (stamina + recovery*dt).coerceAtMost(StaminaRules.MAX)
-                if (stamina >= StaminaRules.EXHAUSTION_CLEAR) exhausted = false
+                exhausted = StaminaRules.exhaustionState(stamina, exhausted)
+                if (!exhausted) awaitingExhaustionAck = false
             }
         }
 
