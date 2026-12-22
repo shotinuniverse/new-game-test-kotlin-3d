@@ -1475,11 +1475,14 @@ class GameWindow(
 
     private fun drawBrassPlate(x: Float, y: Float, width: Float, height: Float) {
         val rim = 7f
-        Ui.rect(x, y, width, height, 0.46f, 0.34f, 0.17f, 0.97f)
-        Ui.frame(x, y, width, height, 0.74f, 0.58f, 0.30f, 0.98f, 2f)
-        Ui.frame(x + 2f, y + 2f, width - 4f, height - 4f, 0.30f, 0.22f, 0.11f, 0.95f, 1f)
-        Ui.rect(x + rim, y + rim, width - rim * 2f, height - rim * 2f, 0.055f, 0.045f, 0.035f, 0.94f)
-        Ui.frame(x + rim, y + rim, width - rim * 2f, height - rim * 2f, 0.58f, 0.44f, 0.23f, 0.94f, 1f)
+        val corner = 14f
+        Ui.roundedRect(x, y, width, height, 0.46f, 0.34f, 0.17f, 0.97f, corner)
+        Ui.roundedFrame(x, y, width, height, 0.74f, 0.58f, 0.30f, 0.98f, 2f, corner)
+        Ui.roundedFrame(x + 2f, y + 2f, width - 4f, height - 4f, 0.30f, 0.22f, 0.11f, 0.95f, 1f, corner - 2f)
+        Ui.roundedRect(x + rim, y + rim, width - rim * 2f, height - rim * 2f,
+            0.055f, 0.045f, 0.035f, 0.94f, (corner - rim).coerceAtLeast(0f))
+        Ui.roundedFrame(x + rim, y + rim, width - rim * 2f, height - rim * 2f,
+            0.58f, 0.44f, 0.23f, 0.94f, 1f, (corner - rim).coerceAtLeast(0f))
         val rivet = 5f
         val rivetY = kotlin.math.floor(y + (height - rivet) / 2f)
         Ui.rect(x + 2f, rivetY, rivet, rivet, 0.72f, 0.56f, 0.28f, 0.98f)
