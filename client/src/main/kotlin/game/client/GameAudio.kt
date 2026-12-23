@@ -52,7 +52,7 @@ internal object GameAudio {
     data class Mix(val active: Boolean = false, val walking: String? = null,
         val quiet: Boolean = false, val exhausted: Boolean = false,
         val night: Float = 0f, val leaves: Float = 0f, val npcSteps: Map<Int,Float> = emptyMap(),
-        val swimming: Boolean = false, val lake: Float = 0f)
+        val swimming: Boolean = false, val lake: Float = 0f, val rain: Float = 0f, val wind: Float = 0f)
     private val mix = AtomicReference(Mix())
     private val shots = ArrayBlockingQueue<Pair<String,Float>>(24)
     private val loops = mutableMapOf<String,Clip>()
@@ -62,7 +62,7 @@ internal object GameAudio {
     private val injury = InjuryVoiceCounter()
     private var pageTurns = 0
     private val loopedRecordings = setOf(
-        "wind.wav", "strong wind.wav", "swim.wav", "a sound near the lake.wav",
+        "wind.wav", "strong wind.wav", "rain.wav", "swim.wav", "a sound near the lake.wav",
     )
     private val recordingBoosts = mapOf("a sound near the lake.wav" to 12f)
     private val synthesizedFormat = AudioFormat(22050f, 16, 1, true, false)
@@ -133,7 +133,9 @@ internal object GameAudio {
             pool.values.forEach { it.stop() }
         val state = mix.get()
         val desired = if (!state.active) emptyMap() else buildMap {
-            put("wind.wav",0.15f)
+            put("wind.wav",0.10f + 0.18f*state.wind)
+            if (state.wind > 0.05f) put("strong wind.wav", 0.50f*state.wind)
+            if (state.rain > 0.02f) put("rain.wav", 0.52f*state.rain)
             if (state.leaves > 0f) put("rustling of leaves.wav",0.12f*state.leaves)
             if (state.night > 0f) put("twilight.wav",0.20f*state.night)
             if (state.exhausted) put("shortness.wav",0.75f)

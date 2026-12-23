@@ -92,6 +92,7 @@ class InventoryRenderTest {
             render("inventory-bag")
         } finally {
             Ui.dispose()
+            HeritagePeople.dispose()
             ObjModels.dispose()
             glBindFramebuffer(GL_FRAMEBUFFER, 0)
             glDeleteRenderbuffers(depth)

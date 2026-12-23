@@ -11,6 +11,9 @@ object ModelRenderer {
 
     fun totalHeight(): Float = BODY_HEIGHT
 
+    /** Height of the re-proportioned skeletal figure, used for the eye-level follow camera. */
+    fun visualHeight(): Float = 1.78f
+
     /**
      * Возвращает bounding box в локальных координатах модели.
      */

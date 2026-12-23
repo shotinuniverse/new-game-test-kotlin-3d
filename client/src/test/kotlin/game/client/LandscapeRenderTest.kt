@@ -102,6 +102,8 @@ class LandscapeRenderTest {
             return img
         }
         try {
+            SkyCycle.reset()
+            WeatherCycle.setForTest(rain = 0f, wind = 0.12f, cloud = 0.55f, driftX = 0f, driftY = 0f)
             val eye = Vector3f(0f,1.75f,-7f)
             val look = Vector3f(-6f,0.9f,-16f)
             val start = shot("shore",eye,look,5f)
@@ -179,7 +181,10 @@ class LandscapeRenderTest {
                 assertTrue(local.getRGB(x,y) != bars.getRGB(x,y), "Local player should have no overhead bar")
             }
         } finally {
+            SkyCycle.reset()
+            WeatherCycle.reset()
             Ui.dispose()
+            HeritagePeople.dispose()
             ObjModels.dispose()
             terrain.dispose()
             glfwDestroyWindow(win)

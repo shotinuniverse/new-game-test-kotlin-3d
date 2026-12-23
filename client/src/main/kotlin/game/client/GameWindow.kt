@@ -124,6 +124,7 @@ class GameWindow(
     private val offlineAdventure = AdventureState()
     private val battleFeedback = BattleFeedback()
     private val stepCadence = StepCadence()
+    private val doubleTapDodge = DoubleTapDodge()
     private var latestCombat = 0L
     private var offlineRespawn = 0
     private val offlineGuard = SwordGuard()
@@ -158,6 +159,7 @@ class GameWindow(
     private val adventure: AdventureSnapshot?
         get() = if (link == null) offlineAdventure.snapshot() else lastServerSnapshot?.adventure
     private val churchDoors = ChurchDoors()
+    private val guildDoors = GuildDoors()
     private var localBell = 0
     private var localLaboratory = Laboratory.UNSTARTED
     private val selfSnapshot get() = lastServerSnapshot?.let { frame ->
@@ -435,6 +437,10 @@ class GameWindow(
                         }
                     }
                 }
+                // Второе быстрое нажатие клавиши движения уклоняет туда же, куда она ведёт.
+                // Автоповтор удержания приходит как GLFW_REPEAT и парой не считается.
+                if (action == GLFW_PRESS && uiMode == UiMode.NONE &&
+                    doubleTapDodge.press(key, glfwGetTime())) requestDodge()
                 // Короткое нажатие прыжка запоминаем: если нажатие и отпускание пришли
                 // между кадрами (низкий FPS), прыжок не теряется
                 if (key == GLFW_KEY_SPACE && action == GLFW_PRESS) player.queueJump()
@@ -571,6 +577,10 @@ class GameWindow(
                 attackPressed = false
                 churchDoors.update(dt,churchDoors.near(player.position) ||
                     remotePlayers.values.any { churchDoors.near(it.position) })
+                for (i in WorldCollision.Building.entries.indices) {
+                    guildDoors.update(dt, i, guildDoors.near(i, player.position) ||
+                        remotePlayers.values.any { guildDoors.near(i, it.position) })
+                }
 
                 var recordedWalking: String? = null
                 var swimming = false
@@ -580,7 +590,7 @@ class GameWindow(
                     val wasInWater = WaterAudio.inWater(player.position.x, player.position.y, player.position.z)
                     val beforeStepX = player.position.x
                     val beforeStepZ = player.position.z
-                    player.update(dt, input, solids, churchDoors.passable)
+                    player.update(dt, input, solids, churchDoors.passable, guildDoors.blockingBoxes())
                     val moved = kotlin.math.hypot(player.position.x-beforeStepX,player.position.z-beforeStepZ)
                     val inWater = WaterAudio.inWater(player.position.x, player.position.y, player.position.z)
                     if (wasOnGround && !player.onGround && player.velocity.y > 0f && !inWater)
@@ -628,6 +638,7 @@ class GameWindow(
                 GameAudio.setMix(GameAudio.Mix(active = soundActive,
                     walking = recordedWalking, quiet = player.isCrouching, exhausted = player.exhausted,
                     night = 1f-daylight(), leaves = if (nearTrees) 1f else 0f,
+                    rain = WeatherCycle.rain, wind = WeatherCycle.wind,
                     swimming = swimming && WaterAudio.inWater(player.position.x, player.position.y, player.position.z),
                     lake = WaterAudio.lakeProximity(player.position.x, player.position.z),
                     npcSteps = residents.people.mapIndexedNotNull { index,npc ->
@@ -694,14 +705,17 @@ class GameWindow(
                 val target = if (mainMenu) Vector3f(-6f,0.9f,-16f) else
                     Vector3f(player.position.x, player.eyeHeight() - 0.27f * player.crouchAmount, player.position.z)
                 val cameraPos = if (mainMenu) Vector3f(0.32f*sin(now.toFloat()*0.16f),1.75f,-7f)
-                    else camera.eye(target, player.yaw)
+                    else camera.eye(target, player.yaw, dt)
 
                 MemoryStack.stackPush().use { stack ->
                     val width = stack.mallocInt(1)
                     val height = stack.mallocInt(1)
                     glfwGetFramebufferSize(window, width, height)
                     if (width[0] > 0 && height[0] > 0) {
-                        glViewport(0, 0, width[0], height[0])
+                        val frameW = width[0]
+                        val frameH = height[0]
+                        val cinematic = CinematicPost.begin(frameW, frameH)
+                        if (!cinematic) glViewport(0, 0, frameW, frameH)
                         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
 
                         val matrix = stack.mallocFloat(16)
@@ -719,7 +733,10 @@ class GameWindow(
                         )
                         glLoadMatrixf(viewMatrix.get(matrix))
 
-                        if (!mapOpen) drawScene(cameraPos, projection.mul(viewMatrix))
+                        val viewProjection = Matrix4f(projection).mul(viewMatrix)
+                        if (!mapOpen) drawScene(cameraPos, viewProjection, dt)
+                        if (cinematic) CinematicPost.finish(frameW, frameH, daylight(), now.toFloat(),
+                            if (mapOpen) null else viewProjection)
                         // Интерфейс рисуется до обмена буферов: после него кадр уже показан,
                         // и нарисованным там управлять нечем
                         glfwGetWindowSize(window, width, height)
@@ -736,6 +753,10 @@ class GameWindow(
                 terrain.dispose()
                 battleFeedback.dispose()
                 worldMap.dispose()
+                DynamicShadows.dispose()
+                CinematicPost.dispose()
+                HeritageTown.dispose()
+                HeritagePeople.dispose()
                 ObjModels.dispose()
                 Ui.dispose()
                 glfwDestroyWindow(window)
@@ -1252,9 +1273,13 @@ class GameWindow(
     private fun daylight(): Float = game.shared.WorldTime.daylight(
         worldTime + (System.nanoTime() - worldTimeReceived) / 1_000_000)
 
-    private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f) {
+    private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f, dt: Float = 1f / 60f) {
         val time = glfwGetTime().toFloat()
-        terrain.draw(cameraPos, time, viewProjection)
+        val worldMillis = worldTime + (System.nanoTime() - worldTimeReceived) / 1_000_000
+        SkyCycle.update(worldMillis)
+        WeatherCycle.update(worldMillis, dt)
+        val daylight = daylight()
+        terrain.draw(cameraPos, time, viewProjection, daylight = daylight)
         if (mainMenu) {
             terrain.drawWater(time, cameraPos)
             return
@@ -1262,7 +1287,7 @@ class GameWindow(
         glEnable(GL_FOG)
         CampRenderer.draw(time)
         LaboratoryRenderer.draw(labStage)
-        TownRenderer.draw(churchDoors.angle)
+        TownRenderer.draw(churchDoors.angle, cameraPos, daylight, guildDoors.angles())
         if (bellStage == BellQuest.SEARCH) TownRenderer.clapper(time)
         residents.draw(time, drawCivilians = player.position.z > -5f)
         glDisable(GL_FOG)
@@ -1279,10 +1304,25 @@ class GameWindow(
             glVertex3f(point.x, point.y, point.z)
         }
         glEnd()
-        val daylight = daylight()
         battleFeedback.draw(cameraPos, daylight)
         StreetLighting.draw(cameraPos, daylight, time)
+        WeatherRenderer.draw(cameraPos, time, WeatherCycle.rain, WeatherCycle.wind,
+            WeatherRenderer.isSheltered(player.position))
         battleFeedback.drawVeil(cameraPos, daylight)
+        DynamicShadows.render(
+            Vector3f(cameraPos.x, 3f, cameraPos.z),
+            Vector3f(SkyCycle.sunX, SkyCycle.sunY, SkyCycle.sunZ),
+            Vector3f(SkyCycle.moonX, SkyCycle.moonY, SkyCycle.moonZ),
+            SkyCycle.moonPhase, daylight, WeatherCycle.sunVisibility(),
+        ) {
+            TownRenderer.draw(churchDoors.angle, cameraPos, daylight, guildDoors.angles())
+            residents.draw(time, drawCivilians = player.position.z > -5f)
+            for (e in entities) e.drawBody()
+            for (e in serverCreeps.values) e.drawBody()
+            player.drawBody()
+            for (r in remotePlayers.values) r.drawBody()
+            terrain.draw(cameraPos, time, DynamicShadows.lightViewProjection, compileBudget = 0, daylight = daylight)
+        }
     }
 
     private fun drawUI(windowWidth: Int, windowHeight: Int) {
@@ -1302,10 +1342,6 @@ class GameWindow(
 
         val w = windowWidth.toFloat()
         val h = windowHeight.toFloat()
-        if (!mainMenu) {
-            val night = 1f - daylight()
-            Ui.rect(0f, 0f, w, h, 0.025f, 0.035f, 0.085f, night * 0.60f)
-        }
         if (detentionFade > 0f) {
             val alpha = minOf((4f - detentionFade) / 0.6f, detentionFade / 0.8f, 1f).coerceIn(0f, 1f)
             Ui.rect(0f, 0f, w, h, 0f, 0f, 0f, alpha)
@@ -1637,6 +1673,7 @@ class GameWindow(
 
     /** Показывает панель: курсор становится обычным, камера и физика замирают. */
     private fun openUi(mode: UiMode) {
+        doubleTapDodge.reset()
         uiMode = mode
         uiRects.clear()
         inventoryRows.clear()
@@ -1659,6 +1696,7 @@ class GameWindow(
     }
 
     private fun setMapOpen(open: Boolean) {
+        doubleTapDodge.reset()
         mapOpen = open
         mapDragging = false
         previousMouseX = null
@@ -1683,6 +1721,7 @@ class GameWindow(
     }
 
     private fun setPaused(paused: Boolean) {
+        doubleTapDodge.reset()
         previousMouseX = null
         isOverlayOpen = paused
         input = PlayerInput()
@@ -1697,6 +1736,7 @@ class GameWindow(
     }
 
     private fun closeUi() {
+        doubleTapDodge.reset()
         previousMouseX = null
         dressing.dragging = false
         uiMode = UiMode.NONE

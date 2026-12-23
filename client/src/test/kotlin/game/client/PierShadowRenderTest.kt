@@ -58,6 +58,7 @@ class PierShadowRenderTest {
             }
         } finally {
             terrain.dispose()
+            HeritagePeople.dispose()
             glfwDestroyWindow(window)
             glfwTerminate()
         }
