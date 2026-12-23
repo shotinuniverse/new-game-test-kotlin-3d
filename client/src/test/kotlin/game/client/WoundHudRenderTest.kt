@@ -17,15 +17,15 @@ class WoundHudRenderTest {
         assumeTrue(!GraphicsEnvironment.isHeadless())
         check(glfwInit())
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE)
-        val window = glfwCreateWindow(100, 50, "bleeding icons", 0, 0)
+        val window = glfwCreateWindow(120, 60, "bleeding icons", 0, 0)
         check(window != 0L)
         glfwMakeContextCurrent(window)
         GL.createCapabilities()
         try {
-            glViewport(0, 0, 100, 50)
+            glViewport(0, 0, 120, 60)
             glMatrixMode(GL_PROJECTION)
             glLoadIdentity()
-            glOrtho(0.0, 100.0, 50.0, 0.0, -1.0, 1.0)
+            glOrtho(0.0, 120.0, 60.0, 0.0, -1.0, 1.0)
             glMatrixMode(GL_MODELVIEW)
             glLoadIdentity()
             glClearColor(0.1f, 0.1f, 0.1f, 1f)
@@ -34,15 +34,15 @@ class WoundHudRenderTest {
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             for ((index, key) in listOf("bleeding-arm", "bleeding-leg").withIndex()) {
                 val image = ImageIO.read(File("../server/src/main/resources/static-images/$key.png"))
-                Ui.icon(key, image, "", 5f + index * 50f, 5f, 40f)
+                Ui.icon(key, image, "", 5f + index * 60f, 5f, 50f)
             }
             glFinish()
-            val pixels = BufferUtils.createByteBuffer(100 * 50 * 4)
-            glReadPixels(0, 0, 100, 50, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+            val pixels = BufferUtils.createByteBuffer(120 * 60 * 4)
+            glReadPixels(0, 0, 120, 60, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
             for (index in 0..1) {
                 var redPixels = 0
-                for (y in 0 until 50) for (x in (index * 50) until (index * 50 + 50)) {
-                    val offset = (y * 100 + x) * 4
+                for (y in 0 until 60) for (x in (index * 60) until (index * 60 + 60)) {
+                    val offset = (y * 120 + x) * 4
                     val red = pixels.get(offset).toInt() and 255
                     val green = pixels.get(offset + 1).toInt() and 255
                     val blue = pixels.get(offset + 2).toInt() and 255
