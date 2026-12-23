@@ -27,6 +27,7 @@ dependencies {
         runtimeOnly("org.lwjgl:$it::$natives")
     }
     implementation("org.joml:joml:1.10.8")
+    implementation("com.google.code.gson:gson:2.11.0")
     testImplementation(kotlin("test"))
 }
 
