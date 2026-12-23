@@ -60,7 +60,10 @@ class SkeletalModel {
 
     fun draw(drawRightHand: (() -> Unit)? = null) {
         glPushMatrix()
-        glScalef(1f, 1.22f, 1f)
+        // Real human proportions: about 1.78 m tall, 46 cm shoulders, 15.5 cm head width.
+        // The old 1.22 uniform stretch made a 1.4 m figurine with an oversized head.
+        glTranslatef(0f, -0.047f, 0f)
+        glScalef(0.93f, 1.58f, 0.94f)
         drawBone(root, drawRightHand)
         glPopMatrix()
     }

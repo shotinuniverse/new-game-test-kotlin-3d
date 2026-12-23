@@ -264,7 +264,7 @@ class Player {
     private var remoteSwingSoundDue = false
     private var jumpQueued = false
 
-    fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
+    fun eyeHeight() = position.y + ModelRenderer.visualHeight() - 0.18f
     fun isOnGround() = onGround
 
     /**
@@ -660,10 +660,13 @@ class Player {
         return result
     }
 
-    fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>, churchOpen: Boolean = true) {
+    fun update(
+        dt: Float, input: PlayerInput, interactables: List<InteractableObject>, churchOpen: Boolean = true,
+        extraClosed: List<CollisionBox> = emptyList(),
+    ) {
         simTime += dt
         val wasAirborne = !onGround && velocity.y < -2f
-        val allSolids = interactables.map { it.collisionBox } + sceneryBoxes +
+        val allSolids = interactables.map { it.collisionBox } + sceneryBoxes + extraClosed +
             if (churchOpen) emptyList() else listOf(ChurchDoors.closedBox)
         val modelBB = ModelRenderer.getBoundingBox()
 
@@ -1120,7 +1123,9 @@ class Player {
     }
 
     internal fun locomotionState(): SkeletalAnimator.State {
-        val moving = if (remote) remoteMotion > 0f else groundSpeed > 0.05f
+        // Ignore millimetre-per-frame scrape against a collider: it used to flip WALK/IDLE
+        // every other frame and made the skeleton visibly twitch while sliding on a trunk.
+        val moving = if (remote) remoteMotion > 0f else groundSpeed > 0.30f
         val rising = if (remote) remoteVertical > 0f else !onGround && velocity.y >= 0f
         val falling = if (remote) remoteVertical < 0f else !onGround && velocity.y < 0f
         return when {

@@ -2,37 +2,96 @@ varying vec3 ray;
 float cloud(vec2 p) {
     return layers(p+vec2(0.46,-0.27)*field(p*0.4+time*0.045));
 }
+// Slow ambient drift for test frames and Wind-driven advection accumulated by WeatherCycle.
+// Wind is never multiplied by absolute time here: a gust changes the speed of the clouds that
+// are already in the sky instead of jumping to another point of the noise field.
+vec2 cloudUv(vec2 p) {
+    return p*2.2 + vec2(17.1,5.4) - time*vec2(0.047,0.013) - cloudDrift;
+}
 void main() {
     vec3 v = normalize(ray);
-    float d = length(v-normalize(sun));
+    vec3 sunAxis = normalize(sunDir);
+    float d = length(v-sunAxis);
     vec3 color = air(v);
-    // Paired circles and engraved divisions like a brass measuring instrument.
-    vec3 axis = normalize(sun);
-    vec3 right = normalize(cross(axis,vec3(0.0,1.0,0.0)));
-    vec3 up = cross(right,axis);
-    if (d < 0.23) {
-        float a = atan(dot(v,up),dot(v,right));
-        float noise = field(v.xy*290.0);
-        float radius = d+0.0015*(noise-0.5);
-        vec3 brass = vec3(1.0,0.76,0.39);
-        color += brass*(0.35*exp(-radius*12.0)+0.41*exp(-abs(radius-0.049)*65.0))*
-            (1.0-smoothstep(0.13,0.23,d));
-        color = mix(vec3(1.0,0.956,0.741),color,smoothstep(0.046,0.049,radius));
-        vec2 dial = vec2(dot(v,right),dot(v,up));
-        float pair = abs(length(vec2(abs(dial.x)-0.027,dial.y))-0.068);
-        float scale = pow(max(0.0,cos(48.0*a)),8.0)*exp(-abs(radius-0.11)*190.0);
-        color += brass*(0.69*exp(-pair*730.0)+0.47*exp(-abs(radius-0.106)*900.0)+scale*0.55);
-    }
+    float day = smoothstep(0.055,0.78,daylight);
+    float sunClear = sunVisibility();
+
+    float density = 0.0;
+    float cover = 0.0;
     if(v.y > 0.035) {
-        vec2 p = v.xz/(v.y+0.04)*2.2 + vec2(17.1-time*0.047,5.4-time*0.013);
-        float density = cloud(p);
-        float opacity = smoothstep(0.31,0.57,density)*smoothstep(0.025,0.19,v.y);
-        float light = clamp(0.56+2.5*(density-cloud(p+sun.xz*0.19))-0.85*(density-0.55),0.0,1.0);
-        vec3 vapor = mix(vec3(0.077,0.131,0.15),vec3(0.56,0.61,0.595),light);
-        vapor += vec3(0.52,0.33,0.12)*exp(-4.0*d)*light;
-        color = mix(color,vapor,opacity*(0.08+0.88*smoothstep(0.055,0.255,d)));
+        density = cloud(cloudUv(v.xz/(v.y+0.04)));
+        float lo = mix(0.66,0.23,cloudiness);
+        cover = smoothstep(lo,lo+0.25,density)*smoothstep(0.025,0.19,v.y);
+        cover *= smoothstep(0.0,0.32,cloudiness);
+        cover *= mix(0.88,1.0,smoothstep(0.25,0.95,cloudiness));
+        // As the deck thickens its gaps close, until a rainy sky is completely overcast.
+        cover = max(cover,smoothstep(0.72,0.99,cloudiness));
     }
-    // Two continuous ridgelines sampled on a circle to avoid a seam at north.
+    // Sample the same cloud field where the sun sits; the procedural deck itself wraps the
+    // disc. This attenuation also removes the remaining halo through thinner gaps.
+    float localSunCover = 0.0;
+    if(sunAxis.y > 0.035) {
+        float sd = cloud(cloudUv(sunAxis.xz/(sunAxis.y+0.04)));
+        float slo = mix(0.66,0.23,cloudiness);
+        localSunCover = smoothstep(slo,slo+0.25,sd)*smoothstep(0.025,0.19,sunAxis.y);
+        localSunCover *= smoothstep(0.0,0.32,cloudiness);
+        localSunCover *= mix(0.88,1.0,smoothstep(0.25,0.95,cloudiness));
+        localSunCover = max(localSunCover,smoothstep(0.72,0.99,cloudiness));
+    }
+    float sunVis = sunClear*(1.0-0.94*localSunCover);
+    float sunDisc = smoothstep(0.01,0.40,daylight)*sunVis;
+
+    // Natural solar disc with limb darkening and a soft atmospheric halo. The halo has no
+    // angular cutoff: an exp() tail fades smoothly instead of drawing a second ring in the sky.
+    float disc = smoothstep(0.030,0.022,d);
+    float limb = 1.0-0.30*smoothstep(0.0,0.028,d);
+    color += vec3(1.0,0.84,0.59)*sunDisc*
+        (disc*limb*4.4+0.34*exp(-d*19.0)+0.075*exp(-d*4.8));
+
+    // Moon with a real terminator: phase 0 = new, 0.25/0.75 = half crescents,
+    // 0.5 = full. The terminator is the projected ellipse x = cos(2πphase)·√(1-y²).
+    vec3 mAxis = normalize(moonDir);
+    float md = length(v-mAxis);
+    float moonUp = smoothstep(-0.02,0.08,mAxis.y);
+    float moonClear = (1.0-smoothstep(0.58,0.95,cloudiness))*(1.0-smoothstep(0.25,0.75,rainAmount));
+    float moonVis = mix(1.0,0.12,smoothstep(0.2,0.9,daylight))*moonClear;
+    if(md < 0.09 && moonUp > 0.001) {
+        vec3 mRight = normalize(cross(mAxis,vec3(0.0,1.0,0.0)));
+        vec3 mUp = cross(mRight,mAxis);
+        vec2 q = vec2(dot(v-mAxis,mRight),dot(v-mAxis,mUp))/0.029;
+        float r2 = dot(q,q);
+        float disk = 1.0-smoothstep(0.90,1.0,r2);
+        float cosA = cos(moonPhase*6.2831853);
+        float term = sqrt(max(0.0,1.0-q.y*q.y))*cosA;
+        float lit = moonPhase <= 0.5
+            ? smoothstep(term-0.05,term+0.05,q.x)
+            : 1.0-smoothstep(term-0.05,term+0.05,q.x);
+        float maria = field(q*4.0+vec2(2.3,1.1));
+        vec3 rock = mix(vec3(0.58,0.63,0.72),vec3(0.93,0.95,1.0),0.55+0.45*maria);
+        float glow = exp(-md*24.0)*0.15+exp(-md*8.0)*0.030;
+        color += rock*lit*disk*1.75*moonUp*moonVis;
+        color += rock*(1.0-lit)*disk*0.035*moonUp*moonVis;
+        color += vec3(0.56,0.68,0.90)*glow*moonUp*moonVis;
+    }
+
+    if(v.y > 0.035) {
+        vec2 uv = cloudUv(v.xz/(v.y+0.04));
+        float light = clamp(0.52+2.6*(density-cloud(uv+sunAxis.xz*0.19))-0.75*(density-0.55),0.0,1.0);
+        light *= mix(1.0,0.68,smoothstep(0.4,1.0,cloudiness));
+        vec3 shade = mix(vec3(0.030,0.043,0.070),vec3(0.225,0.29,0.38),day);
+        vec3 lit = mix(vec3(0.27,0.34,0.44),vec3(0.86,0.915,0.94),day);
+        shade = mix(shade,shade*vec3(0.72,0.76,0.83),smoothstep(0.15,0.9,rainAmount));
+        lit = mix(lit,lit*vec3(0.66,0.71,0.79),smoothstep(0.15,0.9,rainAmount));
+        vec3 vapor = mix(shade,lit,light);
+        // A thick deck scatters more uniformly, flattening its cold underbelly.
+        float grey = dot(vapor,vec3(0.25,0.55,0.2));
+        vapor = mix(vapor,grey*vec3(0.92,0.97,1.04),0.35*smoothstep(0.65,1.0,cloudiness));
+        vapor += vec3(0.58,0.36,0.14)*exp(-4.0*d)*light*sunVis*(0.30+0.70*day);
+        color = mix(color,vapor,cover);
+    }
+
+    // Two continuous ridgelines sampled on a circle to avoid a seam at north. They are fixed
+    // in world azimuth and do not follow the sun.
     if(v.y < 0.29) {
         vec2 az = normalize(v.xz);
         for(int i=0;i<2;i++) {
@@ -42,18 +101,27 @@ void main() {
             if(v.y < ridge) {
                 float rock = layers(uv*5.0+v.y*vec2(13.0,36.0));
                 float snow = smoothstep(0.145,0.162,v.y+0.067*(rock-0.5));
-                vec3 face = mix(vec3(0.16,0.17,0.235),vec3(0.07,0.095,0.143),k)+0.135*rock;
-                face = mix(face,vec3(0.49,0.455,0.45),snow);
-                color = mix(vec3(0.465,0.427,0.43),face,smoothstep(-0.04,0.16,v.y));
-                color += vec3(0.35,0.15,0.052)*exp(-4.0*d);
+                vec3 faceDay = mix(vec3(0.28,0.33,0.41),vec3(0.16,0.21,0.30),k)+0.15*rock;
+                vec3 faceNight = mix(vec3(0.075,0.085,0.13),vec3(0.035,0.045,0.075),k)+0.05*rock;
+                vec3 face = mix(faceNight,faceDay,day);
+                vec3 snowColor = mix(vec3(0.26,0.29,0.36),vec3(0.69,0.72,0.76),day);
+                face = mix(face,snowColor,snow);
+                color = mix(mix(vec3(0.055,0.075,0.12),vec3(0.54,0.63,0.70),day),face,
+                    smoothstep(-0.04,0.16,v.y));
+                color += vec3(0.35,0.15,0.052)*exp(-4.0*d)*sunClear*day;
             }
         }
     }
-    // Copper academy dome, colonnades and smoking brick works along the ridge.
-    if (dot(v,axis)>0.43 && v.y<0.55) {
-        vec2 p = vec2(dot(normalize(v.xz),right.xz),v.y);
+
+    // The distant academy and brick works are painted on a fixed world azimuth. The old
+    // code built this basis from sunDir, which made whole streets slide across the horizon
+    // whenever the sun moved. Now only their lighting reacts to the sun.
+    vec3 skyAxis = normalize(vec3(-0.38,0.0,-0.925));
+    vec3 skyRight = normalize(cross(skyAxis,vec3(0.0,1.0,0.0)));
+    if(dot(v,skyAxis) > 0.43 && v.y < 0.55) {
+        vec2 p = vec2(dot(normalize(v.xz),skyRight.xz),v.y);
         float x = abs(p.x+0.325);
-        float roof = 0.131 + 0.024*field(vec2(floor(p.x*37.0),2.0));
+        float roof = 0.131+0.024*field(vec2(floor(p.x*37.0),2.0));
         float wing = abs(x-0.115);
         if(x<0.183) roof = 0.188+max(0.0,0.027-wing*0.5);
         if(x<0.078) roof = 0.23;
@@ -75,8 +143,8 @@ void main() {
                 float eddy = layers(vec2(dx*17.0-time*0.33,rise*28.0-time*0.085));
                 float trail = rise-0.154*sqrt(t)-0.035*(eddy-0.48);
                 float plume = 1.0-smoothstep(0.0,0.014+t*0.24,abs(trail));
-                color = mix(color,vec3(0.105,0.125,0.124),plume*eddy*
-                    (1.0-smoothstep(0.0,0.36,t))*smoothstep(-0.025,0.0,dx));
+                color = mix(color,mix(vec3(0.06,0.075,0.095),vec3(0.16,0.18,0.20),day),
+                    plume*eddy*(1.0-smoothstep(0.0,0.36,t))*smoothstep(-0.025,0.0,dx));
             }
         }
         if(p.y<roof) {
@@ -97,9 +165,11 @@ void main() {
                        abs(fract(p.y*42.0)-0.55)<0.22) {
                 stone += vec3(0.92,0.5,0.17)*field(floor(p*vec2(61.0,42.0)));
             }
-            vec3 smog = vec3(0.337,0.409,0.409)+vec3(0.17,0.104,0.035)*exp(-4.0*d);
-            stone = mix(smog,stone,smoothstep(0.012,0.249,p.y));
-            color = mix(color,stone,smoothstep(0.445,0.64,dot(v,axis)));
+            vec3 smog = mix(vec3(0.13,0.16,0.21),vec3(0.43,0.49,0.53),day)
+                +vec3(0.17,0.104,0.035)*exp(-4.0*d)*sunClear*day;
+            stone = mix(smog,stone* mix(vec3(0.72,0.80,0.95),vec3(1.22,1.12,0.96),day),
+                smoothstep(0.012,0.249,p.y));
+            color = mix(color,stone,smoothstep(0.445,0.64,dot(v,skyAxis)));
         }
     }
     float soot = 1.0-smoothstep(13.0,29.0,length((camera.xz-vec2(0.0,37.0))*vec2(0.85,1.0)));

@@ -86,7 +86,7 @@ internal class InventoryPanel {
         glDisable(GL_BLEND)
         glPushMatrix()
         glTranslatef(550f,497f,0f)
-        glScalef(243f,-243f,0.65f)
+        glScalef(198f,-198f,0.65f)
         glRotatef(angle,0f,1f,0f)
         player.preview()
         glPopMatrix()

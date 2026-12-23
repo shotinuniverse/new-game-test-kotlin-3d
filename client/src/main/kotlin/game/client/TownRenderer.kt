@@ -126,7 +126,38 @@ internal object TownRenderer {
         glPopMatrix()
     }
 
+    /**
+     * Only the moving parts of the chapel live here. The domed shell, pews, altar, stained
+     * glass and lights are authored in Blender and arrive through HeritageTown.
+     */
     private fun church(angle: Float) {
+        for (s in listOf(-1f, 1f)) {
+            glPushMatrix()
+            glTranslatef(s, 0f, -2.08f)
+            glRotatef(s * angle, 0f, 1f, 0f)
+            for (i in 0..4) box(-s * (0.1f + 0.2f * i), 0f, 0f, 0.199f, 2.6f, 0.118f,
+                if (i % 2 == 0) 0x502B21 else 0x42231D)
+            for (y in listOf(0.25f, 1.3f, 2.32f)) {
+                box(-s * 0.5f, y, 0f, 0.97f, 0.096f, 0.15f, 0x201E21)
+                for (i in 1..4) box(-s * i * 0.2f, y + 0.025f, 0f, 0.045f, 0.045f, 0.17f, 0xAF824A)
+            }
+            box(-s * 0.86f, 0.98f, 0f, 0.07f, 0.23f, 0.25f, 0xD8A555)
+            glPopMatrix()
+        }
+        // Отец Матвей у алтаря по-прежнему рисуется анимируемым персонажем жителей.
+        glPushMatrix()
+        glTranslatef(0f, 0.04f, 1f)
+        glRotatef(180f, 0f, 1f, 0f)
+        Residents.drawPerson(1)
+        box(0f, 0.12f, 0f, 0.37f, 0.72f, 0.28f, 0x191721)
+        for (s in listOf(-1f, 1f)) box(s * 0.087f, 0.24f, 0.153f, 0.053f, 0.86f, 0.025f, 0xB28A4F)
+        box(0f, 0.86f, 0.17f, 0.02f, 0.15f, 0.025f, 0xFFCC70)
+        box(0f, 0.95f, 0.17f, 0.095f, 0.02f, 0.025f, 0xFFCC70)
+        glPopMatrix()
+    }
+
+    /** The old procedural chapel is kept for reference only; it is not drawn any more. */
+    private fun legacyChurch(angle: Float) {
         for (wall in WorldCollision.chapelWalls)
             box(wall.x,wall.y,wall.z-51f,wall.width,wall.height,wall.depth,0x544F50)
         spire(0f,2.6f,-0.62f,3.1f,8.1f,5.6f)
@@ -202,68 +233,82 @@ internal object TownRenderer {
         glPopMatrix()
     }
 
-    fun draw(doorAngle: Float = 0f) {
-        for (building in WorldCollision.Building.entries) drawBuilding(building)
-        for (side in listOf(-1f,1f)) {
-            val x = side*4.4f
-            box(x,0f,40.8f,0.25f,0.48f,0.25f,0x393238)
-            box(x,0.47f,40.8f,0.1f,2.48f,0.1f,0x211C22)
-            box(x,2.9f,40.8f,0.46f,0.12f,0.46f,0x403132)
-            box(x,3f,40.8f,0.32f,0.54f,0.32f,0xFFCA74)
-            spire(x,3.54f,40.8f,0.42f,0.2f,0.43f)
-        }
+    /**
+     * @param camera where the street is seen from; local lights are picked around this point.
+     * @param daylight 1 during the day and 0 at night (see game.shared.WorldTime).
+     */
+    fun draw(
+        doorAngle: Float = 0f, camera: org.joml.Vector3f = org.joml.Vector3f(0f, 2f, 25f), daylight: Float = 0.5f,
+        guildDoorAngles: FloatArray = floatArrayOf(0f, 0f),
+    ) {
+        // High-street houses, workshops and both guild halls: authored in Blender, exported as OBJ.
+        // The lit pass uses local gas-lamp lights; emissive window glass is drawn by the same asset.
+        UrbanLighting.begin(camera, daylight, (System.nanoTime() / 1_000_000_000.0).toFloat())
+        HeritageTown.draw()
+        UrbanLighting.end()
+        drawGuildDoors(guildDoorAngles)
+        drawGuildSigns()
+        // The chapel interior and its animated doors still use the old renderer until the
+        // Blender chapel replacement lands. It keeps the old weathered texture.
         Weathering.begin()
-        for ((index, house) in WorldCollision.town.withIndex()) {
-            val h = house.height
-            val w = house.width
-            val d = house.depth
-            glPushMatrix()
-            glTranslatef(house.x,0f,house.z)
-            if (house.name == "Церковь") {
-                church(doorAngle)
+        glPushMatrix()
+        glTranslatef(0f, 0f, 51f)
+        church(doorAngle)
+        glPopMatrix()
+        Weathering.end()
+    }
+
+    /** Two carved Blender door leaves per guild hall; hinges sit on the portal jambs. */
+    private fun drawGuildDoors(angles: FloatArray) {
+        glPushAttrib(GL_ENABLE_BIT or GL_DEPTH_BUFFER_BIT or GL_CURRENT_BIT or GL_LIGHTING_BIT)
+        glDisable(GL_LIGHTING)
+        glDisable(GL_TEXTURE_2D)
+        glDisable(GL_FOG)
+        for ((index, building) in WorldCollision.Building.entries.withIndex()) {
+            val angle = angles.getOrElse(index) { 0f }
+            for (side in listOf(-1, 1)) {
+                glPushMatrix()
+                glTranslatef(building.x + side * 1.30f, 0.015f, 39.955f)
+                glRotatef(side * angle, 0f, 1f, 0f)
+                if (side < 0) glScalef(-1f, 1f, 1f)
+                HeritagePeople.drawSpecial("guilddoor")
                 glPopMatrix()
-                continue
             }
-            val plaster = when (index%3) {
-                0 -> 0x604B44
-                1 -> 0x504F51
-                else -> 0x665D54
-            }
-            val walls = WorldCollision.homes[house]
-            if (walls == null) box(0f,-0.5f,0f,w,h+0.5f,d,plaster)
-            else {
-                for (wall in walls) box(wall.x-house.x,wall.y,wall.z-house.z,wall.width,wall.height,wall.depth,plaster)
-                box(0f,0f,0f,w,0.025f,d,0x47332A)
-                box(0f,2f,0f,0.28f,0.36f,0.28f,0xFFC679)
-                box(0f,0f,-1.45f,2.8f,0.84f,0.55f,0x412B23)
-            }
-            box(0f,h-0.2f,0f,w+0.28f,0.22f,d+0.28f,0x827362)
-            for (side in 0..3) {
-                val width = if (side%2==0) w else d
-                val front = -(if (side%2==0) d else w)/2f
-                spire(width/2-0.1f,0f,front+0.1f,0.34f,h+0.45f,1.1f)
-                for (floor in 0 until (if (h>4f) 2 else 1)) {
-                    for (column in -1..1) {
-                        val x = column*width*0.31f
-                        val y = 0.78f+floor*2.3f
-                        if (column==0 && floor==0 && side == (if (walls == null) 0 else 2)) {
-                            if (walls == null) lancet(0f,0f,front-0.06f,1f,2.05f,0x312322)
-                            else {
-                                box(0f,2.4f,front-0.1f,1.82f,0.18f,0.3f,0x89725A)
-                                for (s in listOf(-1f,1f)) box(s*0.83f,0f,front-0.1f,0.16f,2.4f,0.19f,0x372626)
-                            }
-                            continue
-                        }
-                        val glass = if ((index+column+floor+side)%3==0) 0xE69E52 else 0x283136
-                        lancet(x,y,front-0.04f,0.56f,1.18f,glass)
-                    }
-                }
-                glRotatef(90f,0f,1f,0f)
-            }
-            spire(0f,h,0f,w*0.94f,0.2f,2.85f)
-            box(w*0.29f,h,0.48f,0.52f,2.35f,0.51f,0x473835)
+        }
+        glPopAttrib()
+    }
+
+    /** Ink lettering on the Blender-built fascia boards; the boards themselves come from town.obj. */
+    private fun drawGuildSigns() {
+        glPushAttrib(GL_ENABLE_BIT or GL_COLOR_BUFFER_BIT or GL_CURRENT_BIT or GL_DEPTH_BUFFER_BIT)
+        glDisable(GL_LIGHTING)
+        glDisable(GL_FOG)
+        glDisable(GL_TEXTURE_2D)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glEnable(GL_ALPHA_TEST)
+        glAlphaFunc(GL_GREATER, 0.12f)
+        glDepthMask(false)
+        for (building in WorldCollision.Building.entries) {
+            val title = building.title.uppercase()
+            val worldPerPixel = 0.016f
+            val basePx = 36f
+            val fit = minOf(
+                3.32f / (Ui.textWidth(title, basePx) * worldPerPixel),
+                0.43f / (Ui.textHeight(basePx) * worldPerPixel),
+            )
+            val px = basePx * fit
+            val textHeight = Ui.textHeight(px) * worldPerPixel
+            // Centre the lettering inside the carved fascia so neither long guild name
+            // ("ЛАБОРАТОРИЯ") spills off the board or touches the cornice.
+            val boardCentreY = 4.075f
+            glPushMatrix()
+            glTranslatef(building.x, boardCentreY + textHeight / 2f, 39.70f)
+            glScalef(-worldPerPixel, -worldPerPixel, worldPerPixel)
+            Ui.text(title, -Ui.textWidth(title, px) / 2f, 0f, px, 1f, 0.86f, 0.58f)
             glPopMatrix()
         }
-        Weathering.end()
+        glDepthMask(true)
+        glPopAttrib()
     }
 }
