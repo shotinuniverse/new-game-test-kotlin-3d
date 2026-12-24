@@ -13,25 +13,13 @@ internal class LandscapeShaders {
     private val programs = mutableMapOf<String, Int>()
     private var lookup = 0
 
-    fun use(name: String, time: Float, camera: Vector3f, daylight: Float = 1f) {
-        if (DynamicShadows.casting && DynamicShadows.depthProgram != 0) {
-            glUseProgram(DynamicShadows.depthProgram)
-            return
-        }
+    fun use(name: String, time: Float, camera: Vector3f) {
         if (lookup == 0) lookup = makeLookup()
         glBindTexture(GL_TEXTURE_2D, lookup)
         val program = programs.getOrPut(name) { link(name) }
         glUseProgram(program)
         glUniform1f(glGetUniformLocation(program, "time"), time)
         glUniform3f(glGetUniformLocation(program, "camera"), camera.x, camera.y, camera.z)
-        glUniform1f(glGetUniformLocation(program, "daylight"), daylight)
-        glUniform3f(glGetUniformLocation(program, "sunDir"), SkyCycle.sunX, SkyCycle.sunY, SkyCycle.sunZ)
-        glUniform3f(glGetUniformLocation(program, "moonDir"), SkyCycle.moonX, SkyCycle.moonY, SkyCycle.moonZ)
-        glUniform1f(glGetUniformLocation(program, "moonPhase"), SkyCycle.moonPhase)
-        glUniform1f(glGetUniformLocation(program, "windAmount"), WeatherCycle.wind)
-        glUniform1f(glGetUniformLocation(program, "rainAmount"), WeatherCycle.rain)
-        glUniform1f(glGetUniformLocation(program, "cloudiness"), WeatherCycle.cloud)
-        glUniform2f(glGetUniformLocation(program, "cloudDrift"), WeatherCycle.cloudDriftX, WeatherCycle.cloudDriftY)
     }
 
     fun end() {

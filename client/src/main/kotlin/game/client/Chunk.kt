@@ -30,8 +30,8 @@ internal class TerrainChunks {
     private var horizon = 0
     private val shaders = LandscapeShaders()
 
-    fun draw(camera: Vector3f, time: Float, viewProjection: Matrix4f, compileBudget: Int = 2, daylight: Float = 1f) {
-        shaders.use("land",time,camera,daylight)
+    fun draw(camera: Vector3f, time: Float, viewProjection: Matrix4f, compileBudget: Int = 2) {
+        shaders.use("land",time,camera)
         glTexCoord2f(0f,0f)
         if (horizon == 0) {
             horizon = glGenLists(1)
@@ -85,20 +85,18 @@ internal class TerrainChunks {
             }
             glEnd()
         }
-        if (!DynamicShadows.casting) {
-            glCallList(horizon)
-            // Let the depth buffer reject pixels hidden by the ground and canopies.
-            shaders.use("sky",time,camera,daylight)
-            glPushAttrib(GL_DEPTH_BUFFER_BIT)
-            glDepthFunc(GL_LEQUAL)
-            glDepthMask(false)
-            glBegin(GL_QUADS)
-            glVertex3f(-1f,-1f,1f); glVertex3f(1f,-1f,1f)
-            glVertex3f(1f,1f,1f); glVertex3f(-1f,1f,1f)
-            glEnd()
-            glPopAttrib()
-            shaders.end()
-        }
+        glCallList(horizon)
+        // Let the depth buffer reject pixels hidden by the ground and canopies.
+        shaders.use("sky",time,camera)
+        glPushAttrib(GL_DEPTH_BUFFER_BIT)
+        glDepthFunc(GL_LEQUAL)
+        glDepthMask(false)
+        glBegin(GL_QUADS)
+        glVertex3f(-1f,-1f,1f); glVertex3f(1f,-1f,1f)
+        glVertex3f(1f,1f,1f); glVertex3f(-1f,1f,1f)
+        glEnd()
+        glPopAttrib()
+        shaders.end()
         // Настил должен быть в буфере глубины до теней и ног персонажей.
         // Раньше он рисовался в drawWater уже после актёров: тень писала глубину
         // над досками и оставляла под героем квадратный «провал» с фоном.

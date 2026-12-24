@@ -138,7 +138,6 @@ class CharacterPanelRenderTest {
             assertTrue(buttons.isEmpty())
         } finally {
             Ui.dispose()
-            HeritagePeople.dispose()
             glfwDestroyWindow(window)
             glfwTerminate()
         }

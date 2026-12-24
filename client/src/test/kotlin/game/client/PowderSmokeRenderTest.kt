@@ -183,7 +183,6 @@ class PowderSmokeRenderTest {
         many.dispose()
         } finally {
             terrain.dispose()
-            HeritagePeople.dispose()
             glfwDestroyWindow(window)
             glfwTerminate()
         }

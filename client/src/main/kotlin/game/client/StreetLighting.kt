@@ -8,19 +8,22 @@ import kotlin.math.*
 
 /** Brass and iron street lamps. Glows retain depth testing against buildings. */
 internal object StreetLighting {
-    // Kept clear of the Blender high-street facades: earlier positions at ±5 fell inside the
-    // wider townhouses, hiding the lanterns and leaving the street without its pools of light.
-    internal val posts = listOf(
-        -3.5f to 19.0f, 3.4f to 22.4f, -3.5f to 26.4f, 3.5f to 33.6f, -3.45f to 36.8f,
-        -4.4f to 40.8f, 4.4f to 40.8f,
-    )
+    private val posts = listOf(-5f to 4f, 5f to 13f, -5f to 22f, 5f to 31f, -5f to 36f)
 
     fun draw(camera: Vector3f, daylight: Float, time: Float) {
         val brightness = ((0.75f - daylight) / 0.55f).coerceIn(0f, 1f)
         glPushAttrib(GL_ENABLE_BIT or GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT or GL_CURRENT_BIT)
         glDisable(GL_TEXTURE_2D)
-        // The ornate cast-iron bodies, glass lanterns and finials are part of the Blender mesh
-        // (HeritageTown). This pass only adds the additive halos and warm wet-pavement pools.
+        for ((x,z) in posts) {
+            val ground = Terrain.walkingHeight(x,z)
+            box(x,ground,z,0.32f,0.16f,0.32f,0x433C32)
+            box(x,ground+0.16f,z,0.09f,2.5f,0.09f,0x363731)
+            box(x,ground+2.5f,z,0.38f,0.07f,0.38f,0x6E5738)
+            box(x,ground+2.57f,z,0.25f,0.36f,0.25f,if (brightness > 0.1f) 0xE8AC55 else 0x534B3D)
+            box(x,ground+2.93f,z,0.40f,0.10f,0.40f,0x514531)
+            for (sideX in listOf(-1,1)) for (sideZ in listOf(-1,1))
+                box(x+sideX*0.15f,ground+2.57f,z+sideZ*0.15f,0.025f,0.36f,0.025f,0x403B30)
+        }
         if (brightness > 0f) {
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA,GL_ONE)

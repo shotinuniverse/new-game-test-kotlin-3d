@@ -5,7 +5,7 @@ enum class Outfit(val title: String) {
 }
 
 enum class WearSlot(val label: String, private val daily: String, private val plate: String, private val shadow: String) {
-    HEAD("Голова", "Волосы", "Шлем с забралом", "Капюшон"),
+    HEAD("Голова", "Цилиндр", "Шлем с забралом", "Капюшон"),
     SHOULDERS("Плечи", "Эполеты", "Наплечники", "Кожаные плечи"),
     PADDING("Нижний слой", "Льняная рубаха", "Стёганый поддоспешник", "Тёмная рубаха"),
     CHEST("Корпус", "Суконный сюртук", "Стальная кираса", "Бесшумный жилет"),

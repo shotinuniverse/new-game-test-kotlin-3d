@@ -53,7 +53,6 @@ class WoundHudRenderTest {
             check(glGetError() == GL_NO_ERROR)
         } finally {
             Ui.dispose()
-            HeritagePeople.dispose()
             glfwDestroyWindow(window)
             glfwTerminate()
         }
