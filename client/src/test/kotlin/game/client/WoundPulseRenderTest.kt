@@ -60,7 +60,6 @@ class WoundPulseRenderTest {
             assertTrue(changed > 80, "arm flush changed only $changed pixels")
             assertTrue(flushRed > restRed + 40, "flushed arm red pixels $flushRed vs rest $restRed")
         } finally {
-            HeritagePeople.dispose()
             glfwDestroyWindow(window)
             glfwTerminate()
         }

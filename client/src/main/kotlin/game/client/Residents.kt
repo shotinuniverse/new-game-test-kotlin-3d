@@ -271,8 +271,7 @@ internal class Residents {
             SkeletalModel().apply {
                 if (i%2 == 0) wardrobe = wardrobe.select(Outfit.STEALTH)
                 if (i%3 == 1) wardrobe = wardrobe.toggle(WearSlot.HEAD)
-                // Keep the shoulder garment on every townsperson. Removing it exposed the
-                // bare linen shoulder caps under the vest and read as disconnected white balls.
+                if (i%3 != 2) wardrobe = wardrobe.toggle(WearSlot.SHOULDERS)
             }
         }
         private val guardModel = SkeletalModel().apply { wardrobe = wardrobe.select(Outfit.ARMOR) }
