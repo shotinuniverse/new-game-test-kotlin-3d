@@ -2,6 +2,9 @@ package game.server
 
 import game.server.auth.PasswordHash
 import game.server.auth.newSessionToken
+import game.server.cache.CachedSession
+import game.server.cache.CachedShopItem
+import game.server.cache.GameCache
 import game.server.entities.Inventory
 import game.server.entities.Player
 import game.server.entities.PurchaseRequest
@@ -80,6 +83,7 @@ class GameWorld(
     private val objectRepo: WorldObjectRepository,
     transactionTemplate: TransactionTemplate? = null,
     transactionManager: PlatformTransactionManager? = null,
+    private val cache: GameCache? = null,
 ) {
     // Spring Boot не создаёт бин TransactionTemplate: в бою шаблон собирается из менеджера,
     // иначе flush писал бы каждую строку своей транзакцией репозитория.
@@ -155,15 +159,21 @@ class GameWorld(
     // Инвентарь игрока в памяти — зеркало таблицы inventory, пока игрок в игре
     private val inventories = HashMap<Long, MutableList<SimItem>>()
 
+    private fun loadShopCatalog(): List<SimShopItem> =
+        cache?.shopCatalog()?.map { SimShopItem(it.id, it.type, it.name, it.price) }
+            ?: itemRepo.findAll()
+                .map { SimShopItem(it.id, it.type, it.name, it.price) }
+                .also { loaded ->
+                    cache?.putShopCatalog(loaded.map { CachedShopItem(it.id, it.type, it.name, it.price) })
+                }
+
     private fun shopItems(): List<SimShopItem> =
-        shopCache ?: itemRepo.findAll()
-            .map { SimShopItem(it.id, it.type, it.name, it.price) }
-            .also { shopCache = it }
+        shopCache ?: loadShopCatalog().also { shopCache = it }
 
     /** Каталог лавки и сундук читаются до замка мира: снимок и вход не ждут базу внутри симуляции. */
     fun preloadPersistent() {
         val storedCreeps = if (!creepsLoaded) objectRepo.creeps().orEmpty() else emptyList()
-        val catalog = shopCache ?: itemRepo.findAll().map { SimShopItem(it.id, it.type, it.name, it.price) }
+        val catalog = shopCache ?: loadShopCatalog()
         val storedChest = chestOpen ?: objectRepo.isOpen(chest.id)
         synchronized(lock) {
             if (!creepsLoaded) {
@@ -227,7 +237,9 @@ class GameWorld(
         if (!PasswordHash.verify(password, player.passwordHash)) return null
         // Токен живёт в строке игрока: повторный вход не разрывает сохранённую сессию
         val token = player.sessionToken ?: newSessionToken()
-        return playerRepo.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
+        val saved = playerRepo.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
+        rememberSession(saved)
+        return saved
     }
 
     @Transactional
@@ -239,7 +251,14 @@ class GameWorld(
             displayName = displayName,
             sessionToken = newSessionToken(),
         )
-        return playerRepo.save(player)
+        val saved = playerRepo.save(player)
+        rememberSession(saved)
+        return saved
+    }
+
+    private fun rememberSession(player: Player) {
+        val token = player.sessionToken ?: return
+        cache?.putSession(token, CachedSession(player.id, player.displayName))
     }
 
     sealed interface JoinResult {
@@ -282,20 +301,35 @@ class GameWorld(
         // Токен однозначно указывает на строку игрока: так в мир входит аккаунт из
         // лаунчера и гость, чей секрет клиент сохранил. Неизвестный токен — отказ,
         // иначе чужой или отозванный секрет молча открывал бы нового гостя.
-        token != null -> playerRepo.findBySessionToken(token)?.let { JoinLoad.Ready(it) } ?: JoinLoad.Unauthorized
+        token != null -> loadPlayerByToken(token)?.let { JoinLoad.Ready(it) } ?: JoinLoad.Unauthorized
         // Быстрый вход без аккаунта. Username уникален всегда (в т.ч. после
         // рестарта на постоянной БД), поэтому строится из времени, а nextId
         // остаётся видимым номером displayName. Секрет сессии — единственное
         // доказательство, что следующее окно — то же самое.
         else -> {
             val displayName = locked { "Player ${nextId++}" }
-            JoinLoad.Ready(playerRepo.save(Player(
+            val guest = playerRepo.save(Player(
                 username = "player_${System.nanoTime()}",
                 passwordHash = "",
                 displayName = displayName,
                 sessionToken = newSessionToken(),
-            )))
+            ))
+            rememberSession(guest)
+            JoinLoad.Ready(guest)
         }
+    }
+
+    private fun loadPlayerByToken(token: String): Player? {
+        val cached = cache?.sessionByToken(token)
+        if (cached != null) {
+            val stored = playerRepo.findById(cached.playerId).orElse(null)
+            if (stored != null && sameSecret(stored.sessionToken, token)) return stored
+            cache.removeSession(token)
+            return null
+        }
+        val stored = playerRepo.findBySessionToken(token) ?: return null
+        cache?.putSession(token, CachedSession(stored.id, stored.displayName))
+        return stored
     }
 
     private fun attachJoined(dbPlayer: Player, session: String, items: MutableList<SimItem>): JoinResult {
@@ -1916,7 +1950,11 @@ class GameWorld(
     fun awaitJoinPersistence(playerId: Long, token: String?): Long? {
         val target = when {
             playerId != 0L -> playerId
-            token != null -> playerRepo.findBySessionToken(token)?.id
+            token != null -> cache?.sessionByToken(token)?.playerId
+                ?: playerRepo.findBySessionToken(token)?.let { player ->
+                    cache?.putSession(token, CachedSession(player.id, player.displayName))
+                    player.id
+                }
             else -> null
         }
         if (target != null) awaitPersistence(target)

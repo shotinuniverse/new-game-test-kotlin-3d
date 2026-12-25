@@ -1,5 +1,6 @@
 package game.server
 
+import game.server.cache.InMemoryGameCache
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -45,5 +46,28 @@ class StaticImagesTest {
         val changed = mvc.perform(get("/static-images/heart-hp").header("If-None-Match", tag)).andExpect(status().isOk).andReturn().response
         assertArrayEquals(byteArrayOf(4, 5), changed.contentAsByteArray)
         mvc.perform(get("/static-images/absent")).andExpect(status().isNotFound)
+    }
+
+    @Test
+    fun `serves static image from cache when redis is available`() {
+        val dataSource = DriverManagerDataSource("jdbc:h2:mem:images-cache-${System.nanoTime()};DB_CLOSE_DELAY=-1", "sa", "")
+        val jdbc = JdbcTemplate(dataSource)
+        jdbc.execute("CREATE TABLE static_images (image_key VARCHAR(128) PRIMARY KEY, content_type VARCHAR(100), image_data BLOB)")
+        jdbc.update("INSERT INTO static_images VALUES (?, ?, ?)", "heart-hp", "image/png", byteArrayOf(1, 2, 3))
+        val cache = InMemoryGameCache()
+        val mvc = MockMvcBuilders.standaloneSetup(StaticImagesController(jdbc, cache)).build()
+
+        val first = mvc.perform(get("/static-images/heart-hp")).andExpect(status().isOk).andReturn().response
+        assertArrayEquals(byteArrayOf(1, 2, 3), first.contentAsByteArray)
+        assertEquals(3, cache.images.getValue("heart-hp").bytes.size)
+
+        // База изменилась, но до истечения TTL картинку отдаёт кэш.
+        jdbc.update("UPDATE static_images SET image_data = ? WHERE image_key = ?", byteArrayOf(4, 5), "heart-hp")
+        val cached = mvc.perform(get("/static-images/heart-hp")).andExpect(status().isOk).andReturn().response
+        assertArrayEquals(byteArrayOf(1, 2, 3), cached.contentAsByteArray)
+
+        cache.images.clear()
+        val refreshed = mvc.perform(get("/static-images/heart-hp")).andExpect(status().isOk).andReturn().response
+        assertArrayEquals(byteArrayOf(4, 5), refreshed.contentAsByteArray)
     }
 }

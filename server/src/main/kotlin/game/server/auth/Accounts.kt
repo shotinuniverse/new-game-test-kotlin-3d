@@ -1,5 +1,7 @@
 package game.server.auth
 
+import game.server.cache.CachedSession
+import game.server.cache.GameCache
 import game.server.entities.Player
 import game.server.repositories.PlayerRepository
 import game.shared.Session
@@ -28,7 +30,10 @@ internal fun newSessionToken(): String {
  * игровые команды.
  */
 @Component
-class Accounts(private val players: PlayerRepository) {
+class Accounts(
+    private val players: PlayerRepository,
+    private val cache: GameCache? = null,
+) {
     /** Отказ с кодом ответа и причиной. */
     class Rejected(val status: Int, reason: String) : RuntimeException(reason)
 
@@ -57,6 +62,7 @@ class Accounts(private val players: PlayerRepository) {
             // Два запроса о регистрации одного имени прошли проверку одновременно
             throw Rejected(HttpStatus.CONFLICT.value(), "Username is already taken")
         }
+        remember(player)
         return signedIn(player)
     }
 
@@ -69,24 +75,44 @@ class Accounts(private val players: PlayerRepository) {
         // Токен живёт в строке игрока: повторный вход не разрывает сохранённую сессию
         val token = player.sessionToken ?: newSessionToken()
         val saved = players.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
+        remember(saved)
         return signedIn(saved)
     }
 
     /** Гость без аккаунта: отдельный игрок, его прогресс ни с кем не связан. */
-    fun guest(): Session = signedIn(players.save(Player(
-        username = "player_${UUID.randomUUID()}",
-        passwordHash = "",
-        displayName = "Guest",
-        sessionToken = newSessionToken(),
-    )))
+    fun guest(): Session {
+        val player = players.save(Player(
+            username = "player_${UUID.randomUUID()}",
+            passwordHash = "",
+            displayName = "Guest",
+            sessionToken = newSessionToken(),
+        ))
+        remember(player)
+        return signedIn(player)
+    }
 
     /** Владелец токена; null, если токен неизвестен или вышел из аккаунта. */
-    fun byToken(token: String): Session? =
-        players.findBySessionToken(token)?.let { Session(token, it.displayName, it.id) }
+    fun byToken(token: String): Session? {
+        cache?.sessionByToken(token)?.let {
+            return Session(token, it.displayName, it.playerId)
+        }
+        return players.findBySessionToken(token)?.let { player ->
+            remember(player)
+            Session(token, player.displayName, player.id)
+        }
+    }
 
     /** Выход из аккаунта: токен перестаёт указывать на игрока. */
     fun revoke(token: String) {
-        players.findBySessionToken(token)?.let { players.save(it.copy(sessionToken = null)) }
+        players.findBySessionToken(token)?.let {
+            players.save(it.copy(sessionToken = null))
+            cache?.removeSession(token)
+        }
+    }
+
+    private fun remember(player: Player) {
+        val token = player.sessionToken ?: return
+        cache?.putSession(token, CachedSession(player.id, player.displayName))
     }
 
     private fun requirePassword(password: String) {
