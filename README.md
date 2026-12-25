@@ -139,6 +139,25 @@ $env:GAME_DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
 .\gradlew.bat :client:run
 ```
 
+Метрики APDEX по HTTP-эндпоинтам отдаются через Actuator в формате Prometheus:
+`http://127.0.0.1:8080/actuator/prometheus`. Используются `game_http_apdex{method,uri}`
+и `game_http_requests_total{method,uri,outcome}`. Порог `T` и окно расчёта задаются
+переменными `GAME_APDEX_THRESHOLD` (по умолчанию `100ms`) и `GAME_APDEX_WINDOW`
+(по умолчанию `1m`).
+
+Локальный Prometheus из каталога `prometheus` основной рабочей копии (каталог не
+входит в Git) уже настроен на scraping этого адреса (job `game-server`). Запусти
+его из основной копии при работающем игровом сервере:
+
+```powershell
+Set-Location D:\git\new-game-test-kotlin-3d\prometheus
+.\prometheus.exe --config.file=prometheus.yml
+```
+
+Цели: `http://127.0.0.1:9090/targets`. Пример запроса в `http://127.0.0.1:9090`:
+`game_http_apdex{job="game-server"}`. Порог и окно можно поменять через переменные
+окружения сервера `GAME_APDEX_THRESHOLD` и `GAME_APDEX_WINDOW`.
+
 Чтобы проверить обмен без окна, запусти консольный клиент. Он входит в игру,
 делает шаг вперёд, печатает снимки и выходит:
 
