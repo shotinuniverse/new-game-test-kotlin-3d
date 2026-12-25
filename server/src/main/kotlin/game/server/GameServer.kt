@@ -20,7 +20,16 @@ import org.springframework.web.bind.annotation.RestController
 class GameServer
 
 fun main(args: Array<String>) {
-    runApplication<GameServer>(*args)
+    val profileExplicit = DatabaseProfile.isProfileExplicitlySet(args)
+    val usePostgres = !profileExplicit && DatabaseProfile.isPostgresAvailable()
+    if (usePostgres) {
+        println("PostgreSQL доступен — запускаю сервер с профилем ${DatabaseProfile.POSTGRES}")
+    } else if (!profileExplicit) {
+        println("PostgreSQL недоступен — запускаю сервер на встроенной H2")
+    }
+    runApplication<GameServer>(*args) {
+        if (usePostgres) setAdditionalProfiles(DatabaseProfile.POSTGRES)
+    }
 }
 
 @RestController
