@@ -1,5 +1,7 @@
 package game.server
 
+import game.server.cache.CachedImage
+import game.server.cache.GameCache
 import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.ApplicationRunner
 import org.springframework.jdbc.core.JdbcTemplate
@@ -29,17 +31,22 @@ class StaticImages(private val jdbc: JdbcTemplate) : ApplicationRunner {
 }
 
 @RestController
-class StaticImagesController(private val jdbc: JdbcTemplate) {
+class StaticImagesController(
+    private val jdbc: JdbcTemplate,
+    private val cache: GameCache? = null,
+) {
     @GetMapping("/static-images/{key}")
     fun image(@PathVariable key: String, @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) previous: String?): ResponseEntity<ByteArray> {
-        val image = jdbc.query("SELECT content_type, image_data FROM static_images WHERE image_key = ?", { rows, _ ->
-            rows.getString(1) to rows.getBytes(2)
-        }, key).firstOrNull() ?: return ResponseEntity.notFound().build()
-        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image.second))
+        val image = cache?.staticImage(key) ?: jdbc.query(
+            "SELECT content_type, image_data FROM static_images WHERE image_key = ?",
+            { rows, _ -> CachedImage(rows.getString(1), rows.getBytes(2)) },
+            key,
+        ).firstOrNull()?.also { cache?.putStaticImage(key, it) } ?: return ResponseEntity.notFound().build()
+        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image.bytes))
         val tag = "\"$digest\""
         if (previous?.split(',')?.any { it.trim() == tag || it.trim() == "*" } == true) {
             return ResponseEntity.status(304).eTag(tag).build()
         }
-        return ResponseEntity.ok().contentType(MediaType.parseMediaType(image.first)).eTag(tag).body(image.second)
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(image.contentType)).eTag(tag).body(image.bytes)
     }
 }

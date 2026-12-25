@@ -7,8 +7,25 @@ server:
 game:
   updates:
     dir: ${GAME_UPDATES_DIR:./updates}
+  redis:
+    # Redis — необязательный ускоряющий кэш: без него сервер читает данные из БД и файлов
+    enabled: ${GAME_REDIS_ENABLED:true}
+    session-ttl: ${GAME_REDIS_SESSION_TTL:1h}
+    catalog-ttl: ${GAME_REDIS_CATALOG_TTL:24h}
+    static-image-ttl: ${GAME_REDIS_STATIC_IMAGE_TTL:24h}
+    manifest-ttl: ${GAME_REDIS_MANIFEST_TTL:30s}
 
 spring:
+  data:
+    redis:
+      host: ${GAME_REDIS_HOST:127.0.0.1}
+      port: ${GAME_REDIS_PORT:6379}
+      password: ${GAME_REDIS_PASSWORD:}
+      database: ${GAME_REDIS_DB:0}
+      timeout: 500ms
+      connect-timeout: 500ms
+      repositories:
+        enabled: false
   datasource:
     # Встроенная файловая база: сервер стартует без внешних зависимостей,
     # а прогресс игроков переживает перезапуск. Файл — data/game_db.mv.db
