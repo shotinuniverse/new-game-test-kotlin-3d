@@ -222,7 +222,7 @@ internal object CharacterPanel {
         Ui.text(s, x, y, px, (c shr 16 and 255) / 255f, (c shr 8 and 255) / 255f, (c and 255) / 255f)
 
     /** Fixed variations look like ink strokes and stay still between frames. */
-    private fun inkLine(x: Float, y: Float, length: Float, variant: Int, color: Int, alpha: Float, width: Float) {
+    internal fun inkLine(x: Float, y: Float, length: Float, variant: Int, color: Int, alpha: Float, width: Float) {
         glPushAttrib(GL_LINE_BIT or GL_CURRENT_BIT or GL_ENABLE_BIT)
         glDisable(GL_TEXTURE_2D)
         glEnable(GL_LINE_SMOOTH)

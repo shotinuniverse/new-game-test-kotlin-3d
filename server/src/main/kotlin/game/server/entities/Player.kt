@@ -9,6 +9,11 @@ import org.hibernate.type.SqlTypes
 
 @Entity
 @Table(name = "players")
+@SecondaryTable(name = "player_attributes")
+@SecondaryTable(name = "player_skills")
+@org.hibernate.annotations.SecondaryRow(table = "player_attributes", optional = false)
+@org.hibernate.annotations.SecondaryRow(table = "player_skills", optional = false)
+@org.hibernate.annotations.DynamicUpdate
 data class Player(
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     val id: Long = 0,
@@ -25,7 +30,8 @@ data class Player(
     @Column(nullable = false) val xp: Int = 0,
     @Column(name = "learned_skills", nullable = false) val learnedSkills: Int = 0,
     @Column(name = "pistol_loaded", nullable = false) val pistolLoaded: Boolean = true,
-    @Column(name = "character_progress", nullable = false, length = 256) val characterProgress: String = "-",
+    @Embedded val attributes: PlayerAttributes = PlayerAttributes(),
+    @Embedded val skills: PlayerSkills = PlayerSkills(),
     @Column(name = "quest_step", nullable = false) val questStep: Int = 0,
     @Column(name = "bell_quest", nullable = false) val bellQuest: Int = 0,
     @Column(name = "laboratory", nullable = false) val laboratory: Int = 0,

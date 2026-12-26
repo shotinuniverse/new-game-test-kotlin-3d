@@ -35,6 +35,7 @@ interface GameCache {
 
     fun staticImage(key: String): CachedImage?
     fun putStaticImage(key: String, image: CachedImage)
+    fun removeStaticImage(key: String)
 
     fun updateManifest(): String?
     fun putUpdateManifest(manifest: String)

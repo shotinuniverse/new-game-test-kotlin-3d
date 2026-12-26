@@ -21,6 +21,7 @@ class InMemoryGameCache : GameCache {
     }
 
     override fun staticImage(key: String): CachedImage? = images[key]
+    override fun removeStaticImage(key: String) { images.remove(key) }
     override fun putStaticImage(key: String, image: CachedImage) {
         images[key] = image
     }

@@ -59,7 +59,7 @@ object Ui {
     }
 
     fun imageRegion(key: String, image: BufferedImage?, x: Float, y: Float, width: Float, height: Float,
-                    u0: Float, v0: Float, u1: Float, v1: Float) {
+                    u0: Float, v0: Float, u1: Float, v1: Float, opacity: Float = 1f) {
         if (image == null) {
             return
         }
@@ -74,9 +74,10 @@ object Ui {
             pixels.flip()
             val imageTexture = glGenTextures()
             glBindTexture(GL_TEXTURE_2D, imageTexture)
-            val woundIcon = key in setOf("wound-arm", "wound-leg", "bleeding-arm", "bleeding-leg")
-            if (woundIcon) glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, if (woundIcon) GL_LINEAR_MIPMAP_LINEAR else GL_LINEAR)
+            val mipmap = key.startsWith("inventory-") || key.startsWith("item-") || key.startsWith("hotbar-") ||
+                key in setOf("gold", "wound-arm", "wound-leg", "bleeding-arm", "bleeding-leg")
+            if (mipmap) glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, if (mipmap) GL_LINEAR_MIPMAP_LINEAR else GL_LINEAR)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image.width, image.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
             entry = ImageTexture(image, imageTexture)
@@ -84,7 +85,7 @@ object Ui {
         }
         glEnable(GL_TEXTURE_2D)
         glBindTexture(GL_TEXTURE_2D, entry.texture)
-        glColor4f(1f, 1f, 1f, 1f)
+        glColor4f(1f, 1f, 1f, opacity)
         glBegin(GL_QUADS)
         glTexCoord2f(u0, v0); glVertex2f(x, y)
         glTexCoord2f(u1, v0); glVertex2f(x + width, y)
@@ -289,7 +290,7 @@ object Ui {
         glEnd()
     }
 
-    private fun roundedPoints(x: Float, y: Float, width: Float, height: Float, radius: Float): List<Pair<Float, Float>> {
+    internal fun roundedPoints(x: Float, y: Float, width: Float, height: Float, radius: Float): List<Pair<Float, Float>> {
         val rad = radius.coerceIn(0f, minOf(width, height) / 2f)
         val steps = 8
         val points = ArrayList<Pair<Float, Float>>((steps + 1) * 4)
