@@ -136,7 +136,7 @@ class SkeletalModel {
         glPushMatrix()
         try {
             glScalef(scale,scale,scale)
-            GlbModels.poseHierarchy(resource, afterPose = { world, bind, indices ->
+            GlbModels.poseHierarchy(resource, armFlush = rightArmFlush, afterPose = { world, bind, indices ->
                 if (drawRightHand != null) {
                     val joint = checkNotNull(indices["wrist"])
                     val delta = Matrix4f(world[joint]).mul(Matrix4f(bind[joint]).invert())

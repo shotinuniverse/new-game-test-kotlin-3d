@@ -111,7 +111,9 @@ internal class GlbMeshBuffer(mesh: GlbLoader.Mesh) : AutoCloseable {
         }
     }
 
-    fun draw() {
+    fun draw() = drawTinted(null, 0f)
+    private var tint: java.nio.FloatBuffer? = null
+    fun drawTinted(weights: FloatArray?, strength: Float) {
         check(vertexBuffer != 0 && indexBuffer != 0) { "Mesh has been closed" }
         val oldVertices = glGetInteger(GL_ARRAY_BUFFER_BINDING)
         val oldIndices = glGetInteger(GL_ELEMENT_ARRAY_BUFFER_BINDING)
@@ -159,6 +161,18 @@ internal class GlbMeshBuffer(mesh: GlbLoader.Mesh) : AutoCloseable {
                 glTexCoordPointer(2, GL_FLOAT, 0, 0L)
             } else {
                 glDisableClientState(GL_TEXTURE_COORD_ARRAY)
+            }
+            if (weights != null && weights.any { it > 0f }) {
+                val colors = tint ?: org.lwjgl.BufferUtils.createFloatBuffer(weights.size * 4).also { tint = it }
+                colors.clear()
+                for (weight in weights) {
+                    val t = (strength * weight).coerceIn(0f,1f)
+                    colors.put(baseColor[0]*(1-t)+t).put(baseColor[1]*(1-t)).put(baseColor[2]*(1-t)).put(baseColor[3])
+                }
+                colors.flip()
+                glBindBuffer(GL_ARRAY_BUFFER, 0)
+                glEnableClientState(GL_COLOR_ARRAY)
+                glColorPointer(4, GL_FLOAT, 0, colors)
             }
             val previous = glGetInteger(org.lwjgl.opengl.GL20.GL_CURRENT_PROGRAM)
             try {

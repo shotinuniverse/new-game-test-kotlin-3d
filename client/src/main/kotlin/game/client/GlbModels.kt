@@ -37,9 +37,22 @@ internal object GlbModels {
 
     private val animated = mutableMapOf<String, Animated>()
 
-    private fun model(resource:String) = animated.getOrPut(resource) {
+    private var context: org.lwjgl.opengl.GLCapabilities? = null
+    private fun checkContext() {
+        val current = org.lwjgl.opengl.GL.getCapabilities()
+        if (current !== context) {
+            // Buffer names belong to the previous context and cannot be deleted here.
+            animated.clear()
+            models.clear()
+            context = current
+        }
+    }
+    private fun model(resource:String): Animated {
+        checkContext()
+        return animated.getOrPut(resource) {
             Animated(requireNotNull(javaClass.getResourceAsStream(resource)) { resource }.use { it.readBytes() })
         }
+    }
 
     fun drawAnimated(resource: String, seconds: Float, clip: Int = 0) =
         model(resource).draw(seconds,clip)
@@ -54,6 +67,7 @@ internal object GlbModels {
 
     /** Applies local joint rotations while preserving the hierarchy and bind transforms. */
     fun poseHierarchy(resource:String,
+        armFlush: Float = 0f,
         afterPose: ((List<org.joml.Matrix4f>,List<org.joml.Matrix4f>,Map<String,Int>)->Unit)? = null,
         bindMotion: ((String,org.joml.Matrix4f,org.joml.Matrix4f)->Unit)? = null,
         motion:(String,org.joml.Matrix4f)->Unit) {
@@ -79,11 +93,12 @@ internal object GlbModels {
             done[index] = true
         }
         nodes.indices.forEach(::visit)
-        model.parts.forEach { it.drawPose(world) }
+        model.parts.forEach { it.drawPose(world, armFlush) }
         afterPose?.invoke(world,model.bind,model.bones)
     }
 
     fun draw(resource: String) {
+        checkContext()
         require(resource.startsWith("/")) { "Expected an absolute classpath resource" }
         val buffers = models.getOrPut(resource) {
             val bytes = requireNotNull(javaClass.getResourceAsStream(resource)) { "Missing GLB resource: $resource" }

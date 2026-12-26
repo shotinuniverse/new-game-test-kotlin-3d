@@ -26,12 +26,21 @@ internal class GlbAnimatedMesh(
         return updatePose(GlbPose.evaluate(nodes, animation, time))
     }
 
-    fun drawPose(world: List<Matrix4f>) {
+    private val armWeights by lazy {
+        val arm = skeleton.joints.map { nodes[it].name in setOf("rightArm","elbow","wrist") }
+        FloatArray(joints.size / 4) { v ->
+            var weight = 0f
+            for (i in v*4 until v*4+4) if (arm[joints[i]]) weight += weights[i]
+            weight
+        }
+    }
+
+    fun drawPose(world: List<Matrix4f>, armFlush: Float = 0f) {
         val transform = updatePose(world)
         glPushMatrix()
         try {
             glMultMatrixf(transform.get(FloatArray(16)))
-            draw()
+            if (armFlush > 0f) buffer.drawTinted(armWeights, armFlush) else draw()
         } finally {
             glPopMatrix()
         }
