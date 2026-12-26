@@ -1,6 +1,8 @@
 package game.client
 
 import game.shared.ChestSnapshot
+import game.shared.HorseRules
+import game.shared.HorseSpawn
 import game.shared.GameItems
 import game.shared.GameProtocol
 import game.shared.Leveling
@@ -24,6 +26,7 @@ import game.shared.SkillBook
 import game.shared.SwordGuard
 import game.shared.Skill
 import game.shared.Terrain
+import game.shared.Stable
 import game.shared.CreepCamp
 import game.shared.WorldCollision
 import game.shared.WorldSnapshot
@@ -36,6 +39,13 @@ import game.shared.Wounds
 import game.shared.Durability
 import game.shared.StealthRules
 import game.shared.AdventureRules
+import game.shared.SkyCycle
+import game.shared.SkyState
+import game.shared.WeatherCycle
+import game.shared.WeatherState
+import game.shared.WindCycle
+import game.shared.WindState
+import game.shared.WetnessCycle
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.*
@@ -48,7 +58,9 @@ import kotlin.math.sin
 
 internal fun drawActors(
     terrain: TerrainChunks, time: Float, camera: Vector3f, player: Player,
-    remotes: Collection<Player>, localCreeps: Collection<CombatEntity>, serverCreeps: Collection<CombatEntity>
+    remotes: Collection<Player>, localCreeps: Collection<CombatEntity>, serverCreeps: Collection<CombatEntity>,
+    sky: SkyState = defaultSkyState(), weather: WeatherState = defaultWeatherState(),
+    wind: WindState = defaultWindState(),
 ) {
     for (entity in localCreeps) entity.drawBody()
     for (entity in serverCreeps) entity.drawBody()
@@ -56,7 +68,7 @@ internal fun drawActors(
     for (remote in remotes) remote.drawBody()
 
     // Depth-free labels must follow the transparent lake, which can overwrite them.
-    terrain.drawWater(time, camera)
+    terrain.drawWater(time, camera, sky, weather, wind)
     for (entity in localCreeps) entity.drawOverhead(camera)
     for (entity in serverCreeps) entity.drawOverhead(camera)
     for (remote in remotes) remote.drawOverHeadBars(camera)
@@ -76,12 +88,14 @@ class GameWindow(
         const val OFFLINE_NOTICE_SECONDS = 8f
         const val MISFIRE_NOTICE = "Осечка! Пистолет разряжен — нажми R, чтобы перезарядить."
         val FIELD_OF_VIEW = Math.toRadians(65.0).toFloat()
+        init { AtmosphereDebug.configureFromProperties() }
     }
 
     private val player = Player()
     private val staticImages = StaticImageCache(imageServer)
     private var input = PlayerInput()
     private val interactables = mutableListOf<InteractableObject>()
+    private val horses = StableHorses()
     private val entities = mutableListOf<CombatEntity>()
     private var displayMessage: String? = null
     private var messageTimer = 0f
@@ -119,6 +133,7 @@ class GameWindow(
     private val merchant = Merchant()
     private val goldDrops = mutableListOf<GoldDrop>()
     private var windowHandle = 0L
+    private val scenePass = ScenePass()
     private val terrain = TerrainChunks()
     private val worldMap = WorldMap()
     private val offlineAdventure = AdventureState()
@@ -346,6 +361,10 @@ class GameWindow(
                     attack(action)
                     return@glfwSetKeyCallback
                 }
+                if (key == GLFW_KEY_F6 && action == GLFW_PRESS) {
+                    RenderQuality.cycle()
+                    return@glfwSetKeyCallback
+                }
                 if (key == GLFW_KEY_F11 && action == GLFW_PRESS) {
                     toggleFullscreen()
                     return@glfwSetKeyCallback
@@ -388,6 +407,8 @@ class GameWindow(
                             // Открытая панель закрывается той же клавишей, что и открывалась
                             uiMode != UiMode.NONE -> closeUi()
                             player.isDead -> Unit
+                            player.ridingHorseId != 0L -> dismountRider()
+                            nearbyMountableHorse() != null -> mountRider(nearbyMountableHorse()!!)
                             surrenderToGuard() -> Unit
                             lootNearbyCorpse() -> Unit
                             interactWithNearbyQuest() -> Unit
@@ -558,8 +579,10 @@ class GameWindow(
                         }
                     }
                 }
+                horses.update(dt)
 
-                val canFight = detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead && !player.dodging && uiMode == UiMode.NONE
+                val canFight = detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead &&
+                    !player.dodging && uiMode == UiMode.NONE && player.ridingHorseId == 0L
                 player.swordSkill = characterProgress?.skillLevel(Skill.ONE_HANDED) ?: 0
                 val wasBlocking = player.blocking
                 player.blocking = canFight && player.weapon == Weapon.SWORD && player.weaponReady &&
@@ -608,7 +631,10 @@ class GameWindow(
                         GameAudio.play("jump_in_grass.wav",0.55f)
                     if (!wasInWater && inWater && !player.onGround && player.velocity.y < -1f)
                         GameAudio.play("jump_in_water.wav", 0.8f)
-                    if (inWater) {
+                    if (player.ridingHorseId != 0L) {
+                        // Копыта не шуршат человеческими шагами: верховая езда идёт своим ходом.
+                        stepCadence.advance(0f, false, false)
+                    } else if (inWater) {
                         // The hero is wading/swimming rather than walking on the bank: no grass steps on the lake bed.
                         stepCadence.advance(0f, false, false)
                         swimming = moved > 0.003f
@@ -623,6 +649,7 @@ class GameWindow(
                             Footsteps.play(surface,player.isCrouching)
                     }
                 }
+                horses.syncOwnRider(player.ridingHorseId, player)
                 val nearTrees = WorldCollision.trees.any {
                     val dx = it.x-player.position.x
                     val dz = it.z-player.position.z
@@ -660,6 +687,7 @@ class GameWindow(
                     link?.setPose(
                         player.position.x, player.position.y, player.position.z, player.yaw, player.respawnCount,
                         player.blocking, player.sprintingNow, player.isCrouching,
+                        player.gallopingNow && player.ridingHorseId != 0L,
                     )
                 }
 
@@ -674,6 +702,8 @@ class GameWindow(
                     }
                     player.wounds = offlineWounds
                     updateOfflineCombat(dt)
+                    if (player.isDead && player.ridingHorseId != 0L)
+                        horses.dismountLocal(player, placeAtSide = false)
                     val bleedingBefore = offlineWounds
                     offlineWounds = WoundRules.tick(offlineWounds, dt, offlineProgress)
                     player.wounds = offlineWounds
@@ -696,7 +726,7 @@ class GameWindow(
                 fpsSeconds += frameSeconds
                 if (fpsSeconds >= 0.5f) {
                     displayedFps = (fpsFrames / fpsSeconds).toInt()
-                    glfwSetWindowTitle(window, "$baseTitle | $displayedFps FPS")
+                    glfwSetWindowTitle(window, "$baseTitle | $displayedFps FPS | ${bindings.label(GLFW_KEY_F6)} ${RenderQuality.current.label}")
                     fpsFrames = 0
                     fpsSeconds = 0f
                 }
@@ -722,6 +752,7 @@ class GameWindow(
                     val height = stack.mallocInt(1)
                     glfwGetFramebufferSize(window, width, height)
                     if (width[0] > 0 && height[0] > 0) {
+                        if (!mapOpen) scenePass.begin(width[0], height[0], skyState().daylight, AtmosphereDebug.weather(worldMillis()).rainAmount)
                         glViewport(0, 0, width[0], height[0])
                         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
 
@@ -740,7 +771,9 @@ class GameWindow(
                         )
                         glLoadMatrixf(viewMatrix.get(matrix))
 
-                        if (!mapOpen) drawScene(cameraPos, projection.mul(viewMatrix))
+                        if (!mapOpen) try {
+                            drawScene(cameraPos, projection.mul(viewMatrix))
+                        } finally { scenePass.finish() }
                         // Интерфейс рисуется до обмена буферов: после него кадр уже показан,
                         // и нарисованным там управлять нечем
                         glfwGetWindowSize(window, width, height)
@@ -754,9 +787,12 @@ class GameWindow(
         } finally {
             GameAudio.stop()
             if (window != 0L) {
+                scenePass.dispose()
                 terrain.dispose()
                 battleFeedback.dispose()
                 worldMap.dispose()
+                Materials.dispose()
+                GlbModels.dispose()
                 ObjModels.dispose()
                 Ui.dispose()
                 glfwDestroyWindow(window)
@@ -883,6 +919,29 @@ class GameWindow(
         messageTimer = duration
     }
 
+    private fun nearbyMountableHorse(): StableHorses.View? =
+        if (player.isDead || player.ridingHorseId != 0L) null else horses.nearestMountable(player.position)
+
+    private fun mountRider(horse: StableHorses.View) {
+        if (link != null) {
+            link.ride(horse.id)
+            return
+        }
+        horses.mountLocal(horse, player)
+        isCrouching = false
+        player.isCrouching = false
+        showNotice("Вы в седле: ${horse.name}. W — вперёд, A/D — поворот, Shift — галоп, Пробел — прыжок.", 4.5f)
+    }
+
+    private fun dismountRider() {
+        if (link != null) {
+            link.ride(0L)
+            return
+        }
+        val horse = horses.dismountLocal(player)
+        if (horse != null) showNotice("Вы спешились: ${horse.name}", 2f)
+    }
+
     /**
      * Множитель скрытой атаки для цели в одиночной игре или null, если удар
      * не скрытый. Условия те же, что на сервере: враг ещё не заметил героя,
@@ -940,6 +999,10 @@ class GameWindow(
     }
 
     private fun selectWeapon(weapon: Weapon) {
+        if (player.ridingHorseId != 0L) {
+            showNotice("В седле оружие остаётся в ножнах", 1.8f)
+            return
+        }
         if (link != null && !link.snapshot.supportsWeapons) {
             showNotice("Сервер не поддерживает смену оружия. Обновите сервер.")
             return
@@ -961,6 +1024,10 @@ class GameWindow(
      */
     private fun selectStance(stance: CombatStance) {
         if (player.isDead) return
+        if (player.ridingHorseId != 0L) {
+            showNotice("В седле не до боевых стоек", 1.5f)
+            return
+        }
         if (player.stance == stance) {
             showNotice("Стойка уже: ${stance.title}", 1.5f)
             return
@@ -1186,6 +1253,16 @@ class GameWindow(
                     showNotice("Штраф стражи: ${previous.gold - saved.gold} золота", 5f)
                 if (lastServerSnapshot != null) GameAudio.weaponChange(player.weapon,saved.weapon)
                 if (lastServerSnapshot == null) player.initializeLocal(saved) else player.applyServerState(saved)
+                if (previous != null && previous.ridingHorseId != saved.ridingHorseId) {
+                    if (saved.ridingHorseId != 0L) {
+                        val horseName = HorseRules.spawn(saved.ridingHorseId)?.name ?: "лошадь"
+                        isCrouching = false
+                        player.isCrouching = false
+                        showNotice("Вы в седле: $horseName. W — вперёд, A/D — поворот, Shift — галоп, Пробел — прыжок.", 4.5f)
+                    } else {
+                        showNotice("Вы спешились", 2f)
+                    }
+                }
                 if (previous != null && !saved.isDead) {
                     val treated = awaitingBandage && previous.wounds != saved.wounds
                     if (treated) awaitingBandage = false
@@ -1253,6 +1330,7 @@ class GameWindow(
         val beforeBell = bellStage
         val joined = lastServerSnapshot != null
         frame.worldTimeMillis?.let { worldTime = it; worldTimeReceived = System.nanoTime() }
+        horses.applySnapshot(frame.horses, frame.selfId)
         lastServerSnapshot = frame
         if (joined && beforeBell != bellStage) showNotice(BellQuest.message(bellStage))
         if (beforeLab != labStage) showNotice(Laboratory.journal(labStage))
@@ -1271,28 +1349,62 @@ class GameWindow(
 
     private var worldTime = System.currentTimeMillis()
     private var worldTimeReceived = System.nanoTime()
-    private fun daylight(): Float = game.shared.WorldTime.daylight(
+    private fun worldMillis(): Long = AtmosphereDebug.time(
         worldTime + (System.nanoTime() - worldTimeReceived) / 1_000_000)
+    private fun skyState(): SkyState = SkyCycle.state(worldMillis())
+    private fun daylight(): Float = skyState().daylight
 
     private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f) {
         val time = glfwGetTime().toFloat()
-        terrain.draw(cameraPos, time, viewProjection)
+        val sky = skyState()
+        val weather = AtmosphereDebug.weather(worldMillis())
+        val wind = WindCycle.state(worldMillis(), weather)
+        val wetness = WetnessCycle.state(worldMillis())
+        val shadowCharacters = ArrayList<DynamicShadows.Character>()
+        fun addShadow(x: Float, y: Float, z: Float, radius: Float, height: Float) {
+            shadowCharacters += DynamicShadows.Character(x, y, z, radius, height)
+        }
+        if (!player.isDead) {
+            if (player.ridingHorseId != 0L)
+                addShadow(player.position.x, player.position.y, player.position.z, 0.84f, 2.55f)
+            else addShadow(player.position.x, player.position.y, player.position.z, 0.34f, 1.78f)
+        }
+        for (remote in remotePlayers.values) if (!remote.isDead) {
+            if (remote.ridingHorseId != 0L)
+                addShadow(remote.position.x, remote.position.y, remote.position.z, 0.84f, 2.55f)
+            else addShadow(remote.position.x, remote.position.y, remote.position.z, 0.34f, 1.78f)
+        }
+        for (horse in horses.all()) if (horse.riderId == 0L)
+            addShadow(horse.x, horse.y, horse.z, 0.82f, 2.0f)
+        for (entity in entities) if (!entity.isDead)
+            addShadow(entity.position.x, entity.position.y, entity.position.z, 0.42f, 1.55f)
+        for (entity in serverCreeps.values) if (!entity.isDead)
+            addShadow(entity.position.x, entity.position.y, entity.position.z, 0.42f, 1.55f)
+        for (person in residents.people)
+            addShadow(person.pos.x, person.pos.y, person.pos.z, 0.33f, 1.62f)
+        SunMap.render(cameraPos, sky, weather, shadowCharacters)
+        terrain.draw(cameraPos, time, viewProjection, sky = sky, weather = weather, wind = wind, wetness = wetness)
         if (mainMenu) {
-            terrain.drawWater(time, cameraPos)
+            terrain.drawWater(time, cameraPos, sky, weather, wind)
             return
         }
+        Materials.frame(cameraPos, sky, weather, wetness.wetness)
+        DynamicShadows.draw(cameraPos, sky, weather, shadowCharacters)
         glEnable(GL_FOG)
         CampRenderer.draw(time)
         LaboratoryRenderer.draw(labStage)
         TownRenderer.draw(churchDoors.angle)
+        StableRenderer.draw(time)
         if (bellStage == BellQuest.SEARCH) TownRenderer.clapper(time)
-        residents.draw(time, drawCivilians = player.position.z > -5f)
+        residents.draw(time, drawCivilians = player.position.z > -5f, view = viewProjection)
         glDisable(GL_FOG)
         for (obj in interactables) obj.draw(player.position)
         for (chest in serverChests.values) chest.draw(player.position)
         merchant.draw(player.position)
         for (drop in goldDrops) drop.draw(time)
-        drawActors(terrain, time, cameraPos, player, remotePlayers.values, entities, serverCreeps.values)
+        horses.drawFree(viewProjection)
+        drawActors(terrain, time, cameraPos, player, remotePlayers.values, entities, serverCreeps.values,
+            sky = sky, weather = weather, wind = wind)
         val shots = lastServerSnapshot?.projectiles ?: localShots.map { it.projectile.view() }
         glColor3f(0.91f, 0.72f, 0.39f)
         glBegin(GL_LINES)
@@ -1301,10 +1413,11 @@ class GameWindow(
             glVertex3f(point.x, point.y, point.z)
         }
         glEnd()
-        val daylight = daylight()
+        val daylight = sky.daylight
         battleFeedback.draw(cameraPos, daylight)
         StreetLighting.draw(cameraPos, daylight, time)
         battleFeedback.drawVeil(cameraPos, daylight)
+        RainRenderer.draw(cameraPos, time, weather.rainAmount, wind)
     }
 
     private fun drawUI(windowWidth: Int, windowHeight: Int) {
@@ -1396,7 +1509,17 @@ class GameWindow(
             uiCentered(w,prompt,interactionY,18f,1f,0.86f,0.53f)
         }
         if (player.blocking && !player.isDead) Ui.text("БЛОК", 22f, vitalsBottom-162f, 17f, 1f, 0.82f, 0.43f)
-        if (!player.isDead && uiMode == UiMode.NONE && player.weapon != Weapon.HOLSTERED) {
+        if (!player.isDead && uiMode == UiMode.NONE && player.ridingHorseId != 0L) {
+            val horseName = HorseRules.spawn(player.ridingHorseId)?.name ?: "Лошадь"
+            val gait = when {
+                player.gallopingNow -> "галоп"
+                player.riddenSpeed() > 0.15f -> "рысь"
+                else -> "шаг"
+            }
+            Ui.text("$horseName · $gait", 22f, vitalsBottom - 162f, 18f, 0.95f, 0.82f, 0.54f)
+        }
+        if (!player.isDead && uiMode == UiMode.NONE && player.ridingHorseId == 0L &&
+            player.weapon != Weapon.HOLSTERED) {
             val tone = when (player.stance) {
                 CombatStance.AGGRESSIVE -> floatArrayOf(0.95f, 0.55f, 0.32f)
                 CombatStance.DEFENSIVE -> floatArrayOf(0.55f, 0.76f, 0.86f)
@@ -1427,7 +1550,12 @@ class GameWindow(
         // Подсказки о том, что можно сделать рядом
         val pulse = kotlin.math.sin(glfwGetTime().toFloat() * 4f) * 0.3f + 0.7f
         if (uiMode == UiMode.NONE && !player.isDead) {
-            if (GameItems.isNearMerchant(player.position.x, player.position.z)) {
+            val mountable = nearbyMountableHorse()
+            if (player.ridingHorseId != 0L) {
+                uiCentered(w, "E — спешиться · Shift — галоп · Пробел — прыжок", h - 162f, 18f, 1f, 0.88f, 0.55f, pulse)
+            } else if (mountable != null) {
+                uiCentered(w, "Сесть в седло: ${mountable.name}", h - 162f, 18f, 1f, 0.9f, 0.3f, pulse)
+            } else if (GameItems.isNearMerchant(player.position.x, player.position.z)) {
                 val label = when (progression?.questStep) {
                     0 -> "Поговорить с торговцем и взять задание"
                     2 -> "Сдать задание торговцу"
@@ -1447,7 +1575,7 @@ class GameWindow(
             }
         }
 
-        if (!player.isDead && uiMode == UiMode.NONE) drawPistolSight(w, h)
+        if (!player.isDead && uiMode == UiMode.NONE && player.ridingHorseId == 0L) drawPistolSight(w, h)
 
         when (uiMode) {
             UiMode.SHOP -> drawShop(w, h)
@@ -1512,7 +1640,7 @@ class GameWindow(
     }
 
     private fun drawFpsCounter(w: Float) {
-        val label = if (displayedFps > 0) "$displayedFps FPS" else "-- FPS"
+        val label = "${overlayMenu.controls.bindings.label(GLFW_KEY_F6)} · ${RenderQuality.current.label}   " + if (displayedFps > 0) "$displayedFps FPS" else "-- FPS"
         val px = 16f
         val padX = 10f
         val textW = Ui.textWidth(label, px)
@@ -1570,6 +1698,9 @@ class GameWindow(
             add(WorldMap.Point(position.x, position.z, marker))
         }
         mark(merchant.position, WorldMap.Marker.NPC)
+        add(WorldMap.Point(Stable.CENTER_X, Stable.CENTER_Z, WorldMap.Marker.STABLE))
+        for (horse in horses.all()) if (horse.riderId == 0L)
+            add(WorldMap.Point(horse.x, horse.z, WorldMap.Marker.HORSE))
         add(WorldMap.Point(CreepCamp.X, CreepCamp.Z, WorldMap.Marker.CAMP))
         for (enemy in entities + serverCreeps.values) {
             if (!enemy.isDead) mark(enemy.position, if (enemy.bandit) WorldMap.Marker.BANDIT else WorldMap.Marker.ENEMY)

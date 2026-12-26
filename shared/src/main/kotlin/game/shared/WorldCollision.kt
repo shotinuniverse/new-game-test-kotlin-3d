@@ -72,6 +72,7 @@ object WorldCollision {
                 (x in -6f..0f && z in -19f..-6f) ||
                 abs(x - z) < 1.3f || CreepCamp.radius(x,z) < 6f ||
                 (abs(x)<19f && z in 21f..53f) || Terrain.roadDistance(x,z)<1.9f ||
+                Stable.insideYard(x, z, margin = 2.5f) ||
                 random.nextFloat() < 0.32f) continue
             val height = 3.2f + random.nextFloat() * 2.5f
             add(Solid("Дерево", x, y - 0.35f, z, 0.38f, height, 0.38f))
@@ -132,7 +133,10 @@ object WorldCollision {
     val townSolids = town.flatMap {
         if (it == church) chapelWalls + chapelFixtures else homes[it] ?: listOf(it)
     }
-    val obstacles = CUBES + MERCHANT + CHEST + trees + tents + buildingWalls + townSolids
+    val stable = Stable.obstacles.map {
+        Solid(it.name, it.x, it.y, it.z, it.width, it.height, it.depth)
+    }
+    val obstacles = CUBES + MERCHANT + CHEST + trees + tents + buildingWalls + townSolids + stable
 
     private const val CELL_SIZE = 4f
 

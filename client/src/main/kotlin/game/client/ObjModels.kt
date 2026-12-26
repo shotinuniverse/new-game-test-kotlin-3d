@@ -3,6 +3,7 @@ package game.client
 import org.joml.Vector2f
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
+import org.lwjgl.opengl.GL15.*
 import org.lwjgl.system.MemoryUtil
 import java.io.Reader
 import javax.imageio.ImageIO
@@ -66,14 +67,31 @@ internal object ObjModels {
     }
 
     private var texture = 0
-    private val lists = mutableMapOf<Asset, Int>()
+    private data class Mesh(val buffer: Int, val count: Int)
+    private val meshes = mutableMapOf<Asset, Mesh>()
 
     fun draw(asset: Asset) {
         if (texture == 0) texture = loadTexture()
-        val list = lists.getOrPut(asset) { compile(asset) }
+        val mesh = meshes.getOrPut(asset) { compile(asset) }
         glEnable(GL_TEXTURE_2D)
         glBindTexture(GL_TEXTURE_2D, texture)
-        glCallList(list)
+        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT)
+        val previous = glGetInteger(GL_ARRAY_BUFFER_BINDING)
+        try {
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.buffer)
+            glEnableClientState(GL_VERTEX_ARRAY)
+            glEnableClientState(GL_TEXTURE_COORD_ARRAY)
+            glEnableClientState(GL_COLOR_ARRAY)
+            glEnableClientState(GL_NORMAL_ARRAY)
+            glVertexPointer(3, GL_FLOAT, 44, 0L)
+            glTexCoordPointer(2, GL_FLOAT, 44, 12L)
+            glColorPointer(3, GL_FLOAT, 44, 20L)
+            glNormalPointer(GL_FLOAT, 44, 32L)
+            glDrawArrays(GL_TRIANGLES, 0, mesh.count)
+        } finally {
+            glPopClientAttrib()
+            glBindBuffer(GL_ARRAY_BUFFER, previous)
+        }
         glDisable(GL_TEXTURE_2D)
         glColor3f(1f, 1f, 1f)
     }
@@ -81,21 +99,26 @@ internal object ObjModels {
     fun dispose() {
         Weathering.dispose()
         AcademyCargo.dispose()
-        lists.values.forEach { glDeleteLists(it, 1) }
-        lists.clear()
+        meshes.values.forEach { glDeleteBuffers(it.buffer) }
+        meshes.clear()
         if (texture != 0) glDeleteTextures(texture)
         texture = 0
     }
 
-    private fun compile(asset: Asset): Int {
+    private fun compile(asset: Asset): Mesh {
         val triangles = resource("${asset.file}.obj").reader(Charsets.UTF_8).use(ObjLoader::read)
         check(triangles.isNotEmpty()) { "Empty OBJ mesh: ${asset.file}" }
-        val list = glGenLists(1)
-        check(list != 0) { "Could not allocate OBJ display list" }
+        val vertices = MemoryUtil.memAllocFloat(triangles.size * 3 * 11)
         val ab = Vector3f()
         val ac = Vector3f()
-        glNewList(list, GL_COMPILE)
-        glBegin(GL_TRIANGLES)
+        fun append(vertex: ObjLoader.Vertex, face: Vector3f) {
+            val normal = vertex.normal ?: face
+            val shade = (0.62f + 0.34f * abs(normal.y) + 0.14f * abs(normal.z)).coerceAtMost(1f)
+            vertices.put(vertex.position.x).put(vertex.position.y).put(vertex.position.z)
+            vertices.put(vertex.uv?.x ?: 0f).put(vertex.uv?.y ?: 0f)
+            vertices.put(shade).put(shade).put(shade)
+            vertices.put(normal.x).put(normal.y).put(normal.z)
+        }
         for ((a, b, c) in triangles) {
             // The old cap and visor are separate shells above the face.
             if (asset == Asset.HEAD && minOf(a.position.y,b.position.y,c.position.y) >= 0.127f) continue
@@ -109,21 +132,26 @@ internal object ObjModels {
             ab.cross(ac)
             if (ab.lengthSquared() < 1e-10f) continue
             ab.normalize()
-            emit(a, ab)
-            emit(b, ab)
-            emit(c, ab)
+            append(a, ab)
+            append(b, ab)
+            append(c, ab)
         }
-        glEnd()
-        glEndList()
-        return list
-    }
-
-    private fun emit(vertex: ObjLoader.Vertex, face: Vector3f) {
-        val normal = vertex.normal ?: face
-        val shade = (0.62f + 0.34f * abs(normal.y) + 0.14f * abs(normal.z)).coerceAtMost(1f)
-        glColor3f(shade, shade, shade)
-        glTexCoord2f(vertex.uv?.x ?: 0f, vertex.uv?.y ?: 0f)
-        glVertex3f(vertex.position.x, vertex.position.y, vertex.position.z)
+        vertices.flip()
+        val count = vertices.remaining() / 11
+        val previous = glGetInteger(GL_ARRAY_BUFFER_BINDING)
+        val buffer = glGenBuffers()
+        try {
+            check(buffer != 0) { "Could not allocate OBJ vertex buffer" }
+            glBindBuffer(GL_ARRAY_BUFFER, buffer)
+            glBufferData(GL_ARRAY_BUFFER, vertices, GL_STATIC_DRAW)
+        } catch (failure: Throwable) {
+            if (buffer != 0) glDeleteBuffers(buffer)
+            throw failure
+        } finally {
+            glBindBuffer(GL_ARRAY_BUFFER, previous)
+            MemoryUtil.memFree(vertices)
+        }
+        return Mesh(buffer, count)
     }
 
     private fun loadTexture(): Int {

@@ -41,4 +41,11 @@ build/
 
 # Private game design notes
 /notes/
+/.cloudvid/
+/.cloudvid2/
+/.gradle-build-local/
+/game-install/
+/server/build-release/
+/server/updates/
+/server/.server-run.pid
 /prometheus/

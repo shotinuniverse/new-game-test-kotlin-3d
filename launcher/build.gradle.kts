@@ -24,6 +24,7 @@ kotlin {
 dependencies {
     implementation(project(":shared"))
     testImplementation(kotlin("test"))
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.1")
 }
 
 tasks.test {

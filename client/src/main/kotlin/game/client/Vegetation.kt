@@ -89,7 +89,7 @@ private fun branch(x: Float, y: Float, z: Float, tx: Float, ty: Float, tz: Float
     }
 }
 
-internal fun drawTree(tree: WorldCollision.Solid) {
+internal fun drawTree(tree: WorldCollision.Solid, distant: Boolean = false) {
     val rng = Random(tree.x.toBits() xor tree.z.toBits())
     val h = tree.height * 1.65f
     val pine = tree.height > 4.85f || (tree.x > 0f && rng.nextFloat() < 0.55f)
@@ -100,7 +100,7 @@ internal fun drawTree(tree: WorldCollision.Solid) {
     branch(x,y+h*0.38f,z,x,y+h*0.96f,z,0.145f,0.019f,9)
     val warmth = rng.nextFloat()*0.27f
     val spring = if (sin(x*6.81f+z*4.96f) > 0.63f) TerrainColor(0.68f,0.405f,0.127f) else springGreen
-    val count = if (pine) 54 else 19
+    val count = if (distant) (if (pine) 32 else 15) else if (pine) 54 else 19
     for (i in 0 until count) {
         val t = i.toFloat()/count
         val a = i*2.39996f+0.29f*rng.nextFloat()
@@ -114,7 +114,7 @@ internal fun drawTree(tree: WorldCollision.Solid) {
         branch(x,level,z,cx,cy,cz,if (pine) 0.042f else 0.083f,0.014f,4)
         val light = 0.78f + t*0.38f - dx*0.09f - dz*0.15f
         if (pine) {
-            for (j in 0..13) {
+            for (j in 0..13 step (if (distant) 2 else 1)) {
                 val f = j/14f
                 val bx = x+r*f*dx
                 val bz = z+r*f*dz
@@ -133,7 +133,7 @@ internal fun drawTree(tree: WorldCollision.Solid) {
             val size = h*(0.12f+0.058f*rng.nextFloat())
             val foliage = deepGreen.mix(spring, warmth+t*0.46f)
             // Overlapping folded sprays form an opaque centre and broken, sunlit edges.
-            repeat(105) {
+            repeat(if (distant) 38 else 105) {
                 val angle = rng.nextFloat()*TAU
                 val u = cos(angle)
                 val v = sin(angle)

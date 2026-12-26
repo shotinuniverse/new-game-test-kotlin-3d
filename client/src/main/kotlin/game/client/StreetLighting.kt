@@ -8,7 +8,8 @@ import kotlin.math.*
 
 /** Brass and iron street lamps. Glows retain depth testing against buildings. */
 internal object StreetLighting {
-    private val posts = listOf(-5f to 4f, 5f to 13f, -5f to 22f, 5f to 31f, -5f to 36f)
+    internal val posts = listOf(-5f to 4f, 5f to 13f, -5f to 22f, 5f to 31f, -5f to 36f) +
+        game.shared.Stable.lampPosts
 
     fun draw(camera: Vector3f, daylight: Float, time: Float) {
         val brightness = ((0.75f - daylight) / 0.55f).coerceIn(0f, 1f)

@@ -77,6 +77,8 @@ internal class WorldMap {
         ENEMY(1f, 0.28f, 0.25f, 5f),
         BANDIT(1f, 0.16f, 0.08f, 9f),
         NPC(1f, 0.78f, 0.28f, 6f),
+        STABLE(0.95f, 0.69f, 0.27f, 10f),
+        HORSE(0.83f, 0.56f, 0.31f, 5f),
         CAMP(0.84f, 0.49f, 1f, 9f),
     }
 
@@ -125,10 +127,12 @@ internal class WorldMap {
         drawNorth(width - 30f, 16f)
 
         val legend = listOf("Вы" to Marker.SELF, "Игроки" to Marker.PLAYER,
-            "Враги" to Marker.ENEMY, "Торговец" to Marker.NPC, "Лагерь" to Marker.CAMP)
-        Ui.rect(12f, height - 127f, 150f, 115f, 0.04f, 0.06f, 0.09f, 0.91f)
+            "Враги" to Marker.ENEMY, "Торговец" to Marker.NPC, "Конюшня" to Marker.STABLE,
+            "Лошадь" to Marker.HORSE, "Лагерь" to Marker.CAMP)
+        val legendH = 13f + legend.size * 21f
+        Ui.rect(12f, height - legendH - 12f, 150f, legendH, 0.04f, 0.06f, 0.09f, 0.91f)
         legend.forEachIndexed { index, (label, marker) ->
-            val y = height - 119f + index * 21f
+            val y = height - legendH - 4f + index * 21f
             Ui.rect(24f, y + 5f, 7f, 7f, marker.r, marker.g, marker.b, 1f)
             Ui.text(label, 40f, y, 15f, 0.85f, 0.9f, 1f)
         }
@@ -183,6 +187,7 @@ internal class WorldMap {
         label("Церковь",0f,51f)
         label("Лавка",-10f,40f)
         label("Лаборатория",11f,40f)
+        label("Конюшня",game.shared.Stable.CENTER_X,game.shared.Stable.CENTER_Z-4f)
         if (width>200f) label("Город",0f,30f)
         label("Лагерь",game.shared.CreepCamp.X,game.shared.CreepCamp.Z+3f)
         if (width>200f) {

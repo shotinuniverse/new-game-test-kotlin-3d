@@ -53,6 +53,10 @@ data class PlayerSnapshot(
     val pistolDurability: Int = Durability.MAX,
     /** Герой идёт на приседе: враг замечает его позже, особенно со спины. */
     val crouching: Boolean = false,
+    /** id лошади под всадником; 0 — герой идёт своими ногами. */
+    val ridingHorseId: Long = 0L,
+    /** Всадник поднял лошадь в галоп. */
+    val galloping: Boolean = false,
 ) {
     val wounds: Wounds get() = Wounds(legWound, armWound, legBleed, armBleed, legBleedRate, armBleedRate)
 }
@@ -131,6 +135,7 @@ data class WorldSnapshot(
     val projectiles: List<ProjectileView> = emptyList(),
     val supportsWeapons: Boolean = true,
     val worldTimeMillis: Long? = null,
+    val horses: List<HorseSnapshot> = emptyList(),
 )
 
 sealed class ClientCommand {
@@ -155,8 +160,10 @@ sealed class ClientCommand {
     data class Pose(
         override val playerId: Long, val x: Float, val y: Float, val z: Float, val yaw: Float,
         val respawnCount: Int? = null, val blocking: Boolean = false, val sprinting: Boolean = false,
-        val crouching: Boolean = false,
+        val crouching: Boolean = false, val galloping: Boolean = false,
     ) : OfPlayer()
+    /** Сесть на свободную лошадь рядом или спешиться (horseId = 0). */
+    data class Ride(override val playerId: Long, val horseId: Long) : OfPlayer()
     data class Snapshot(override val playerId: Long) : OfPlayer()
     data class SwordWindup(override val playerId: Long, val respawnCount: Int,
                            val stage: Int = 1, val linked: Boolean = false) : OfPlayer()
@@ -209,7 +216,8 @@ object GameProtocol {
     // Version 7: bleed timers and rates on the N snapshot line.
     // Version 8: crouch in POSE flags and the K player line.
     // Version 9: weapon durability on I and W snapshot lines, plus REPAIR commands.
-    const val VERSION = 9
+    // Version 10: horses and riders (H/R snapshot lines, RIDE command, GALLOP flag).
+    const val VERSION = 10
 
     /** Заголовок с версией протокола клиента. Сервер отвечает тем же заголовком. */
     const val VERSION_HEADER = "X-Game-Protocol"
@@ -246,17 +254,22 @@ object GameProtocol {
     fun poseRequest(
         playerId: Long, x: Float, y: Float, z: Float, yaw: Float,
         respawnCount: Int? = null, blocking: Boolean = false, sprinting: Boolean = false,
-        crouching: Boolean = false,
+        crouching: Boolean = false, galloping: Boolean = false,
     ): String {
         val head = "POSE $playerId ${format(x)} ${format(y)} ${format(z)} ${format(yaw)}"
-        if (!blocking && !sprinting && !crouching) return head + (respawnCount?.let { " $it" } ?: "")
+        if (!blocking && !sprinting && !crouching && !galloping) {
+            return head + (respawnCount?.let { " $it" } ?: "")
+        }
         val flags = listOfNotNull(
             if (blocking) "BLOCK" else null,
             if (sprinting) "SPRINT" else null,
             if (crouching) "CROUCH" else null,
+            if (galloping) "GALLOP" else null,
         ).joinToString("+")
         return "$head ${respawnCount ?: 0} $flags"
     }
+
+    fun rideRequest(playerId: Long, horseId: Long): String = "RIDE $playerId $horseId"
 
     fun raiseAttributeRequest(playerId: Long, attribute: Attribute, target: Int): String =
         "ATTRIBUTE $playerId ${attribute.name} $target"
@@ -314,6 +327,12 @@ object GameProtocol {
             "SNAPSHOT" -> {
                 if (parts.size != 2) return null
                 ClientCommand.Snapshot(parts[1].toLongOrNull() ?: return null)
+            }
+            "RIDE" -> {
+                if (parts.size != 3) return null
+                val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val horse = parts[2].toLongOrNull()?.takeIf { it >= 0 } ?: return null
+                ClientCommand.Ride(id, horse)
             }
             "SWORD_WINDUP" -> {
                 if (parts.size != 3 && parts.size != 5) return null
@@ -452,6 +471,13 @@ object GameProtocol {
         for (actor in snapshot.players) append("\nG ${actor.id} ${actor.stance.name}")
         for (actor in snapshot.players) append("\nK ${actor.id} ${if (actor.crouching) 1 else 0}")
         for (actor in snapshot.players) {
+            append("\nR ${actor.id} ${actor.ridingHorseId} ${if (actor.galloping) 1 else 0}")
+        }
+        for (horse in snapshot.horses) {
+            append("\nH ${horse.id} ${format(horse.x)} ${format(horse.y)} ${format(horse.z)} " +
+                "${format(horse.yaw)} ${horse.riderId} ${if (horse.galloping) 1 else 0}")
+        }
+        for (actor in snapshot.players) {
             append(
                 "\nN ${actor.id} ${format(actor.legWound)} ${format(actor.armWound)} " +
                     "${format(actor.legBleed)} ${format(actor.armBleed)} " +
@@ -555,11 +581,13 @@ object GameProtocol {
         val projectiles = mutableListOf<ProjectileView>()
         var progress: CharacterProgress? = null
         var worldTimeMillis: Long? = null
+        val horses = mutableListOf<HorseSnapshot>()
         val combat = mutableListOf<CombatEvent>()
         val maneuvers = mutableMapOf<Long, Maneuver>()
         val stances = mutableMapOf<Long, CombatStance>()
         val wounds = mutableMapOf<Long, Wounds>()
         val crouching = mutableMapOf<Long, Boolean>()
+        val riders = mutableMapOf<Long, Pair<Long, Boolean>>()
         for (line in lines.drop(2)) {
             val parts = line.split(' ')
             if (parts.firstOrNull() == "D") {
@@ -675,6 +703,32 @@ object GameProtocol {
                     "1" -> true
                     else -> error("Bad crouch flag: $line")
                 }
+            } else if (parts.firstOrNull() == "R") {
+                // Всадник: R id лошадь галоп.
+                require(parts.size == 4) { "Bad rider line: $line" }
+                val id = parts[1].toLongOrNull() ?: error("Bad rider id: $line")
+                val horse = parts[2].toLongOrNull()?.takeIf { it >= 0 } ?: error("Bad horse id: $line")
+                val gallop = when (parts[3]) {
+                    "0" -> false
+                    "1" -> true
+                    else -> error("Bad gallop flag: $line")
+                }
+                riders[id] = horse to gallop
+            } else if (parts.firstOrNull() == "H") {
+                // Лошадь: H id x y z yaw riderId галоп.
+                require(parts.size == 8) { "Bad horse line: $line" }
+                val id = parts[1].toLongOrNull() ?: error("Bad horse id: $line")
+                val coordinates = parts.subList(2, 5).map {
+                    coordinate(it) ?: error("Bad horse coordinate: $line")
+                }
+                val yaw = coordinate(parts[5]) ?: error("Bad horse yaw: $line")
+                val rider = parts[6].toLongOrNull()?.takeIf { it >= 0 } ?: error("Bad horse rider: $line")
+                val gallop = when (parts[7]) {
+                    "0" -> false
+                    "1" -> true
+                    else -> error("Bad horse gallop flag: $line")
+                }
+                horses += HorseSnapshot(id, coordinates[0], coordinates[1], coordinates[2], yaw, rider, gallop)
             } else {
                 // Player line: id x y z yaw [hp maxHp gold xp dead [respawnTimer] [level [respawnCount [wardrobe]]]]
                 require(parts.size >= 5) { "Bad player line: $line" }
@@ -740,11 +794,14 @@ object GameProtocol {
                 )
             }
             crouching[actor.id]?.let { value -> updated = updated.copy(crouching = value) }
+            riders[actor.id]?.let { (horse, gallop) ->
+                updated = updated.copy(ridingHorseId = horse, galloping = gallop)
+            }
             updated
         }
         return WorldSnapshot(selfId, armed, entities, shop, inventory, chests, adventure, combat, progress, projectiles,
             supportsWeapons = selfId in gear || players.none { it.id == selfId },
-            worldTimeMillis = worldTimeMillis)
+            worldTimeMillis = worldTimeMillis, horses = horses)
     }
 
     private fun snapshotVersion(line: String): Int {
@@ -766,7 +823,8 @@ object GameProtocol {
     private fun parsePose(parts: List<String>): ClientCommand.Pose? {
         if (parts.size !in 6..8) return null
         val flags = if (parts.size == 8) parts[7].split('+') else emptyList()
-        if (flags.any { it != "BLOCK" && it != "SPRINT" && it != "CROUCH" } || flags.size != flags.toSet().size) return null
+        if (flags.any { it != "BLOCK" && it != "SPRINT" && it != "CROUCH" && it != "GALLOP" } ||
+            flags.size != flags.toSet().size) return null
         return ClientCommand.Pose(
             playerId = parts[1].toLongOrNull() ?: return null,
             x = coordinate(parts[2]) ?: return null,
@@ -776,6 +834,7 @@ object GameProtocol {
             blocking = "BLOCK" in flags,
             sprinting = "SPRINT" in flags,
             crouching = "CROUCH" in flags,
+            galloping = "GALLOP" in flags,
             respawnCount = if (parts.size >= 7) parts[6].toIntOrNull()?.takeIf { it >= 0 } ?: return null else null,
         )
     }

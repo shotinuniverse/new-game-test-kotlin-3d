@@ -255,8 +255,9 @@ internal class Residents {
             WorldCollision.blocked(eye.x+(it.pos.x-eye.x)*f,0f,eye.z+(it.pos.z-eye.z)*f)
         } }
 
-    fun draw(time: Float, drawCivilians: Boolean = true) {
+    fun draw(time: Float, drawCivilians: Boolean = true, view: org.joml.Matrix4f? = null) {
         people.forEachIndexed { i, p ->
+            if (view!=null && !view.testSphere(p.pos.x,p.pos.y+1f,p.pos.z,1.65f)) return@forEachIndexed
             if (!p.guard && !drawCivilians) return@forEachIndexed
             glPushMatrix()
             glTranslatef(p.pos.x,p.pos.y,p.pos.z)
@@ -269,6 +270,7 @@ internal class Residents {
     companion object {
         private val models = List(6) { i ->
             SkeletalModel().apply {
+                investigatorEnabled = false
                 if (i%2 == 0) wardrobe = wardrobe.select(Outfit.STEALTH)
                 if (i%3 == 1) wardrobe = wardrobe.toggle(WearSlot.HEAD)
                 if (i%3 != 2) wardrobe = wardrobe.toggle(WearSlot.SHOULDERS)
@@ -290,15 +292,28 @@ internal class Residents {
             } else SkeletalAnimator.draw(guardModel)
         }
 
+        private val walks = mutableMapOf<Int, Walk>()
+        private class Walk(var last:Float, var phase:Float=0f, var strength:Float=0f) {
+            fun sample(now:Float,moving:Boolean,running:Boolean):Float {
+                val dt=(now-last).coerceIn(0f,.1f)
+                last=now
+                val target=if(!moving) 0f else if(running) 1.45f else 1f
+                strength+=(target-strength)*(1f-kotlin.math.exp(-dt*12f))
+                phase+=dt*(7f+maxOf(0f,strength-1f)*12f)
+                return strength
+            }
+        }
+
         fun drawPerson(i: Int, moving: Boolean = false, time: Float = 0f, fleeing: Boolean = false, stride: Float = 0f) {
-            val model = models[i]
+            val model = models[i % models.size]
             val state = if (moving && fleeing) SkeletalAnimator.State.SPRINT else if (moving) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE
             SkeletalAnimator.animate(model,state,if (fleeing && moving) stride else time*(if (moving) 8f else 2f)+i,0f)
             model.head.animRot.x += 0.17f
             glPushMatrix()
-            glScalef(1f,0.93f+0.024f*i,1f)
-            model.draw()
-            glPopMatrix()
+            glScalef(1f,.93f+.024f*i,1f)
+            try {
+                model.draw()
+            } finally { glPopMatrix() }
         }
     }
 }

@@ -113,11 +113,14 @@ class GameController(private val world: GameWorld) {
                 is ClientCommand.Pose -> {
                     world.setPose(
                         request.playerId, request.x, request.y, request.z, request.yaw, request.respawnCount,
-                        request.blocking, request.sprinting, request.crouching,
+                        request.blocking, request.sprinting, request.crouching, request.galloping,
                     )
                         ?: return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Unknown player"))
                     Handled.Snapshot(request.playerId)
                 }
+                is ClientCommand.Ride -> outcome(
+                    request.playerId, world.ride(request.playerId, request.horseId),
+                )
                 is ClientCommand.Dodge -> {
                     world.dodge(request.playerId, request.respawnCount, request.forward, request.strafe)
                         ?: return@locked Handled.Raw(protocolResponse(HttpStatus.BAD_REQUEST, "Unknown player"))

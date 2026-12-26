@@ -31,7 +31,8 @@ object Terrain {
         val bank = minOf(lake,river)
         val clearing = fade(((CreepCamp.radius(x.toFloat(),z.toFloat()) - 5.5f) / 3f).coerceIn(0f,1f))
         val town = fade((max(abs(x)-18f,abs(z-37f)-17f)/5f).coerceIn(0f,1f))
-        val dry = (hills + 0.48f*abs(hills) + 0.9f*envelope).coerceAtLeast(0f) * clearing * town
+        val yard = Stable.flatFactor(x.toFloat(), z.toFloat())
+        val dry = (hills + 0.48f*abs(hills) + 0.9f*envelope).coerceAtLeast(0f) * clearing * town * yard
         if (bank < 0f) mix(WATER_LEVEL,BED,fade((-bank/1.8f).coerceAtMost(1f)))
         else mix(WATER_LEVEL,dry,fade((bank/2.6f).coerceAtMost(1f)))
     }
@@ -48,13 +49,16 @@ object Terrain {
         val widening = ((z-15f)/6f).coerceIn(0f,1f)*2.7f
         val east = x.coerceIn(-11f,11f)
         val north = z.coerceIn(-9f,0f)
+        // Прямой подъезд от главной дороги к воротам Северной конюшни.
+        val stableDrive = maxOf(abs(x-6.7f)-6.9f, abs(z-14.6f)-1.15f)
         return minOf(
             kotlin.math.hypot(x,z-south)-widening,
             kotlin.math.hypot(x-east,z),
             max(abs(abs(x)-9f)-3f,abs(z-43f)-4f),
             kotlin.math.hypot(x+3f*((-north-5f)/3f).coerceIn(0f,1f),z-north),
             kotlin.math.hypot(x-x.coerceIn(-16f,16f),z-36f)-2.7f,
-            kotlin.math.hypot(x*(0.65f),z-36f)-3.5f
+            kotlin.math.hypot(x*(0.65f),z-36f)-3.5f,
+            stableDrive,
         )
     }
 

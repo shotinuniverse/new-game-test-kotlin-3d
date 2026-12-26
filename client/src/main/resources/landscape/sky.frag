@@ -2,35 +2,86 @@ varying vec3 ray;
 float cloud(vec2 p) {
     return layers(p+vec2(0.46,-0.27)*field(p*0.4+time*0.045));
 }
+float starHash(vec3 p) {
+    return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);
+}
+float stars(vec3 dir) {
+    vec3 p = dir*175.0;
+    vec3 c = floor(p);
+    float h = starHash(c);
+    if (h < 0.991) return 0.0;
+    float h2 = starHash(c+vec3(17.3,5.1,9.7));
+    vec3 jitter = vec3(h2-0.5,fract(h2*11.7)-0.5,fract(h2*31.3)-0.5)*0.7;
+    float d = length(fract(p)-0.5-jitter);
+    float twinkle = 0.72+0.28*sin(time*(1.6+h2*3.5)+h*43.0);
+    return exp(-d*d*38.0)*(0.38+0.62*h2)*twinkle;
+}
 void main() {
     vec3 v = normalize(ray);
-    float d = length(v-normalize(sun));
+    vec3 sunDir = normalize(sun);
+    vec3 moonD = normalize(moonDir);
+    float d = length(v-sunDir);
     vec3 color = air(v);
-    // Paired circles and engraved divisions like a brass measuring instrument.
-    vec3 axis = normalize(sun);
+    // Stars live on the world sky, show only in a clear night and fade with dawn/clouds.
+    float nightForStars = 1.0-smoothstep(0.02,0.30,daylight);
+    float starMask = nightForStars*(1.0-smoothstep(0.15,0.50,cloudCover));
+    color += vec3(0.80,0.86,1.0)*stars(v)*starMask*1.8;
+    // The far skyline is a fixed world backdrop. Only the light on it depends on the sun;
+    // the sun and moon themselves are drawn from world-space uniform directions.
+    vec3 axis = normalize(vec3(-0.3636,0.225,-0.8929));
     vec3 right = normalize(cross(axis,vec3(0.0,1.0,0.0)));
     vec3 up = cross(right,axis);
-    if (d < 0.23) {
-        float a = atan(dot(v,up),dot(v,right));
-        float noise = field(v.xy*290.0);
-        float radius = d+0.0015*(noise-0.5);
-        vec3 brass = vec3(1.0,0.76,0.39);
-        color += brass*(0.35*exp(-radius*12.0)+0.41*exp(-abs(radius-0.049)*65.0))*
-            (1.0-smoothstep(0.13,0.23,d));
-        color = mix(vec3(1.0,0.956,0.741),color,smoothstep(0.046,0.049,radius));
-        vec2 dial = vec2(dot(v,right),dot(v,up));
-        float pair = abs(length(vec2(abs(dial.x)-0.027,dial.y))-0.068);
-        float scale = pow(max(0.0,cos(48.0*a)),8.0)*exp(-abs(radius-0.11)*190.0);
-        color += brass*(0.69*exp(-pair*730.0)+0.47*exp(-abs(radius-0.106)*900.0)+scale*0.55);
+
+    // --- sun: a real world-space celestial body, never part of the painted backdrop.
+    float sunArc = acos(clamp(dot(v,sunDir),-1.0,1.0));
+    float sunMask = smoothstep(-0.035,0.04,sun.y)*sunVisibility;
+    float sunColorMix = smoothstep(0.0,0.32,sun.y);
+    vec3 sunTint = mix(vec3(1.0,0.56,0.24),vec3(1.0,0.95,0.80),sunColorMix);
+    color += sunTint*(0.32*exp(-sunArc*10.0)+0.55*exp(-sunArc*42.0))*sunMask;
+    float sunDisc = 1.0-smoothstep(0.026,0.031,sunArc);
+    color = mix(color,sunTint*1.55,sunDisc*sunMask);
+
+    // --- moon: same ecliptic, phase-shaded sphere reconstructed from the disc normal.
+    if (moonVisible > 0.5 && sunVisibility > 0.02) {
+        vec3 mx = normalize(cross(vec3(0.0,1.0,0.0),moonD));
+        vec3 my = normalize(cross(moonD,mx));
+        float mArc = acos(clamp(dot(v,moonD),-1.0,1.0));
+        float mr = 0.036;
+        if (mArc < mr) {
+            float q = mArc/mr;
+            float qx = dot(v,mx)/mr;
+            float qy = dot(v,my)/mr;
+            float nz = sqrt(max(0.0,1.0-qx*qx-qy*qy));
+            vec3 n = normalize(mx*qx+my*qy-moonD*nz);
+            float lit = smoothstep(-0.04,0.10,dot(n,sunDir));
+            float edge = 1.0-smoothstep(0.88,1.0,q);
+            vec3 dark = vec3(0.055,0.070,0.11);
+            vec3 bright = vec3(0.79,0.84,0.93)*(0.80+0.20*nz);
+            color = mix(color,mix(dark,bright,lit),edge*sunVisibility);
+        }
+        color += vec3(0.36,0.43,0.58)*0.10*exp(-mArc*18.0)*sunVisibility;
     }
-    if(v.y > 0.035) {
-        vec2 p = v.xz/(v.y+0.04)*2.2 + vec2(17.1-time*0.047,5.4-time*0.013);
-        float density = cloud(p);
-        float opacity = smoothstep(0.31,0.57,density)*smoothstep(0.025,0.19,v.y);
-        float light = clamp(0.56+2.5*(density-cloud(p+sun.xz*0.19))-0.85*(density-0.55),0.0,1.0);
-        vec3 vapor = mix(vec3(0.077,0.131,0.15),vec3(0.56,0.61,0.595),light);
-        vapor += vec3(0.52,0.33,0.12)*exp(-4.0*d)*light;
-        color = mix(color,vapor,opacity*(0.08+0.88*smoothstep(0.055,0.255,d)));
+
+    // --- weather clouds: cloudCover controls how much of the sky and sun they hide.
+    if(v.y > 0.035 && cloudCover > 0.001) {
+        vec2 p = v.xz/(v.y+0.04)*2.2 + vec2(17.1,5.4) - cloudOffset;
+        // Two scales of noise give fluffy edges instead of muddy low-resolution stains.
+        float detail = field(p*3.1+vec2(0.0,time*0.027));
+        float density = cloud(p)+0.16*(detail-0.5);
+        float edge = smoothstep(0.0,0.08,cloudCover);
+        float threshold = mix(0.68,0.22,cloudCover);
+        float opacity = smoothstep(threshold,threshold+0.20,density)*smoothstep(0.025,0.19,v.y)*edge;
+        // Compare density with the cloud shifted towards the sun: sun-facing tops are
+        // pearl-white while the shaded underside stays a soft blue-grey, never charcoal.
+        vec2 probe = p+sun.xz*0.24;
+        float probeDensity = cloud(probe)+0.16*(field(probe*3.1+vec2(0.0,time*0.027))-0.5);
+        float light = clamp(0.58+2.0*(density-probeDensity)+0.30*(v.y-0.25),0.0,1.0);
+        vec3 dayVapor = mix(vec3(0.44,0.50,0.57),vec3(0.94,0.95,0.94),light);
+        dayVapor += vec3(0.34,0.24,0.10)*exp(-4.5*d)*light*sunVisibility;
+        vec3 vapor = mix(vec3(0.026,0.038,0.058),dayVapor,clamp(daylight,0.0,1.0));
+        vapor = mix(vapor,vapor*vec3(0.72,0.77,0.82),smoothstep(0.45,1.0,cloudCover)*0.72);
+        vapor = mix(vapor,vapor*vec3(0.77,0.82,0.89),rainAmount);
+        color = mix(color,vapor,clamp(opacity,0.0,1.0));
     }
     // Two continuous ridgelines sampled on a circle to avoid a seam at north.
     if(v.y < 0.29) {

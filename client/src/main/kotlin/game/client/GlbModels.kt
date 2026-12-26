@@ -1,0 +1,124 @@
+package game.client
+
+/** GLB resources owned by the current OpenGL context. */
+internal object GlbModels {
+    private val models = mutableMapOf<String, List<GlbMeshBuffer>>()
+
+    private class Animated(bytes: ByteArray) : AutoCloseable {
+        val asset = GlbAnimatedAsset.read(bytes)
+        val parts = mutableListOf<GlbAnimatedMesh>()
+        init {
+            try {
+                for (part in asset.parts.sortedBy { it.mesh.material?.alphaMode == "BLEND" }) {
+                    parts += GlbAnimatedMesh(part.mesh, part.node, asset.nodes, part.skeleton,
+                        part.influences.joints, part.influences.weights)
+                }
+            } catch (failure: Throwable) {
+                close()
+                throw failure
+            }
+        }
+
+        val bind = GlbPose.evaluate(asset.nodes, null, 0f)
+        val bones = asset.parts.flatMap { it.skeleton.joints.toList() }.distinct()
+            .associateBy { asset.nodes[it].name }
+
+        fun draw(seconds: Float, clip: Int) {
+            val animation = asset.animations.getOrNull(clip)
+            require(animation != null || (clip == 0 && asset.animations.isEmpty()))
+            val duration = animation?.channels?.maxOfOrNull { it.times.last() } ?: 0f
+            val time = if (duration > 0f) seconds % duration else 0f
+            val pose = GlbPose.evaluate(asset.nodes, animation, time)
+            for (part in parts) part.drawPose(pose)
+        }
+
+        override fun close() = parts.forEach { it.close() }
+    }
+
+    private val animated = mutableMapOf<String, Animated>()
+
+    private var context: org.lwjgl.opengl.GLCapabilities? = null
+    private fun checkContext() {
+        val current = org.lwjgl.opengl.GL.getCapabilities()
+        if (current !== context) {
+            // Buffer names belong to the previous context and cannot be deleted here.
+            animated.clear()
+            models.clear()
+            context = current
+        }
+    }
+    private fun model(resource:String): Animated {
+        checkContext()
+        return animated.getOrPut(resource) {
+            Animated(requireNotNull(javaClass.getResourceAsStream(resource)) { resource }.use { it.readBytes() })
+        }
+    }
+
+    fun drawAnimated(resource: String, seconds: Float, clip: Int = 0) =
+        model(resource).draw(seconds,clip)
+
+    // Procedural motion is applied in world axes relative to each bone's bind pose.
+    fun pose(resource:String, motion:(String,org.joml.Matrix4f)->Unit) {
+        val model = model(resource)
+        val world = model.bind.map { org.joml.Matrix4f(it) }
+        for ((name,index) in model.bones) motion(name,world[index])
+        model.parts.forEach { it.drawPose(world) }
+    }
+
+    /** Applies local joint rotations while preserving the hierarchy and bind transforms. */
+    fun poseHierarchy(resource:String,
+        armFlush: Float = 0f,
+        afterPose: ((List<org.joml.Matrix4f>,List<org.joml.Matrix4f>,Map<String,Int>)->Unit)? = null,
+        bindMotion: ((String,org.joml.Matrix4f,org.joml.Matrix4f)->Unit)? = null,
+        motion:(String,org.joml.Matrix4f)->Unit) {
+        val model = model(resource)
+        val nodes = model.asset.nodes
+        val parent = IntArray(nodes.size) { -1 }
+        nodes.forEachIndexed { index, node -> node.children.forEach { parent[it] = index } }
+        val world = List(nodes.size) { org.joml.Matrix4f() }
+        val done = BooleanArray(nodes.size)
+        fun visit(index:Int) {
+            if (done[index]) return
+            val node = nodes[index]
+            val local = node.matrix?.let { org.joml.Matrix4f(it) }
+                ?: org.joml.Matrix4f().translationRotateScale(node.translation,node.rotation,node.scale)
+            if (model.bones[node.name] == index) {
+                if (bindMotion != null) bindMotion(node.name,local,model.bind[index])
+                else motion(node.name,local)
+            }
+            if (parent[index] >= 0) {
+                visit(parent[index])
+                world[index].set(world[parent[index]]).mul(local)
+            } else world[index].set(local)
+            done[index] = true
+        }
+        nodes.indices.forEach(::visit)
+        model.parts.forEach { it.drawPose(world, armFlush) }
+        afterPose?.invoke(world,model.bind,model.bones)
+    }
+
+    fun draw(resource: String) {
+        checkContext()
+        require(resource.startsWith("/")) { "Expected an absolute classpath resource" }
+        val buffers = models.getOrPut(resource) {
+            val bytes = requireNotNull(javaClass.getResourceAsStream(resource)) { "Missing GLB resource: $resource" }
+                .use { it.readBytes() }
+            val created = mutableListOf<GlbMeshBuffer>()
+            try {
+                for (mesh in GlbLoader.readScene(bytes).sortedBy { it.material?.alphaMode == "BLEND" }) created += GlbMeshBuffer(mesh)
+                created
+            } catch (failure: Throwable) {
+                created.forEach(GlbMeshBuffer::close)
+                throw failure
+            }
+        }
+        buffers.forEach(GlbMeshBuffer::draw)
+    }
+
+    fun dispose() {
+        animated.values.forEach { it.close() }
+        animated.clear()
+        models.values.flatten().forEach(GlbMeshBuffer::close)
+        models.clear()
+    }
+}
