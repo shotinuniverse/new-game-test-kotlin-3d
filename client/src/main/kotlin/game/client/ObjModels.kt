@@ -67,10 +67,17 @@ internal object ObjModels {
     }
 
     private var texture = 0
+    private var context: org.lwjgl.opengl.GLCapabilities? = null
     private data class Mesh(val buffer: Int, val count: Int)
     private val meshes = mutableMapOf<Asset, Mesh>()
 
     fun draw(asset: Asset) {
+        val current = org.lwjgl.opengl.GL.getCapabilities()
+        if (context !== current) {
+            meshes.clear()
+            texture = 0
+            context = current
+        }
         if (texture == 0) texture = loadTexture()
         val mesh = meshes.getOrPut(asset) { compile(asset) }
         glEnable(GL_TEXTURE_2D)
@@ -99,10 +106,13 @@ internal object ObjModels {
     fun dispose() {
         Weathering.dispose()
         AcademyCargo.dispose()
-        meshes.values.forEach { glDeleteBuffers(it.buffer) }
+        if (context != null && context === org.lwjgl.opengl.GL.getCapabilities()) {
+            meshes.values.forEach { glDeleteBuffers(it.buffer) }
+            if (texture != 0) glDeleteTextures(texture)
+        }
         meshes.clear()
-        if (texture != 0) glDeleteTextures(texture)
         texture = 0
+        context = null
     }
 
     private fun compile(asset: Asset): Mesh {

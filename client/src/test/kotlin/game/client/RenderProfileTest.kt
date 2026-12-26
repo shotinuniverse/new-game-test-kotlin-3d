@@ -9,6 +9,7 @@ import org.lwjgl.opengl.GL15.*
 import org.lwjgl.opengl.GL33.*
 import java.lang.management.ManagementFactory
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import org.junit.jupiter.api.Assumptions.assumeTrue
 
 class RenderProfileTest {
@@ -59,8 +60,10 @@ class RenderProfileTest {
                     scene.begin(1280,720,sky.daylight,0f)
                     glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
                     SunMap.render(eye,sky,weather,actors)
+                    assertEquals(GL_NO_ERROR, glGetError(), "$profile / shadow map")
                     terrain.draw(eye,t,Matrix4f(projection).mul(view),sky=sky,weather=weather)
                     Materials.frame(eye,sky,weather)
+                    assertEquals(GL_NO_ERROR, glGetError(), "$profile / material shader")
                     StableRenderer.draw(t)
                     horses.update(1f/60f)
                     horses.drawFree()
@@ -74,7 +77,7 @@ class RenderProfileTest {
                         memory+=bytes()-used
                         if(query!=0) gpu+=glGetQueryObjectui64(query,GL_QUERY_RESULT)/1e6
                     }
-                    check(glGetError()==GL_NO_ERROR)
+                    assertEquals(GL_NO_ERROR, glGetError(), "$profile / frame $i")
                 }
                 println("$profile fps=${1000/times.average()} p95ms=${times.sorted()[30]} cpuMs=${cpu/32} gpuMs=${gpu/32} bytes=${memory/32}")
             }

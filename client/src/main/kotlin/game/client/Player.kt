@@ -205,12 +205,14 @@ class Player {
         return true
     }
 
-    fun dodge(input: PlayerInput): Boolean {
+    fun dodge(input: PlayerInput, enqueue: (forward: Int, strafe: Int) -> Boolean = { _, _ -> true }): Boolean {
         if (isDead || ridingHorseId != 0L || !onGround || isCrouching || blocking || pistolReloading ||
             !weaponReady || attackCooldown > 0f || dodgeCooldown > 0f || !StaminaRules.canDodge(stamina, exhausted)) return false
-        val forward = input.forward.compareTo(input.backward).toFloat()
-        val side = input.right.compareTo(input.left).toFloat()
-        val back = if (forward == 0f && side == 0f) -1f else forward
+        val forward = input.forward.compareTo(input.backward)
+        val strafe = input.right.compareTo(input.left)
+        if (!enqueue(forward, strafe)) return false
+        val side = strafe.toFloat()
+        val back = if (forward == 0 && strafe == 0) -1f else forward.toFloat()
         val length = kotlin.math.hypot(back,side).coerceAtLeast(1f)
         dodgeX = (kotlin.math.sin(yaw)*back-kotlin.math.cos(yaw)*side)/length
         dodgeZ = (-kotlin.math.cos(yaw)*back-kotlin.math.sin(yaw)*side)/length

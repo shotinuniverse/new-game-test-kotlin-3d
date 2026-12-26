@@ -5,6 +5,7 @@ import game.shared.WeatherState
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.GLCapabilities
 import org.lwjgl.opengl.GL11.*
 import org.lwjgl.opengl.GL13.*
 import org.lwjgl.opengl.GL14.GL_DEPTH_COMPONENT24
@@ -15,19 +16,26 @@ import kotlin.math.round
 /** Texel-snapped orthographic depth pass. Texture units 0–4 belong to Materials. */
 internal object SunMap {
     private const val size = 1024
+    private var context: GLCapabilities? = null
     private var texture = 0
     private var fbo = 0
     private val matrix = Matrix4f()
     private var strength = 0f
-    val active get() = strength > 0f
+    val active get() = strength > 0f && context === GL.getCapabilities()
     val source by lazy {
         checkNotNull(javaClass.getResourceAsStream("/landscape/shadow.glsl")).bufferedReader().use { it.readText() }
     }
 
     fun render(eye: Vector3f, sky: SkyState, weather: WeatherState, actors: List<DynamicShadows.Character>) {
+        val current = GL.getCapabilities()
+        if (context !== current) {
+            texture = 0
+            fbo = 0
+            context = current
+        }
         strength = 0f
         val light = DynamicShadows.sunStrength(sky,weather)
-        if (light <= .01f || !GL.getCapabilities().OpenGL30) return
+        if (light <= .01f || !current.OpenGL30) return
         val oldDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING)
         val oldRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING)
         val program = glGetInteger(GL_CURRENT_PROGRAM)
@@ -86,18 +94,22 @@ internal object SunMap {
     }
 
     fun bind(program: Int) {
+        val hasShadow = active
         val unit = glGetInteger(GL_ACTIVE_TEXTURE)
         glActiveTexture(GL_TEXTURE5)
-        glBindTexture(GL_TEXTURE_2D,texture)
+        glBindTexture(GL_TEXTURE_2D, if (hasShadow) texture else 0)
         glActiveTexture(unit)
         glUniform1i(glGetUniformLocation(program,"sunDepth"),5)
-        glUniform1f(glGetUniformLocation(program,"shadowPower"),strength)
-        if (active) glUniformMatrix4fv(glGetUniformLocation(program,"sunMatrix"),false,matrix.get(FloatArray(16)))
+        glUniform1f(glGetUniformLocation(program,"shadowPower"), if (hasShadow) strength else 0f)
+        if (hasShadow) glUniformMatrix4fv(glGetUniformLocation(program,"sunMatrix"),false,matrix.get(FloatArray(16)))
     }
 
     fun dispose() {
-        if (fbo != 0) glDeleteFramebuffers(fbo)
-        if (texture != 0) glDeleteTextures(texture)
+        if (context != null && context === GL.getCapabilities()) {
+            if (fbo != 0) glDeleteFramebuffers(fbo)
+            if (texture != 0) glDeleteTextures(texture)
+        }
+        context = null
         fbo = 0
         texture = 0
         strength = 0f

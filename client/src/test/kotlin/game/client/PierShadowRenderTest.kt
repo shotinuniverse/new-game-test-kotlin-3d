@@ -8,6 +8,7 @@ import org.lwjgl.opengl.GL11.*
 import java.awt.image.BufferedImage
 import java.nio.ByteBuffer
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 
@@ -39,9 +40,11 @@ class PierShadowRenderTest {
             // Same order as the game: ground, actors, then water. The pier belongs to
             // the ground pass so the actor shadow cannot leave a hole in the deck.
             terrain.draw(eye, 5f, Matrix4f(projection).mul(view), compileBudget = 64)
+            assertEquals(GL_NO_ERROR, glGetError(), "Pier terrain")
             hero.drawBody()
+            assertEquals(GL_NO_ERROR, glGetError(), "Pier character")
             terrain.drawWater(5f, eye)
-            check(glGetError() == GL_NO_ERROR)
+            assertEquals(GL_NO_ERROR, glGetError(), "Pier water")
 
             val pixels = ByteBuffer.allocateDirect(width * height * 4)
             glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels)

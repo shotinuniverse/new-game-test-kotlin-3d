@@ -3,6 +3,8 @@ package game.client
 import game.shared.*
 import org.joml.Matrix4f
 import org.joml.Vector3f
+import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.GLCapabilities
 import org.lwjgl.opengl.GL11.*
 import org.lwjgl.opengl.GL13.*
 import org.lwjgl.opengl.GL20.*
@@ -12,8 +14,9 @@ internal object Materials {
         GLB(0f,1f), STONE(0f,.86f), WOOD(0f,.69f), CLOTH(0f,.94f),
         LEATHER(0f,.48f), COAT(0f,.64f), BRASS(.92f,.32f)
     }
-    val available get() = program != 0
+    val available get() = program != 0 && context === GL.getCapabilities()
     var hdr = false
+    private var context: GLCapabilities? = null
     private var program = 0
     private val locations = mutableMapOf<String,Int>()
     private fun loc(name:String) = locations.getOrPut(name) { glGetUniformLocation(program,name) }
@@ -38,7 +41,12 @@ internal object Materials {
 
     // Called once with the unmodified camera modelview.
     fun frame(camera:Vector3f, sky:SkyState, weather:WeatherState, wet:Float=0f) {
-        if(program==0) program=compile()
+        if (!available) {
+            locations.clear()
+            program = 0
+            context = GL.getCapabilities()
+            program = compile()
+        }
         val previous=glGetInteger(GL_CURRENT_PROGRAM)
         glUseProgram(program)
         SunMap.bind(program)
@@ -61,7 +69,7 @@ internal object Materials {
     }
 
     fun use(kind:Kind, material:GlbLoader.Material?=null, textures:IntArray?=null, normals:Boolean=false) {
-        if(program==0) return
+        if (!available) return
         glUseProgram(program)
         glUniform1i(loc("kind"),kind.ordinal)
         glUniform1i(loc("fogged"),if(glIsEnabled(GL_FOG)) 1 else 0)
@@ -84,10 +92,11 @@ internal object Materials {
         }
     }
 
-    fun end() { if(program!=0) glUseProgram(0) }
+    fun end() { if (available) glUseProgram(0) }
     fun dispose() {
-        if(program!=0) glDeleteProgram(program)
+        if (available) glDeleteProgram(program)
         locations.clear()
-        program=0
+        program = 0
+        context = null
     }
 }

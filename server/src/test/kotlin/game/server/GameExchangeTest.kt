@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Test
 import org.springframework.http.MediaType
 import org.springframework.transaction.PlatformTransactionManager
@@ -232,6 +233,8 @@ class GameExchangeTest {
     private var playerSaveEntered: CountDownLatch? = null
     private var blockPlayerSave: CountDownLatch? = null
     private var blockedPlayerSaveId: Long? = null
+    private var beforeInventoryInsert: (Inventory) -> Unit = {}
+    private var purchaseLookups = 0
     private var storedChestOpen = false
     private val storedCreeps = mutableMapOf<Long,game.server.repositories.CreepState>()
     private val objects = Mockito.mock(WorldObjectRepository::class.java).also {
@@ -814,7 +817,8 @@ class GameExchangeTest {
 
         commits.failCommit = true
         val storedGold = dbPlayers.getValue(id).gold
-        val bought = txWorld.locked { txWorld.buy(id, 1) }
+        val key = "commit-retry"
+        val bought = txWorld.locked { txWorld.buy(id, 1, key) }
         assertTrue(bought is GameWorld.Outcome.Ok)
         assertTrue(txWorld.locked { txWorld.snapshot(id) }.inventory.single().invId < 0L)
 
@@ -823,12 +827,68 @@ class GameExchangeTest {
         assertTrue(dbInventory.values.none { it.playerId == id })
         assertTrue(txWorld.locked { txWorld.snapshot(id) }.inventory.single().invId < 0L)
 
+        txWorld.withPurchaseReplay(id, key) { assertTrue(it) }
         commits.failCommit = false
         txWorld.flushPersistence()
         val saved = txWorld.locked { txWorld.snapshot(id) }.inventory.single()
         assertTrue(saved.invId > 0L)
         assertEquals(saved.invId, dbInventory.keys.single { dbInventory.getValue(it).playerId == id })
         assertEquals(100, dbPlayers.getValue(id).gold)
+    }
+
+    @Test
+    fun `wear and repair during insert persist the last weapon durability after rejoin`() {
+        val id = joinWithProgress(gold = 1000)
+        enterShop(id)
+        val bought = assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.locked { world.buy(id, 2, "in-flight-sword") })
+        val temporaryId = bought.snapshot.inventory.single().invId
+        world.locked { world.setItemDurabilityForTest(id, temporaryId, 60) }
+
+        duringInventoryInsert {
+            world.withPurchaseReplay(id, "in-flight-sword") { assertTrue(it) }
+            world.locked {
+                assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.repair(id, temporaryId))
+                world.setItemDurabilityForTest(id, temporaryId, 83)
+                assertTrue(world.leave(id))
+            }
+        }
+        assertEquals(83, dbInventory.values.single().durability)
+        val restored = snapshot(joinAs(id))
+        assertEquals(83, restored.inventory.single().durability)
+    }
+
+    @Test
+    fun `selling while insert is in flight deletes the committed inventory row`() {
+        val id = joinWithProgress(gold = 1000)
+        enterShop(id)
+        val bought = assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.locked { world.buy(id, 2) })
+        val temporaryId = bought.snapshot.inventory.single().invId
+
+        duringInventoryInsert {
+            world.locked { assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.sell(id, temporaryId)) }
+        }
+        assertTrue(dbInventory.isEmpty())
+        assertTrue(world.locked { world.snapshot(id).inventory }.isEmpty())
+    }
+
+    private fun duringInventoryInsert(action: () -> Unit) {
+        val inserted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        beforeInventoryInsert = {
+            inserted.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        java.util.concurrent.Executors.newSingleThreadExecutor().use { executor ->
+            val write = executor.submit { world.flushPersistence() }
+            try {
+                assertTrue(inserted.await(5, TimeUnit.SECONDS))
+                action()
+            } finally {
+                release.countDown()
+            }
+            write.get(5, TimeUnit.SECONDS)
+        }
+        beforeInventoryInsert = {}
     }
 
     @Test
@@ -1438,6 +1498,22 @@ class GameExchangeTest {
         val another = snapshot(exchange(GameProtocol.buyRequest(me, 1, "retrykey02")))
         assertEquals(0, another.players.first { it.id == me }.gold)
         assertEquals(2, another.inventory.size)
+    }
+
+    @Test
+    fun `purchase replay consults the database after the committed cache evicts its key`() {
+        val me = joinWithProgress(gold = 10_000)
+        enterShop(me)
+        val firstKey = "purchase-0"
+        repeat(1025) { index ->
+            assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.locked { world.buy(me, 6, "purchase-$index") })
+        }
+        world.flushPersistence()
+
+        val replay = snapshot(exchange(GameProtocol.buyRequest(me, 6, firstKey)))
+        assertEquals(1025, replay.inventory.size)
+        assertEquals(10_000 - 1025 * 5, replay.players.single { it.id == me }.gold)
+        assertEquals(1, purchaseLookups)
     }
 
     @Test
@@ -2645,6 +2721,7 @@ class GameExchangeTest {
         when (method) {
             "save" -> {
                 val row = args!![0] as Inventory
+                if (row.id == 0L) beforeInventoryInsert(row)
                 val saved = if (row.id == 0L) row.copy(id = nextInvId.incrementAndGet()) else row
                 dbInventory[saved.id] = saved
                 saved
@@ -2668,7 +2745,10 @@ class GameExchangeTest {
     // Покупки с ключом повтора: сервер обязан помнить их даже после аварийной остановки
     private fun purchaseRepo(): PurchaseRequestRepository = stub(PurchaseRequestRepository::class.java) { method, args ->
         when (method) {
-            "existsById" -> dbPurchases.containsKey(args!![0] as PurchaseRequestKey)
+            "existsById" -> {
+                purchaseLookups++
+                dbPurchases.containsKey(args!![0] as PurchaseRequestKey)
+            }
             "save" -> {
                 val row = args!![0] as PurchaseRequest
                 dbPurchases[row.id] = row
