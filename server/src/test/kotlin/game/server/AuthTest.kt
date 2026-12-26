@@ -3,6 +3,7 @@ package game.server
 import game.server.auth.Accounts
 import game.server.auth.AuthController
 import game.server.auth.PasswordHash
+import game.server.cache.InMemoryGameCache
 import game.server.entities.Inventory
 import game.server.entities.Item
 import game.server.entities.Player
@@ -38,11 +39,15 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
 class AuthTest {
     private val nextPlayerId = AtomicLong()
     private val dbPlayers = LinkedHashMap<Long, Player>()
+    private val cache = InMemoryGameCache()
 
-    private val accounts = Accounts(playerRepo())
+    private val accounts = Accounts(playerRepo(), cache)
     private val mvc = MockMvcBuilders.standaloneSetup(
         AuthController(accounts),
-        GameController(GameWorld(playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(), Mockito.mock(WorldObjectRepository::class.java))),
+        GameController(GameWorld(
+            playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(),
+            Mockito.mock(WorldObjectRepository::class.java), cache = cache,
+        )),
     ).build()
 
     @Test
@@ -123,6 +128,18 @@ class AuthTest {
         mvc.perform(get(GameApi.ME).header("Authorization", GameApi.authorization("no-such-token")))
             .andExpect(status().isUnauthorized)
         mvc.perform(get(GameApi.ME)).andExpect(status().isUnauthorized)
+    }
+
+    @Test
+    fun `session token is cached on login and removed on logout`() {
+        val body = KeyValues.decode(post(GameApi.REGISTER, "username=cached\npassword=pass1234\n", 200))
+        val token = body["token"]!!
+        val playerId = body["playerId"]!!.toLong()
+        assertEquals(playerId, cache.sessions[token]?.playerId)
+
+        mvc.perform(post(GameApi.LOGOUT).header("Authorization", GameApi.authorization(token)))
+            .andExpect(status().isOk)
+        assertNull(cache.sessions[token])
     }
 
     @Test

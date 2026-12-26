@@ -1,7 +1,9 @@
 package game.server
 
 import game.server.entities.Player
+import game.server.entities.withProgress
 import game.server.repositories.PlayerRepository
+import game.server.entities.toProgress
 import game.shared.Attribute
 import game.shared.CharacterProgress
 import game.shared.Skill
@@ -25,14 +27,14 @@ class CharacterProgressPersistenceTest {
     @Test
     fun `migrated server database stores attributes skill practice and book use`() {
         val player = players.save(Player(username = "progress-test", passwordHash = "test", displayName = "Test"))
-        val trained = CharacterProgress.decode(player.characterProgress)
+        val trained = player.toProgress()
             .raise(Attribute.STRENGTH, 1, 2)!!
             .practice(Skill.ONE_HANDED, CharacterProgress.COMBAT_XP)
             .read(SkillBook.LOCKS)!!
-        players.saveAndFlush(player.copy(characterProgress = trained.encode(includeRighteousness = true)))
+        players.saveAndFlush(player.withProgress(trained))
         entityManager.clear()
 
-        val restored = CharacterProgress.decode(players.findById(player.id).orElseThrow().characterProgress)
+        val restored = players.findById(player.id).orElseThrow().toProgress()
         assertEquals(trained, restored)
         assertEquals(null, restored.read(SkillBook.LOCKS))
     }

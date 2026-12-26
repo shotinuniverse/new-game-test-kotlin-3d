@@ -48,3 +48,4 @@ build/
 /server/build-release/
 /server/updates/
 /server/.server-run.pid
+/prometheus/

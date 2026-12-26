@@ -1,5 +1,6 @@
 package game.server.update
 
+import game.server.cache.GameCache
 import game.shared.GameApi
 import game.shared.UpdateManifest
 import org.springframework.beans.factory.annotation.Value
@@ -18,7 +19,10 @@ import java.nio.file.Path
  * `gradlew :launcher:publishUpdate`; сервер только отдаёт то, что названо в манифесте.
  */
 @RestController
-class UpdateController(@Value("\${game.updates.dir}") updatesDir: String) {
+class UpdateController(
+    @Value("\${game.updates.dir}") updatesDir: String,
+    private val cache: GameCache? = null,
+) {
     private val dir = Path.of(updatesDir)
     private val manifestFile = dir.resolve("manifest.txt")
 
@@ -41,11 +45,16 @@ class UpdateController(@Value("\${game.updates.dir}") updatesDir: String) {
     }
 
     /** Текст манифеста; null, когда сборки ещё не публиковались. */
-    private fun readManifest(): String? = try {
-        if (Files.isRegularFile(manifestFile)) Files.readString(manifestFile) else null
-    } catch (unreadable: IOException) {
-        // Манифест как раз заменяется публикацией — лаунчер спросит ещё раз
-        null
+    private fun readManifest(): String? {
+        cache?.updateManifest()?.let { return it }
+        val manifest = try {
+            if (Files.isRegularFile(manifestFile)) Files.readString(manifestFile) else null
+        } catch (unreadable: IOException) {
+            // Манифест как раз заменяется публикацией — лаунчер спросит ещё раз
+            null
+        }
+        if (manifest != null) cache?.putUpdateManifest(manifest)
+        return manifest
     }
 
     private companion object {

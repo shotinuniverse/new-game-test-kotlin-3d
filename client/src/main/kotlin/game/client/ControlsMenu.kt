@@ -32,10 +32,11 @@ internal class ControlsMenu(val bindings: Controls) {
                 if (gold) 0.79f else 0.93f, if (gold) 0.46f else 0.82f)
         }
         fun row(left: Float, top: Float, width: Float, selected: Boolean = false): Boolean {
-            val hot = (mx-x)/s in left..left+width && (my-y)/s in top..top+32f
+            val height = if (top < 560f) 28f else 32f
+            val hot = (mx-x)/s in left..left+width && (my-y)/s in top..top+height
             if (!click) {
-                Ui.rect(x+left*s, y+top*s, width*s, 32f*s, if (hot || selected) 0.35f else 0.13f, 0.09f, 0.07f, 0.98f)
-                if (selected || hot) Ui.frame(x+left*s, y+top*s, width*s, 32f*s, 0.88f, 0.64f, 0.31f, 1f)
+                Ui.rect(x+left*s, y+top*s, width*s, height*s, if (hot || selected) 0.35f else 0.13f, 0.09f, 0.07f, 0.98f)
+                if (selected || hot) Ui.frame(x+left*s, y+top*s, width*s, height*s, 0.88f, 0.64f, 0.31f, 1f)
             }
             return click && hot
         }
@@ -53,8 +54,8 @@ internal class ControlsMenu(val bindings: Controls) {
         val cancel = if (pending == null) "" else "   ·   Esc — отмена"
         text((error ?: instruction) + cancel, 24f, 56f, 16f, true)
         bindings.actions.entries.forEachIndexed { index, (id, name) ->
-            val left = 24f + (index / 15) * 414f
-            val top = 87f + (index % 15) * 31f
+            val left = 24f + (index / 16) * 414f
+            val top = 83f + (index % 16) * 29f
             if (row(left, top, 398f, pending == id)) {
                 pending = id
                 error = null

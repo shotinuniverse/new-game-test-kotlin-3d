@@ -2,6 +2,7 @@
 
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11.*
+import org.lwjgl.opengl.GL14.GL_GENERATE_MIPMAP
 import javax.imageio.ImageIO
 
 /** Textures belong to the current OpenGL context and are released with the UI. */
@@ -29,11 +30,24 @@ internal object NotebookArt {
     }
 
     fun draw(name: String, x: Float, y: Float, w: Float, h: Float,
-             u0: Float = 0f, v0: Float = 0f, u1: Float = 1f, v1: Float = 1f) {
+             u0: Float = 0f, v0: Float = 0f, u1: Float = 1f, v1: Float = 1f, opacity: Float = 1f) {
         val id = texture(name).id
         glEnable(GL_TEXTURE_2D)
         glBindTexture(GL_TEXTURE_2D, id)
-        glColor4f(1f, 1f, 1f, 1f)
+        glColor4f(1f, 1f, 1f, opacity)
+        if (name == "notebook-blank") {
+            val edge = Ui.roundedPoints(x, y, w, h, h * 0.045f)
+            glBegin(GL_TRIANGLE_FAN)
+            glTexCoord2f((u0 + u1) / 2, (v0 + v1) / 2)
+            glVertex2f(x + w / 2, y + h / 2)
+            for ((px, py) in edge + edge.first()) {
+                glTexCoord2f(u0 + (px - x) / w * (u1 - u0), v0 + (py - y) / h * (v1 - v0))
+                glVertex2f(px, py)
+            }
+            glEnd()
+            glDisable(GL_TEXTURE_2D)
+            return
+        }
         glBegin(GL_QUADS)
         glTexCoord2f(u0, v0); glVertex2f(x, y)
         glTexCoord2f(u1, v0); glVertex2f(x + w, y)
@@ -56,7 +70,9 @@ internal object NotebookArt {
             pixels.flip()
             val id = glGenTextures().also {
                 glBindTexture(GL_TEXTURE_2D, it)
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+                val mipmap = name.startsWith("inventory-") || name.startsWith("item-") || name == "gold"
+                if (mipmap) glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, if (mipmap) GL_LINEAR_MIPMAP_LINEAR else GL_LINEAR)
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image.width, image.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
