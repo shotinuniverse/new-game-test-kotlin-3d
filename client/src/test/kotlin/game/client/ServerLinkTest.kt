@@ -2,6 +2,9 @@ package game.client
 
 import com.sun.net.httpserver.HttpServer
 import game.shared.GameProtocol
+import game.shared.StaminaRules
+import game.shared.Terrain
+import org.joml.Vector3f
 import java.net.InetSocketAddress
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
@@ -11,6 +14,7 @@ import game.shared.Outfit
 import game.shared.Wardrobe
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -184,6 +188,40 @@ class ServerLinkTest {
                 link.join()
                 repeat(9) { link.attack(respawnCount = 0) }
                 assertEquals("Сервер не успевает принять действие", link.pollNotice())
+            }
+        } finally {
+            stub.stop(0)
+        }
+    }
+
+    @Test
+    fun `predicted dodge starts only when the queue accepts it`() {
+        try {
+            link().use { link ->
+                link.join()
+                repeat(8) { link.attack(respawnCount = 0) }
+                val player = Player().apply {
+                    position.set(0f, Terrain.walkingHeight(0f, 0f), 0f)
+                    onGround = true
+                }
+                val position = Vector3f(player.position)
+                fun dodge() = player.dodge(PlayerInput()) { forward, strafe ->
+                    link.dodge(player.respawnCount, forward, strafe)
+                }
+                assertFalse(dodge())
+                assertEquals("Сервер не успевает принять действие", link.pollNotice())
+                assertEquals(StaminaRules.MAX, player.stamina)
+                assertFalse(player.dodging)
+                player.update(0.02f, PlayerInput(), emptyList())
+                assertEquals(position, player.position)
+
+                link.startSync()
+                await { requests.count { it == "ATTACK 1" } == 8 }
+                assertTrue(requests.none { it.startsWith("DODGE ") })
+                assertTrue(dodge())
+                assertTrue(player.dodging)
+                assertEquals(StaminaRules.MAX - StaminaRules.DODGE_COST, player.stamina)
+                await { GameProtocol.dodgeRequest(1, 0, 0, 0) in requests }
             }
         } finally {
             stub.stop(0)

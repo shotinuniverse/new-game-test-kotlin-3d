@@ -1046,12 +1046,11 @@ class GameWindow(
      * Если сервер откажет, снимок без новой серии откатит прогноз в [Player].
      */
     private fun requestDodge() {
-        if (!player.dodge(input)) return
-        val connection = link ?: return
-        val forward = input.forward.compareTo(input.backward)
-        val strafe = input.right.compareTo(input.left)
-        connection.dodge(player.respawnCount, forward, strafe)
-        player.awaitDodgeAck()
+        val connection = link
+        val started = player.dodge(input) { forward, strafe ->
+            connection?.dodge(player.respawnCount, forward, strafe) ?: true
+        }
+        if (started && connection != null) player.awaitDodgeAck()
     }
 
     private fun reloadPistol() {

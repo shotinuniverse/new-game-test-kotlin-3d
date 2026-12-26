@@ -15,6 +15,41 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 
 class LandscapeRenderTest {
+    @Test fun renderResourcesAreRecreatedWithTheContext() {
+        assumeTrue(!java.awt.GraphicsEnvironment.isHeadless())
+        check(glfwInit())
+        try {
+            repeat(2) { index ->
+                glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE)
+                val window = glfwCreateWindow(64, 64, "context recreation", 0, 0)
+                check(window != 0L)
+                glfwMakeContextCurrent(window)
+                GL.createCapabilities()
+                try {
+                    val eye = Vector3f(0f, 2f, 0f)
+                    val sky = defaultSkyState()
+                    val weather = defaultWeatherState()
+                    SunMap.render(eye, sky, weather, emptyList())
+                    assertEquals(GL_NO_ERROR, glGetError(), "Context $index / shadow map")
+                    Materials.frame(eye, sky, weather)
+                    assertEquals(GL_NO_ERROR, glGetError(), "Context $index / material shader")
+                    ObjModels.draw(ObjModels.Asset.SWORD)
+                    assertEquals(GL_NO_ERROR, glGetError(), "Context $index / OBJ mesh")
+                } finally {
+                    if (index == 1) {
+                        ObjModels.dispose()
+                        Materials.dispose()
+                        SunMap.dispose()
+                    }
+                    glfwDestroyWindow(window)
+                    GL.setCapabilities(null)
+                }
+            }
+        } finally {
+            glfwTerminate()
+        }
+    }
+
     @Test fun landscapes() {
         assumeTrue(!java.awt.GraphicsEnvironment.isHeadless())
         check(glfwInit())
@@ -38,22 +73,33 @@ class LandscapeRenderTest {
             position.set(-2f, 0f, -7f)
             yaw = kotlin.math.PI.toFloat()
         }
+        fun checkGl(scene: String, stage: String) {
+            val error = glGetError()
+            assertEquals(GL_NO_ERROR, error, "$scene / $stage: OpenGL error 0x${error.toString(16)}")
+        }
         fun shot(name: String, eye: Vector3f, look: Vector3f, time: Float, player: Player? = null): BufferedImage {
             val graded=name in setOf("town","laboratory","square","church","river-camp","academy","shop","portal","priest","street-night")
             val sky=if(name=="street-night") game.shared.SkyCycle.state(0L) else defaultSkyState()
             if(graded) scene.begin(w,h,sky.daylight,0f)
+            checkGl(name, "begin")
             glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
             val view = Matrix4f().lookAt(eye,look,Vector3f(0f,1f,0f))
             glLoadMatrixf(view.get(FloatArray(16)))
             val vp=Matrix4f(projection).mul(view)
             if(graded) SunMap.render(eye,sky,defaultWeatherState(),emptyList())
+            checkGl(name, "shadow map")
             terrain.draw(eye,time,vp,compileBudget = 64,sky=sky)
+            checkGl(name, "terrain")
             if(graded) Materials.frame(eye,sky,defaultWeatherState())
+            checkGl(name, "material shader")
             if (name in listOf("street-night","laboratory","town","square","shop","church","portal","priest")) {
                 TownRenderer.draw(if (name == "portal" || name == "priest") 90f else 0f)
+                checkGl(name, "town")
                 Residents().apply { update(11.0); draw(time,view=vp) }
+                checkGl(name, "residents")
                 LaboratoryRenderer.draw(game.shared.Laboratory.BRIEFED)
                 Merchant().draw(eye)
+                checkGl(name, "laboratory and merchant")
             }
             if (name == "river-camp") CampRenderer.draw(time)
             if (name.startsWith("bandit-")) swordsman.drawBody()
@@ -64,7 +110,9 @@ class LandscapeRenderTest {
             else if (name == "remote-bars") drawActors(terrain,time,eye,
                 Player().apply { position.set(20f,0f,20f) }, listOf(player),emptyList(),emptyList())
             else drawActors(terrain,time,eye,player,emptyList(),emptyList(),emptyList())
+            checkGl(name, "water and actors")
             if (name == "street-night") StreetLighting.draw(eye,0f,time)
+            checkGl(name, "street lighting")
             if (name == "powder-smoke") {
                 val feedback = BattleFeedback()
                 feedback.record(game.shared.CombatEvent(1,game.shared.CombatKind.SHOT,0,-2f,1.1f,-7f),eye)
@@ -73,7 +121,7 @@ class LandscapeRenderTest {
             }
             if(graded) {
                 scene.finish()
-                assertTrue(glGetError()==GL_NO_ERROR,"GL error rendering $name")
+                checkGl(name, "finish")
                 Materials.dispose()
                 SunMap.dispose()
             }
@@ -98,7 +146,7 @@ class LandscapeRenderTest {
                     val menu = OverlayMenu(true,{},{},{},{},GraphicsOptions(),{},{})
                     if (name == "controls") menu.controls.show()
                     menu.draw(w.toFloat(),h.toFloat(),150f,275f)
-                    assertTrue(glGetError() == GL_NO_ERROR)
+                    checkGl(name, "menu")
                 }
                 glDisable(GL_BLEND)
                 glEnable(GL_DEPTH_TEST)
@@ -106,7 +154,7 @@ class LandscapeRenderTest {
                 glPopMatrix()
                 glMatrixMode(GL_MODELVIEW)
             }
-            assertEquals(0,glGetError())
+            checkGl(name, "before readback")
             val data = ByteBuffer.allocateDirect(w*h*4)
             glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,data)
             val img = BufferedImage(w,h,BufferedImage.TYPE_INT_RGB)
@@ -195,6 +243,7 @@ class LandscapeRenderTest {
             Ui.dispose()
             scene.dispose()
             Materials.dispose()
+            SunMap.dispose()
             GlbModels.dispose()
             ObjModels.dispose()
             terrain.dispose()

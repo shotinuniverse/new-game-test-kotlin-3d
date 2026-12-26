@@ -1,16 +1,24 @@
 package game.client
 
 import org.lwjgl.BufferUtils
+import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.GLCapabilities
 import org.lwjgl.opengl.GL11.*
 import org.lwjgl.opengl.GL14.GL_GENERATE_MIPMAP
 import kotlin.random.Random
 
 internal object Weathering {
     private var texture = 0
+    private var context: GLCapabilities? = null
     private val warp = floatArrayOf(2f, 0f, 1.3f, 0f)
     private val weft = floatArrayOf(0f, 2f, 0.6f, 0f)
 
     fun begin() {
+        val current = GL.getCapabilities()
+        if (context !== current) {
+            texture = 0
+            context = current
+        }
         glPushAttrib(GL_TEXTURE_BIT or GL_ENABLE_BIT)
         glEnable(GL_TEXTURE_2D)
         if (texture == 0) {
@@ -41,7 +49,8 @@ internal object Weathering {
     fun end() = glPopAttrib()
 
     fun dispose() {
-        if (texture != 0) glDeleteTextures(texture)
+        if (texture != 0 && context === GL.getCapabilities()) glDeleteTextures(texture)
         texture = 0
+        context = null
     }
 }
