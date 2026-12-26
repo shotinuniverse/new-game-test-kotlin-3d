@@ -101,18 +101,21 @@ enum class Skill(
         primary == attribute || secondary == attribute || (this == GATHERING && attribute == Attribute.ARCANE_KNOWLEDGE)
 }
 
+data class SkillProgress(val level: Int, val partialXp: Int, val reserve: Int)
+
 /** Неизменяемое состояние: сервер сохраняет результат действия до замены состояния игрока. */
 @ConsistentCopyVisibility
 data class CharacterProgress private constructor(
     private val attributes: List<Int>,
     private val experience: List<Int>,
     private val reserve: List<Int>,
-    private val readBooks: Int,
+    val readBooks: Int,
     val conscience: Int,
     val righteousness: Int,
 ) {
     fun attribute(attribute: Attribute) = attributes[attribute.ordinal]
     fun skillLevel(skill: Skill) = experience[skill.ordinal] / XP_PER_SKILL_LEVEL
+    fun partialExperience(skill: Skill) = experience[skill.ordinal] % XP_PER_SKILL_LEVEL
     fun bufferedExperience(skill: Skill) = reserve[skill.ordinal]
     fun skillStage(skill: Skill): SkillStage {
         val level = skillLevel(skill)
@@ -175,6 +178,18 @@ data class CharacterProgress private constructor(
         private const val XP_PER_SKILL_LEVEL = 4
         private const val MAX_RESERVE = 16
         private const val BOOK_XP = 40
+
+        fun restore(attributes: List<Int>, skills: List<SkillProgress>, readBooks: Int,
+                    conscience: Int, righteousness: Int): CharacterProgress {
+            require(attributes.size == Attribute.entries.size && attributes.all { it in 1..MAX_ATTRIBUTE })
+            require(skills.size == Skill.entries.size && skills.all {
+                it.level in 0..100 && it.partialXp in 0 until XP_PER_SKILL_LEVEL && it.reserve in 0..MAX_RESERVE
+            })
+            return CharacterProgress(attributes.toList(), skills.map {
+                it.level * XP_PER_SKILL_LEVEL + if (it.level == 100) 0 else it.partialXp
+            }, skills.map { it.reserve }, readBooks, conscience, righteousness)
+        }
+
         val START = CharacterProgress(List(Attribute.entries.size) { 1 }, List(Skill.entries.size) { 0 },
             List(Skill.entries.size) { 0 }, 0, 0, 0)
 

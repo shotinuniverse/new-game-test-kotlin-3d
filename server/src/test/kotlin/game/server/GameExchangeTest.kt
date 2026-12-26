@@ -3,6 +3,7 @@ package game.server
 import game.server.entities.Inventory
 import game.server.entities.Item
 import game.server.entities.Player
+import game.server.entities.withProgress
 import game.server.entities.PurchaseRequest
 import game.server.entities.PurchaseRequestKey
 import game.server.repositories.InventoryRepository
@@ -146,8 +147,8 @@ class GameExchangeTest {
         val account = createAccount(hp = 100)
         var progress = game.shared.CharacterProgress.START
         for (strength in 2..9) progress = progress.raise(Attribute.STRENGTH, 10, strength)!!
-        dbPlayers[account.id] = account.copy(x = -4f, y = Terrain.walkingHeight(-4f, 29f), z = 29f,
-            characterProgress = progress.practice(Skill.ONE_HANDED, 100).encode())
+        dbPlayers[account.id] = account.copy(x = -4f, y = Terrain.walkingHeight(-4f, 29f), z = 29f)
+            .withProgress(progress.practice(Skill.ONE_HANDED, 100))
         val id = account.id
         snapshot(joinAs(id))
         fun tick(nanos: Long) {
@@ -484,8 +485,8 @@ class GameExchangeTest {
         var progress = game.shared.CharacterProgress.START
         for (strength in 2..9) progress = progress.raise(Attribute.STRENGTH, 10, strength)!!
         val account = createAccount(hp = 100)
-        dbPlayers[account.id] = account.copy(x = x, y = Terrain.walkingHeight(x, z), z = z,
-            characterProgress = progress.practice(Skill.ONE_HANDED, 60 * 4).encode())
+        dbPlayers[account.id] = account.copy(x = x, y = Terrain.walkingHeight(x, z), z = z)
+            .withProgress(progress.practice(Skill.ONE_HANDED, 60 * 4))
         val id = account.id
         snapshot(joinAs(id))
         var frame = snapshot(exchange(GameProtocol.snapshotRequest(id)))
@@ -1809,7 +1810,7 @@ class GameExchangeTest {
     fun `blocked stance refuses dodge on the server and releasing it reopens the maneuver`() {
         val account = createAccount()
         val progress = game.shared.CharacterProgress.START.practice(Skill.ONE_HANDED, 25 * 4)
-        dbPlayers[account.id] = account.copy(characterProgress = progress.encode())
+        dbPlayers[account.id] = account.withProgress(progress)
         val me = account.id
         val joined = snapshot(joinAs(me)).players.single { it.id == me }
         val blocking = snapshot(
@@ -2653,7 +2654,7 @@ class GameExchangeTest {
         var progress = game.shared.CharacterProgress.START
         for (strength in 2..9) progress = progress.raise(Attribute.STRENGTH, 10, strength)!!
         val account = createAccount()
-        dbPlayers[account.id] = account.copy(characterProgress = progress.practice(Skill.ONE_HANDED, level * 4).encode())
+        dbPlayers[account.id] = account.withProgress(progress.practice(Skill.ONE_HANDED, level * 4))
         joinAs(account.id)
         return account.id
     }

@@ -30,6 +30,8 @@ import game.shared.QuestTarget
 import game.shared.QuestType
 import game.shared.Attribute
 import game.shared.CharacterProgress
+import game.server.entities.toProgress
+import game.server.entities.withProgress
 import game.shared.SkillBook
 import game.shared.SwordGuard
 import game.shared.Skill
@@ -366,7 +368,7 @@ class GameWorld(
             laboratory = dbPlayer.laboratory,
             bellQuest = dbPlayer.bellQuest,
             adventure = AdventureState(dbPlayer.questStep, dbPlayer.questCount),
-            progress = CharacterProgress.decode(dbPlayer.characterProgress),
+            progress = dbPlayer.toProgress(),
             wardrobe = Wardrobe(dbPlayer.wardrobe),
             pistolLoaded = dbPlayer.pistolLoaded,
             staminaAt = now,
@@ -2195,10 +2197,9 @@ class GameWorld(
         for ((_,state) in job.creeps) objectRepo.saveCreep(state)
         for (row in job.progress) {
             val dbPlayer = playerRepo.findById(row.id).orElse(null) ?: continue
-            playerRepo.save(dbPlayer.copy(
+            playerRepo.save(dbPlayer.withProgress(row.characterProgress).copy(
                 gold = row.gold,
                 xp = row.xp,
-                characterProgress = row.characterProgress,
                 pistolLoaded = row.pistolLoaded,
                 legWound = row.legWound,
                 armWound = row.armWound,
@@ -2245,7 +2246,7 @@ class GameWorld(
         id = player.id,
         gold = player.gold,
         xp = player.xp,
-        characterProgress = player.progress.encode(includeRighteousness = true),
+        characterProgress = player.progress,
         pistolLoaded = player.pistolLoaded,
         legWound = player.wounds.legSeconds,
         armWound = player.wounds.armSeconds,
@@ -2351,7 +2352,7 @@ class GameWorld(
         val id: Long,
         val gold: Int,
         val xp: Int,
-        val characterProgress: String,
+        val characterProgress: CharacterProgress,
         val pistolLoaded: Boolean,
         val legWound: Float,
         val armWound: Float,

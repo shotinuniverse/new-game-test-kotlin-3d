@@ -29,12 +29,6 @@ interface InventoryRepository : JpaRepository<Inventory, Long> {
 interface SkillRepository : JpaRepository<Skill, Long>
 
 @Repository
-interface PlayerSkillRepository : JpaRepository<PlayerSkill, Long> {
-    fun findByPlayerId(playerId: Long): List<PlayerSkill>
-    fun findByPlayerIdAndSkillId(playerId: Long, skillId: Long): PlayerSkill?
-}
-
-@Repository
 interface BattleRepository : JpaRepository<Battle, Long> {
     fun findByAttackerIdOrderByCreatedAtDesc(playerId: Long): List<Battle>
     fun findByDefenderIdOrderByCreatedAtDesc(playerId: Long): List<Battle>

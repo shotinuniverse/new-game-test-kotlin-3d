@@ -1,0 +1,8 @@
+.git
+.gradle
+.kotlin
+**/build
+**/data
+prometheus/data
+prometheus/prometheus.exe
+notes

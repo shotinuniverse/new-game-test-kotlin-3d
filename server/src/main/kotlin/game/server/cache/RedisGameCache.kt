@@ -51,6 +51,13 @@ class RedisGameCache(
     override fun putStaticImage(key: String, image: CachedImage) =
         write(IMAGE_PREFIX + key, CacheCodec.encodeImage(image), imageTtl)
 
+    override fun removeStaticImage(key: String) {
+        useRedis { template ->
+            template.delete(IMAGE_PREFIX + key)
+            true
+        }
+    }
+
     override fun updateManifest(): String? = read(MANIFEST_KEY)
 
     override fun putUpdateManifest(manifest: String) =

@@ -237,6 +237,11 @@ class GameWindow(
     // Интерфейс: открытая панель и контекстное меню по правой кнопке
     private enum class UiMode { NONE, SHOP, INVENTORY, ATTRIBUTES, QUESTS }
     private var uiMode = UiMode.NONE
+    private enum class MerchantPage { DIALOG, TRADE, REPAIR }
+    private var merchantPage = MerchantPage.DIALOG
+    private var merchantSelection = 0
+    private var merchantOffset = 0
+    private var merchantBagOffset = 0
     private var cursorX = 0f
     private var cursorY = 0f
     private var displayedFps = 0
@@ -247,7 +252,9 @@ class GameWindow(
     private val uiRects = mutableListOf<UiRect>()
     // Строки инвентаря, чтобы ПКМ нашёл предмет под курсором
     private val inventoryRows = mutableListOf<Pair<UiRect, Long>>()
-    private val dressing = InventoryPanel()
+    private val belt = QuickBelt(link?.let { QuickBelt.profile(imageServer,it.selfId) }) { showNotice(it) }
+    private val dressing = InventoryPanel(belt,overlayMenu.controls.bindings::slotLabel)
+    private val inventoryArt = InventoryArt(staticImages::image)
     private class Menu(val invId: Long, val x: Float, val y: Float)
     private var menu: Menu? = null
 
@@ -270,6 +277,7 @@ class GameWindow(
             Ui.init()
             if (!mainMenu) {
                 staticImages.load("heart-hp")
+                staticImages.load("gold")
                 staticImages.load("lung-stamina")
                 staticImages.load("wound-arm")
                 staticImages.load("wound-leg")
@@ -279,6 +287,7 @@ class GameWindow(
                 staticImages.load("hotbar-pistol")
                 staticImages.load("skills-atlas")
                 staticImages.load("skills-revised-atlas")
+                InventoryArt.keys.forEach(staticImages::load)
             }
             glEnable(GL_DEPTH_TEST)
             glClearColor(0.34f, 0.42f, 0.43f, 1f)
@@ -345,6 +354,8 @@ class GameWindow(
                     when {
                         isOverlayOpen -> overlayMenu.escape()
                         mapOpen -> setMapOpen(false)
+                        uiMode == UiMode.INVENTORY && menu != null -> menu = null
+                        uiMode == UiMode.INVENTORY && dressing.cancel() -> Unit
                         uiMode != UiMode.NONE -> closeUi()
                         else -> {
                             attackPressed = false
@@ -382,6 +393,10 @@ class GameWindow(
                             interactWithNearbyQuest() -> Unit
                             GameItems.isNearMerchant(player.position.x, player.position.z) -> {
                                 talkToMerchant()
+                                merchantPage = MerchantPage.DIALOG
+                                merchantSelection = 0
+                                merchantOffset = 0
+                                merchantBagOffset = 0
                                 openUi(UiMode.SHOP)
                             }
                             nearbyCitizen() != null -> nearbyCitizen()?.let { showNotice(it.reply()) }
@@ -409,14 +424,18 @@ class GameWindow(
                         GLFW_KEY_F1 -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) selectStance(CombatStance.AGGRESSIVE)
                         GLFW_KEY_F2 -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) selectStance(CombatStance.DEFENSIVE)
                         GLFW_KEY_F3 -> if (action == GLFW_PRESS && uiMode == UiMode.NONE) selectStance(CombatStance.NEUTRAL)
-                        in GLFW_KEY_1..GLFW_KEY_8 -> if (action == GLFW_PRESS) {
-                            val slot = key - GLFW_KEY_1
-                            if (uiMode == UiMode.SHOP) {
-                                if (slot in 0..7) buyByIndex(slot)
+                        in GLFW_KEY_0..GLFW_KEY_9 -> if (action == GLFW_PRESS) {
+                            val slot = (key - GLFW_KEY_0 + 9) % 10
+                            if (uiMode == UiMode.SHOP && merchantPage == MerchantPage.TRADE) {
+                                if (slot in 0..6) buyByIndex(merchantOffset + slot)
+                            } else if (uiMode == UiMode.INVENTORY && menu == null) {
+                                val id = inventoryRows.lastOrNull { it.first.contains(cursorX,cursorY) }?.second
+                                dressing.bindKey(slot,id?.let(::itemTypeOf))
                             } else if (uiMode == UiMode.NONE && !player.isDead) {
                                 when (slot) {
                                     0 -> selectWeapon(Weapon.SWORD)
                                     1 -> selectWeapon(Weapon.PISTOL)
+                                    else -> usePocket(slot)
                                 }
                             }
                         }
@@ -461,7 +480,9 @@ class GameWindow(
             glfwSetMouseButtonCallback(window) { _, button, action, _ ->
                 val physical = -2 - button
                 if (controls.open && action == GLFW_PRESS && controls.capture(physical)) return@glfwSetMouseButtonCallback
-                if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE) dressing.dragging = false
+                if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && uiMode == UiMode.INVENTORY) {
+                    if (isOverlayOpen) dressing.cancel() else dressing.release(cursorX,cursorY)
+                }
                 if (bindings.action(physical) == ATTACK) attack(action)
                 if (mapOpen) {
                     if (button == GLFW_MOUSE_BUTTON_LEFT) mapDragging = action == GLFW_PRESS
@@ -1141,6 +1162,7 @@ class GameWindow(
 
     private fun applySnapshot(frame: WorldSnapshot) {
         if (frame === lastServerSnapshot) return
+        if (frame.inventory != lastServerSnapshot?.inventory || frame.shop != lastServerSnapshot?.shop) belt.refresh(frame)
         if (lastServerSnapshot == null) latestCombat = frame.combat.lastOrNull()?.id ?: 0L
         val previousStep = lastServerSnapshot?.adventure?.questStep
         val nextStep = frame.adventure?.questStep
@@ -1318,7 +1340,8 @@ class GameWindow(
                     player.wardrobe = it
                     link?.dress(it)
                 }, ::closeUi, characterProgress, navigate = ::navigateNotebook,
-                    swordDurability = swordDurability, pistolDurability = pistolDurability) { x,y,width,height,item,action ->
+                    swordDurability = swordDurability, pistolDurability = pistolDurability,
+                    image = staticImages::image, menuOpen = menu != null) { x,y,width,height,item,action ->
                     val rect = UiRect(x,y,x+width,y+height,action)
                     uiRects += rect
                     if (item != null) inventoryRows += rect to item
@@ -1342,7 +1365,9 @@ class GameWindow(
     private fun drawGameHud(w: Float, h: Float) {
         val progression = adventure
         val vitalsBottom = h
-        drawHotbar(w, vitalsBottom)
+        if (uiMode != UiMode.SHOP) drawHotbar(w, vitalsBottom)
+        // Leave room for the full text height above the hotbar's top edge.
+        val interactionY = h - 176f
         if (!player.isDead && uiMode == UiMode.NONE) {
             val target = bellTarget()
             if (target != null) {
@@ -1352,12 +1377,12 @@ class GameWindow(
                     bellStage == 0 -> "Взять задание у отца Матвея"
                     else -> "Поговорить с отцом Матвеем"
                 }
-                uiCentered(w,action,h-162f,18f,1f,0.86f,0.53f)
-            } else nearbyCitizen()?.let { uiCentered(w,it.name,h-162f,18f,1f,0.86f,0.53f) }
+                uiCentered(w,action,interactionY,18f,1f,0.86f,0.53f)
+            } else nearbyCitizen()?.let { uiCentered(w,it.name,interactionY,18f,1f,0.86f,0.53f) }
             residents.people.firstOrNull { it.speaking != null && it.pos.distanceSquared(player.position)<49f }
-                ?.let { uiCentered(w,it.name+" — "+it.speaking,h-186f,16f,0.91f,0.83f,0.68f) }
+                ?.let { uiCentered(w,it.name+" — "+it.speaking,interactionY - 24f,16f,0.91f,0.83f,0.68f) }
         }
-        nearbyStation()?.let { station ->
+        if (uiMode == UiMode.NONE && !player.isDead) nearbyStation()?.let { station ->
             val prompt = when (station) {
                 Laboratory.Station.KEEPER -> "Поговорить с лаборантом"
                 Laboratory.Station.SAMPLE -> when (labStage) {
@@ -1368,7 +1393,7 @@ class GameWindow(
                 Laboratory.Station.RETORT -> "Нагреть образец"
                 Laboratory.Station.BUYER -> "Продать образцы"
             }
-            uiCentered(w,prompt,h-162f,18f,1f,0.86f,0.53f)
+            uiCentered(w,prompt,interactionY,18f,1f,0.86f,0.53f)
         }
         if (player.blocking && !player.isDead) Ui.text("БЛОК", 22f, vitalsBottom-162f, 17f, 1f, 0.82f, 0.43f)
         if (!player.isDead && uiMode == UiMode.NONE && player.weapon != Weapon.HOLSTERED) {
@@ -1408,16 +1433,16 @@ class GameWindow(
                     2 -> "Сдать задание торговцу"
                     else -> "Торговать"
                 }
-                uiCentered(w, label, h - if (w < 1080f) 176f else 162f, 18f, 1f, 0.9f, 0.2f, pulse)
+                uiCentered(w, label, interactionY, 18f, 1f, 0.9f, 0.2f, pulse)
             } else if (link != null) {
                 nearbyChest()?.let { chest ->
                     val label = if (chest.interacted) "Сундук открыт" else "Открыть сундук"
-                    uiCentered(w, label, h - 162f, 18f, 1f, 1f, 0.3f, pulse)
+                    uiCentered(w, label, interactionY, 18f, 1f, 1f, 0.3f, pulse)
                 }
             } else {
                 val nearby = player.getNearbyInteractable(interactables)
                 if (nearby != null && displayMessage == null) {
-                    uiCentered(w, "${nearby.name}", h - 162f, 18f, 1f, 1f, pulse)
+                    uiCentered(w, "${nearby.name}", interactionY, 18f, 1f, 1f, pulse)
                 }
             }
         }
@@ -1464,149 +1489,19 @@ class GameWindow(
         }
     }
 
-    /** Общая латунная пластина: готовая панель жизней слева, десять слотов справа. */
     private fun drawHotbar(w: Float, windowHeight: Float) {
-        val slot = 46f
-        val gap = 6f
-        val slotsW = 10f * slot + 9f * gap
-        val vitalsW = 300f
-        val vitalsH = 91f
-        val inset = 16f
-        val rightInset = 23f
-        val mid = 14f
-        val width = inset + vitalsW + mid + slotsW + rightInset
-        val height = 114f
-        val centeredX = ((w - width) / 2f).coerceAtLeast(12f)
-        val woundSpace = 118f
-        val x = kotlin.math.floor(if (!player.isDead && player.wounds.afflicted)
-            centeredX.coerceAtLeast(woundSpace + 12f).coerceAtMost((w - width - 12f).coerceAtLeast(12f))
-            else centeredX)
-        val y = kotlin.math.floor(windowHeight - height - 28f)
-        drawBrassPlate(x, y, width, height)
-
-        val woundSize = minOf(50f, ((x - 24f - 6f) / 2f).coerceAtLeast(0f))
-        val woundY = kotlin.math.floor(y + (height - woundSize) / 2f)
-        if (!player.isDead && woundSize > 0f) {
-            WoundHud.armIcon(player.wounds)?.let { key ->
-                Ui.icon(key, staticImages.image(key), "Р", x - 12f - 2f * woundSize - 6f, woundY, woundSize)
-            }
-            WoundHud.legIcon(player.wounds)?.let { key ->
-                Ui.icon(key, staticImages.image(key), "Н", x - 12f - woundSize, woundY, woundSize)
-            }
-        }
-
-        val vx = x + inset
-        val vy = kotlin.math.floor(y + (height - vitalsH) / 2f)
-        Ui.rect(vx + 43f, vy + 7f, 1f, vitalsH - 14f, 0.45f, 0.32f, 0.17f, 0.8f)
-        Ui.rect(vx + 49f, vy + 45f, vitalsW - 57f, 1f, 0.32f, 0.25f, 0.15f, 0.7f)
-
-        val hpPercent = (player.hp.toFloat() / player.maxHp).coerceIn(0f, 1f)
-        val hpColor = when {
-            hpPercent > 0.6f -> Triple(0.34f, 0.48f, 0.19f)
-            hpPercent > 0.3f -> Triple(0.66f, 0.48f, 0.16f)
-            else -> Triple(0.62f, 0.20f, 0.13f)
-        }
-        val staminaLabel = if (player.exhausted) "Одышка" else "Выносливость"
-        drawVitalRow(vx, vy + 6f, "lung-stamina", "В", staminaLabel,
-            "${player.stamina.toInt()}/100", (player.stamina / 100f).coerceIn(0f, 1f),
-            if (player.exhausted) Triple(0.65f, 0.24f, 0.12f) else Triple(0.68f, 0.43f, 0.13f))
-        drawVitalRow(vx, vy + 50f, "heart-hp", "HP", "Здоровье",
-            "${player.hp}/${player.maxHp}", hpPercent, hpColor)
-
-        val dividerX = kotlin.math.floor(x + inset + vitalsW + 6f)
-        Ui.rect(dividerX, y + 16f, 1f, height - 32f, 0.45f, 0.32f, 0.17f, 0.8f)
-
-        val slotsX = kotlin.math.floor(x + width - rightInset - slotsW)
-        val levelLabel = "Уровень ${player.level}"
-        val headerHeight = 22f
-        val slotsBlock = headerHeight + slot
-        val slotsY = kotlin.math.floor(y + (height - slotsBlock) / 2f) + headerHeight
-        val levelSize = 16f
-        val levelHeight = Ui.textHeight(levelSize)
-        val levelY = kotlin.math.floor(y + (slotsY - y - levelHeight) / 2f)
-        // Надпись уровня — над первыми четырьмя слотами, опыт — над пятым–десятым.
-        val leftBlockWidth = 4f * slot + 3f * gap
-        Ui.text(levelLabel, slotsX + (leftBlockWidth - Ui.textWidth(levelLabel, levelSize)) / 2f,
-            levelY, levelSize, 0.95f, 0.82f, 0.55f)
-        val xpX = slotsX + 4f * (slot + gap)
-        val xpWidth = slotsX + slotsW - xpX
-        val xpHeight = 12f
-        val xpY = kotlin.math.floor(y + (slotsY - y - xpHeight) / 2f)
-        val xpFraction = Leveling.progressToNext(player.xp).coerceIn(0f, 1f)
-        Ui.rect(xpX, xpY, xpWidth, xpHeight, 0.035f, 0.03f, 0.025f, 1f)
-        if (xpFraction > 0f) {
-            Ui.rect(xpX + 1f, xpY + 1f, (xpWidth - 2f) * xpFraction, xpHeight - 2f,
-                0.82f, 0.65f, 0.28f, 0.95f)
-        }
-        Ui.frame(xpX, xpY, xpWidth, xpHeight, 0.48f, 0.35f, 0.19f, 0.9f, 1f)
-        for (i in 0 until 10) {
-            val sx = slotsX + i * (slot + gap)
-            Ui.rect(sx, slotsY, slot, slot, 0.62f, 0.50f, 0.34f, 0.96f)
-            Ui.frame(sx, slotsY, slot, slot, 0.38f, 0.27f, 0.14f, 0.95f, 1f)
-            val selected = (i == 0 && player.weapon == Weapon.SWORD) || (i == 1 && player.weapon == Weapon.PISTOL)
-            if (selected) Ui.frame(sx - 2f, slotsY - 2f, slot + 4f, slot + 4f, 0.86f, 0.68f, 0.32f, 1f, 2f)
-            when (i) {
-                0 -> {
-                    drawHotbarIcon("hotbar-saber", sx, slotsY, slot)
-                    DurabilityHud.drawFrame(sx, slotsY, slot, swordDurability, GameItems.SWORD)
-                }
-                1 -> {
-                    drawHotbarIcon("hotbar-pistol", sx, slotsY, slot)
-                    DurabilityHud.drawFrame(sx, slotsY, slot, pistolDurability, GameItems.PISTOL)
-                }
-            }
-        }
-
+        HudBelt.draw(w,windowHeight,player,belt,inventoryArt,
+            overlayMenu.controls.bindings::slotLabel,swordDurability,pistolDurability,staticImages::image)
         if (player.weapon == Weapon.PISTOL) {
             val status = when {
                 reloadLeft > 0f -> "Заряжание ${kotlin.math.ceil(reloadLeft).toInt()} с"
                 loaded -> "Заряжен 1/1"
                 else -> "Пуст 0/1"
             }
-            uiCentered(w, "$status   ·   Пули $spareRounds   ·   Прочность $pistolDurability/100",
-                y - 20f, 13f, 0.88f, 0.80f, 0.68f)
+            val scale = HudBelt.scaleFor(w)
+            uiCentered(1600f * scale, "$status   •   Пули $spareRounds   •   Прочность $pistolDurability/100",
+                windowHeight - 194f*scale, 13f, .88f, .80f, .68f)
         }
-    }
-
-    private fun drawBrassPlate(x: Float, y: Float, width: Float, height: Float) {
-        val rim = 7f
-        val corner = 14f
-        Ui.roundedRect(x, y, width, height, 0.46f, 0.34f, 0.17f, 0.97f, corner)
-        Ui.roundedFrame(x, y, width, height, 0.74f, 0.58f, 0.30f, 0.98f, 2f, corner)
-        Ui.roundedFrame(x + 2f, y + 2f, width - 4f, height - 4f, 0.30f, 0.22f, 0.11f, 0.95f, 1f, corner - 2f)
-        Ui.roundedRect(x + rim, y + rim, width - rim * 2f, height - rim * 2f,
-            0.055f, 0.045f, 0.035f, 0.94f, (corner - rim).coerceAtLeast(0f))
-        Ui.roundedFrame(x + rim, y + rim, width - rim * 2f, height - rim * 2f,
-            0.58f, 0.44f, 0.23f, 0.94f, 1f, (corner - rim).coerceAtLeast(0f))
-        val rivet = 5f
-        val rivetY = kotlin.math.floor(y + (height - rivet) / 2f)
-        Ui.rect(x + 2f, rivetY, rivet, rivet, 0.72f, 0.56f, 0.28f, 0.98f)
-        Ui.rect(x + width - 2f - rivet, rivetY, rivet, rivet, 0.72f, 0.56f, 0.28f, 0.98f)
-        Ui.frame(x + 2f, rivetY, rivet, rivet, 0.28f, 0.20f, 0.10f, 0.9f, 1f)
-        Ui.frame(x + width - 2f - rivet, rivetY, rivet, rivet, 0.28f, 0.20f, 0.10f, 0.9f, 1f)
-    }
-
-    private fun drawHotbarIcon(key: String, x: Float, y: Float, size: Float) {
-        val inset = 3f
-        val image = staticImages.image(key)
-        if (image != null) Ui.icon(key, image, "", x + inset, y + inset, size - inset * 2f)
-        else NotebookArt.drawContained(key, x + inset, y + inset, size - inset * 2f, size - inset * 2f)
-    }
-
-    private fun drawVitalRow(x: Float, y: Float, key: String, fallback: String, label: String,
-                             value: String, fraction: Float, color: Triple<Float, Float, Float>) {
-        val image = staticImages.image(key)
-        if (image != null) Ui.icon(key, image, fallback, x + 7f, y + 1f, 30f)
-        else NotebookArt.drawContained(key, x + 7f, y + 1f, 30f, 30f)
-        val barX = x + 50f
-        val barWidth = 242f
-        Ui.text(label, barX, y, 12f, 0.88f, 0.79f, 0.63f)
-        Ui.text(value, barX + barWidth - Ui.textWidth(value, 12f), y, 12f, 0.91f, 0.83f, 0.68f)
-        val barY = y + 19f
-        Ui.rect(barX, barY, barWidth, 10f, 0.035f, 0.03f, 0.025f, 1f)
-        Ui.rect(barX + 1f, barY + 1f, (barWidth - 2f) * fraction, 8f, color.first, color.second, color.third, 0.94f)
-        Ui.frame(barX, barY, barWidth, 10f, 0.48f, 0.35f, 0.19f, 0.9f, 1f)
-        for (tick in 1..9) Ui.rect(barX + barWidth * tick / 10f, barY + 2f, 1f, 3f, 0.83f, 0.72f, 0.50f, 0.55f)
     }
 
     /** Красная виньетка при смерти. */
@@ -1637,6 +1532,7 @@ class GameWindow(
 
     /** Показывает панель: курсор становится обычным, камера и физика замирают. */
     private fun openUi(mode: UiMode) {
+        dressing.cancel()
         uiMode = mode
         uiRects.clear()
         inventoryRows.clear()
@@ -1698,7 +1594,7 @@ class GameWindow(
 
     private fun closeUi() {
         previousMouseX = null
-        dressing.dragging = false
+        dressing.cancel()
         uiMode = UiMode.NONE
         menu = null
         glfwSetInputMode(windowHandle, GLFW_CURSOR, GLFW_CURSOR_DISABLED)
@@ -1744,6 +1640,20 @@ class GameWindow(
         return queued
     }
 
+    private fun usePocket(slot: Int) {
+        val type = belt[slot] ?: return
+        val stack = belt.supply(type) ?: return showNotice("Предмет закончился")
+        when {
+            type == GameItems.PISTOL_AMMO -> when {
+                player.weapon != Weapon.PISTOL || !player.weaponReady -> showNotice("Возьмите пистолет в руку")
+                loaded -> showNotice("Пистолет уже заряжен")
+                else -> reloadPistol()
+            }
+            type == GameItems.POTION && player.hp >= player.maxHp -> showNotice("Здоровье уже полное")
+            else -> useItem(stack.representative.invId)
+        }
+    }
+
     private fun useItem(invId: Long) {
         val book = itemTypeOf(invId)?.let(SkillBook::forItem)
         val type = itemTypeOf(invId)
@@ -1759,7 +1669,9 @@ class GameWindow(
 
     private fun sellItem(invId: Long) {
         val entry = shopEntryOf(invId) ?: return
-        inventoryAction(invId, GameProtocol::sellRequest, "Продано: +${entry.sellPrice} золота", "Не удалось продать предмет")
+        val durability = if (GameItems.isWeapon(entry.type))
+            link?.snapshot?.inventory?.find { it.invId == invId }?.durability ?: Durability.MAX else Durability.MAX
+        inventoryAction(invId, GameProtocol::sellRequest, "Продано: +${Durability.sellPrice(entry.price, durability)} золота", "Не удалось продать предмет")
     }
 
     private fun dropItem(invId: Long) =
@@ -1805,6 +1717,7 @@ class GameWindow(
 
     /** Правый клик по предмету инвентаря открывает меню действий у курсора. */
     private fun openMenuAtCursor() {
+        if (dressing.removeAt(cursorX,cursorY)) { menu = null; return }
         menuStart = uiRects.size
         val row = inventoryRows.lastOrNull { it.first.contains(cursorX, cursorY) } ?: return
         menu = Menu(row.second, cursorX, cursorY)
@@ -1825,9 +1738,9 @@ class GameWindow(
         if (GameItems.isWeapon(type) && durability < Durability.MAX &&
             GameItems.isNearMerchant(player.position.x, player.position.z)) {
             val cost = Durability.repairCost(durability, entry?.price ?: 0)
-            options += MenuOption("Починить (+$cost золота)") { repairItem(invId) }
+            options += MenuOption("Починить (-$cost золота)") { repairItem(invId) }
         }
-        val sellPrice = shopEntryOf(invId)?.sellPrice ?: 0
+        val sellPrice = entry?.let { Durability.sellPrice(it.price, if (GameItems.isWeapon(type)) durability else Durability.MAX) } ?: 0
         options += MenuOption("Продать (+$sellPrice золота)") { sellItem(invId) }
         options += MenuOption("Удалить") { dropItem(invId) }
         options += MenuOption("Выйти") { menu = null }
@@ -1860,69 +1773,18 @@ class GameWindow(
 
     /** Панель лавки: каталог с ценами; покупка — кликом или клавишами 1–8. */
     private fun drawShop(w: Float, h: Float) {
-        val width = 350f
-        val height = minOf(620f, h)
-        val rowHeight = minOf(55f, ((height - 230f) / shopCatalog.size.coerceAtLeast(1)).coerceAtLeast(32f))
-        val x = w - width - 20f
-        val y = ((h - height) / 2f).coerceAtLeast(0f)
-        displayMessage?.let { text ->
-            val size = minOf(20f, (x - 24f) / Ui.textWidth(text, 1f).coerceAtLeast(1f))
-            if (size >= 12f) uiCentered(x, text, h / 2f, size, 1f, 1f, 0.3f)
-        }
-        Ui.rect(x, y, width, height, 0.05f, 0.07f, 0.1f, 0.93f)
-        Ui.frame(x, y, width, height, 1f, 0.84f, 0f, 0.9f)
-        Ui.text("Лавка торговца", x + 16f, y + 12f, 24f, 1f, 0.84f, 0f)
-        Ui.text("Золото: ${player.gold}", x + 16f, y + 48f, 17f, 1f, 0.84f, 0f)
-
-        val shop = shopCatalog
-        if (shop.isEmpty()) {
-            Ui.text("Каталог загружается...", x + 16f, y + 84f, 16f, 0.7f, 0.7f, 0.8f)
-            return
-        }
-        shop.forEachIndexed { index, entry ->
-            val rowY = y + 76f + index * rowHeight
-            Ui.rect(x + 10f, rowY, width - 20f, rowHeight - 4f, 0.12f, 0.16f, 0.23f, 0.95f)
-            Ui.frame(x + 10f, rowY, width - 20f, rowHeight - 4f, 0.35f, 0.3f, 0.15f, 0.9f)
-            Ui.text("${index + 1}. ${entry.name}", x + 22f, rowY + 3f, 16f, 1f, 1f, 1f)
-            Ui.text(game.shared.GameItems.descriptionOf(entry.type), x + 22f, rowY + rowHeight * 0.47f, 12f, 0.65f, 0.78f, 0.95f)
-            val affordable = player.gold >= entry.price
-            Ui.text(
-                "${entry.price} золота", x + width - 95f, rowY + rowHeight * 0.47f, 13f,
-                if (affordable) 1f else 0.9f, if (affordable) 0.84f else 0.35f, if (affordable) 0.1f else 0.3f,
-            )
-            uiRects += UiRect(x + 10f, rowY, x + width - 10f, rowY + rowHeight - 4f) { buyByIndex(index) }
-        }
-
-        val repairY = y + 76f + shop.size * rowHeight + 8f
-        Ui.text("Мастерская", x + 16f, repairY, 16f, 1f, 0.84f, 0f)
-        val buttonY = repairY + 24f
-        val buttonW = (width - 32f) / 2f
-        listOf(Weapon.SWORD to swordDurability, Weapon.PISTOL to pistolDurability)
-            .forEachIndexed { index, (weapon, current) ->
-                val bx = x + 14f + index * (buttonW + 4f)
-                val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
-                val cost = Durability.repairCost(current, basePrice)
-                Ui.rect(bx, buttonY, buttonW, 44f, 0.12f, 0.16f, 0.23f, 0.95f)
-                Ui.frame(bx, buttonY, buttonW, 44f, 0.35f, 0.3f, 0.15f, 0.9f)
-                val label = (if (weapon == Weapon.SWORD) "Меч" else "Пистолет") + " $current/100 · " +
-                    Durability.condition(current).title
-                Ui.text(label, bx + 7f, buttonY + 4f,
-                    minOf(13f, (buttonW - 14f) / Ui.textWidth(label, 1f).coerceAtLeast(1f)),
-                    0.95f, 0.85f, 0.65f)
-                val action = if (current < Durability.MAX) "Починить +$cost золота" else "Исправно"
-                Ui.text(action, bx + 7f, buttonY + 24f,
-                    minOf(13f, (buttonW - 14f) / Ui.textWidth(action, 1f).coerceAtLeast(1f)),
-                    if (current < Durability.MAX) 1f else 0.55f,
-                    if (current < Durability.MAX) 0.84f else 0.6f,
-                    if (current < Durability.MAX) 0.1f else 0.55f)
-                uiRects += UiRect(bx, buttonY, bx + buttonW, buttonY + 44f) { repairGear(weapon) }
-            }
-        adventure?.let {
-            Ui.text(AdventureHud.objectiveText(it), x + 16f, buttonY + 52f, 15f, 1f, 0.84f, 0.45f)
+        MerchantPanel.draw(w, h, player.gold, merchantPage.ordinal, merchantSelection, merchantOffset, merchantBagOffset,
+            shopCatalog, link?.snapshot?.inventory.orEmpty(), swordDurability, pistolDurability,
+            adventure?.let { AdventureHud.objectiveText(it) },
+            control = { x1, y1, x2, y2, action -> uiRects += UiRect(x1, y1, x2, y2, action) },
+            page = { merchantPage = MerchantPage.entries[it]; merchantSelection = 0; merchantOffset = 0; merchantBagOffset = 0 },
+            select = { merchantSelection = it }, offsetChange = { merchantOffset = it }, bagOffsetChange = { merchantBagOffset = it },
+            buy = ::buyByIndex, sell = ::sellItem, repairItem = ::repairItem, repairGear = ::repairGear, close = ::closeUi,
+            cursorX = cursorX, cursorY = cursorY, image = staticImages::image)
+        if (messageTimer > 0f && displayMessage != OFFLINE_NOTICE) {
+            displayMessage?.let { uiCentered(w, it, h - 25f, 17f, 1f, 0.82f, 0.55f) }
         }
     }
-
-
 
     private fun spawnCreeps() {
         for (slot in CreepCamp.slots + Flintlock.bandit) entities.add(CombatEntity().apply { spawn(slot) })

@@ -19,7 +19,12 @@ internal class Controls(private val path: Path = Path.of(System.getProperty("use
         GLFW_KEY_F1 to "Стойка: натиск", GLFW_KEY_F2 to "Стойка: оборона", GLFW_KEY_F3 to "Стойка: равновесие",
         GLFW_KEY_I to "Инвентарь", GLFW_KEY_K to "Атрибуты", GLFW_KEY_J to "Журнал", GLFW_KEY_M to "Карта",
         GLFW_KEY_1 to "Меч / покупка 1", GLFW_KEY_2 to "Пистолет / покупка 2",
-    ).apply { for (n in 3..8) put(GLFW_KEY_0 + n, "Покупка $n") }
+    ).apply {
+        for (n in 3..7) put(GLFW_KEY_0 + n, "Пояс / покупка $n")
+        for (n in listOf(8, 9, 0)) put(GLFW_KEY_0 + n, "Пояс $n")
+    }
+
+    fun slotLabel(index: Int) = label(GLFW_KEY_0 + (index + 1) % 10).substringBefore(" / ")
 
     private val defaults = actions.keys.associateWith { it }
     private var keys = defaults
@@ -42,7 +47,7 @@ internal class Controls(private val path: Path = Path.of(System.getProperty("use
 
     fun action(key: Int): Int? = keys.entries.firstOrNull { it.value == key }?.key ?: when (key) {
         GLFW_KEY_RIGHT_SHIFT -> GLFW_KEY_LEFT_SHIFT.takeIf { keys[it] == it }
-        in GLFW_KEY_KP_1..GLFW_KEY_KP_8 -> (GLFW_KEY_1 + key - GLFW_KEY_KP_1).takeIf { keys[it] == it }
+        in GLFW_KEY_KP_0..GLFW_KEY_KP_9 -> (GLFW_KEY_0 + key - GLFW_KEY_KP_0).takeIf { keys[it] == it }
         else -> null
     }
 
@@ -94,11 +99,11 @@ internal class Controls(private val path: Path = Path.of(System.getProperty("use
         GLFW_KEY_RIGHT -> "Вправо"
         in GLFW_KEY_F1..GLFW_KEY_F25 -> "F" + (key - GLFW_KEY_F1 + 1)
         in GLFW_KEY_KP_0..GLFW_KEY_KP_9 -> "Num " + (key - GLFW_KEY_KP_0)
-        in GLFW_KEY_1..GLFW_KEY_8 -> {
+        in GLFW_KEY_0..GLFW_KEY_9 -> {
             val num = key - GLFW_KEY_0
             if (action(GLFW_KEY_KP_0 + num) == id) "$num / Num $num" else num.toString()
         }
-        GLFW_KEY_0, GLFW_KEY_9, in GLFW_KEY_A..GLFW_KEY_Z -> key.toChar().toString()
+        in GLFW_KEY_A..GLFW_KEY_Z -> key.toChar().toString()
         GLFW_KEY_DELETE -> "Delete"
         GLFW_KEY_INSERT -> "Insert"
         GLFW_KEY_HOME -> "Home"

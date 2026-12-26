@@ -43,6 +43,12 @@ tasks.test {
 
 tasks.processResources {
     from(rootProject.file("sound")) { into("sound") }
+    // The local journal stays usable while the server images are loading or offline.
+    from(rootProject.file("server/src/main/resources/static-images")) {
+        include("inventory-*.png", "item-*.png", "gold.png", "hud-leather-belt.png",
+            "wound-arm.png", "wound-leg.png", "bleeding-arm.png", "bleeding-leg.png")
+        into("interface")
+    }
 }
 
 application {
