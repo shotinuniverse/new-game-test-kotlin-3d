@@ -15,6 +15,7 @@ import game.shared.CombatStance
 import game.shared.StanceRules
 import game.shared.WoundRules
 import game.shared.Wounds
+import game.shared.HorseRules
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11.*
 import kotlin.math.sin
@@ -23,7 +24,8 @@ import kotlin.math.roundToInt
 class Player {
 
     companion object {
-        private val sceneryBoxes = (WorldCollision.trees + WorldCollision.tents + WorldCollision.buildingWalls + WorldCollision.townSolids).map {
+        private val sceneryBoxes = (WorldCollision.trees + WorldCollision.tents + WorldCollision.buildingWalls +
+            WorldCollision.townSolids + WorldCollision.stable).map {
             CollisionBox(it.minX, it.maxX, it.minY, it.maxY, it.minZ, it.maxZ)
         }
         const val PLAYER_WIDTH = 0.4f
@@ -59,6 +61,12 @@ class Player {
     var onGround: Boolean = false
     var blocking = false
     var isCrouching = false
+    /** id лошади, на которой сидит герой; в сети приходит строкой R снимка. */
+    var ridingHorseId = 0L
+    var gallopingNow = false
+        private set
+    private var horseSpeed = 0f
+    private var horsePhase = 0f
     /** Текущая стойка: в сети приходит из снимка, в одиночной игре меняется локально. */
     var stance = CombatStance.NEUTRAL
         private set
@@ -198,7 +206,7 @@ class Player {
     }
 
     fun dodge(input: PlayerInput): Boolean {
-        if (isDead || !onGround || isCrouching || blocking || pistolReloading ||
+        if (isDead || ridingHorseId != 0L || !onGround || isCrouching || blocking || pistolReloading ||
             !weaponReady || attackCooldown > 0f || dodgeCooldown > 0f || !StaminaRules.canDodge(stamina, exhausted)) return false
         val forward = input.forward.compareTo(input.backward).toFloat()
         val side = input.right.compareTo(input.left).toFloat()
@@ -235,11 +243,13 @@ class Player {
         recoveryDelay = 0f
         awaitingExhaustionAck = false
         groundSpeed = 0f
+        horseSpeed = 0f
+        gallopingNow = false
         sprintingNow = false
         awaitingDodgeAck = false
         predictSpendUntil = 0f
     }
-    private val model = SkeletalModel()
+    private val model = SkeletalModel().apply { meshPreview = java.lang.Boolean.getBoolean("game.hero.preview") }
     var wardrobe by model::wardrobe
 
     internal fun preview() {
@@ -264,8 +274,20 @@ class Player {
     private var remoteSwingSoundDue = false
     private var jumpQueued = false
 
-    fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f
+    fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f +
+        if (ridingHorseId != 0L) HorseRules.RIDER_LIFT else 0f
+    internal fun riddenSpeed(): Float = kotlin.math.abs(horseSpeed)
+    internal fun horseGaitPhase(): Float = horsePhase
     fun isOnGround() = onGround
+    /** Локальное спешивание: сбрасывает только лошадиные скорости, не трогая силы и раны. */
+    fun endRideLocal() {
+        ridingHorseId = 0L
+        gallopingNow = false
+        horseSpeed = 0f
+        jumpQueued = false
+        velocity.x = 0f
+        velocity.z = 0f
+    }
 
     /**
      * Запоминает нажатие прыжка до следующего [update]. Нужно, когда нажатие и
@@ -384,6 +406,13 @@ class Player {
     }
 
     fun applyServerState(saved: PlayerSnapshot) {
+        val horseChanged = ridingHorseId != saved.ridingHorseId
+        if (horseChanged) {
+            if (!remote) adoptPose(saved)
+            horseSpeed = 0f
+            gallopingNow = false
+            jumpQueued = false
+        }
         wardrobe = saved.wardrobe
         swordSkill = saved.swordSkill
         stance = saved.stance
@@ -405,6 +434,9 @@ class Player {
             stanceReadyAt = 0f
             woundPulseAge = WoundPulse.DURATION
         }
+        ridingHorseId = saved.ridingHorseId
+        if (remote) gallopingNow = saved.galloping && ridingHorseId != 0L
+        if (ridingHorseId == 0L) gallopingNow = false
         level = saved.level
         maxHp = saved.maxHp
         hp = saved.hp
@@ -626,6 +658,14 @@ class Player {
             }
             animTime += dt * if (remoteMotion > 0f) 1.6f else 1f
         }
+        if (ridingHorseId != 0L) {
+            val speed = if (remote) remoteSpeed else kotlin.math.abs(horseSpeed)
+            horsePhase += dt * when {
+                gallopingNow -> 16f
+                speed > 0.15f -> 8f + speed * 0.55f
+                else -> 1.25f
+            }
+        }
         levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
     }
 
@@ -666,6 +706,10 @@ class Player {
         val allSolids = interactables.map { it.collisionBox } + sceneryBoxes +
             if (churchOpen) emptyList() else listOf(ChurchDoors.closedBox)
         val modelBB = ModelRenderer.getBoundingBox()
+        if (ridingHorseId != 0L) {
+            updateRiding(dt, input, allSolids, modelBB, wasAirborne)
+            return
+        }
 
         dodgeCooldown = (dodgeCooldown-dt).coerceAtLeast(0f)
         dodgeLeft = (dodgeLeft-dt).coerceAtLeast(0f)
@@ -756,7 +800,118 @@ class Player {
             }
         }
 
-        // --- Y-коллизия (гравитация + прыжок + запрыгивание) ---
+        // Прыжок по удержанию (input.jump) или по запомненному короткому нажатию
+        val wantsJump = input.jump || jumpQueued
+        jumpQueued = false
+        updateVertical(dt, wantsJump, allSolids, modelBB, JUMP_FORCE, allowJump = !dodging)
+
+        animTime += dt * when {
+            groundSpeed < 0.05f -> 1f
+            isCrouching -> 5f
+            else -> 4.5f + groundSpeed * 1.6f
+        }
+        val target = if (isCrouching && onGround) 1f else 0f
+        crouchAmount += (target - crouchAmount).coerceIn(-6f*dt, 6f*dt)
+        landing = if (wasAirborne && onGround) 1f else (landing - dt*6f).coerceAtLeast(0f)
+    }
+
+    /**
+     * Верховая езда. Аллюр задаёт W/S, поворот — A/D (мышь тоже вращает
+     * камеру и всадника). Shift поднимает лошадь в галоп; Space — прыжок.
+     * Столкновения и опора те же, что у пешего героя, поэтому заборы, стены
+     * и крыши работают без исключений.
+     */
+    private fun updateRiding(
+        dt: Float, input: PlayerInput, allSolids: List<CollisionBox>,
+        modelBB: CollisionBox, wasAirborne: Boolean,
+    ) {
+        dodgeLeft = 0f
+        dodgeCooldown = 0f
+        blocking = false
+        sprintingNow = false
+        isCrouching = false
+        val turn = (if (input.left) 1f else 0f) - (if (input.right) 1f else 0f)
+        yaw += turn * HorseRules.TURN_SPEED * dt * (if (onGround) 1f else 0.55f)
+        val forward = input.forward.compareTo(input.backward).toFloat()
+        val wantsGallop = input.sprint && forward > 0f
+        val target = when {
+            forward > 0f -> if (wantsGallop) HorseRules.GALLOP_SPEED else HorseRules.TROT_SPEED
+            forward < 0f -> -HorseRules.REVERSE_SPEED
+            else -> 0f
+        }
+        val acceleration = when {
+            forward > 0f -> if (wantsGallop) HorseRules.GALLOP_ACCELERATION else HorseRules.TROT_ACCELERATION
+            else -> HorseRules.DECELERATION
+        }
+        val change = acceleration * dt
+        horseSpeed = if (horseSpeed < target) minOf(target, horseSpeed + change)
+        else maxOf(target, horseSpeed - change)
+        velocity.x = kotlin.math.sin(yaw) * horseSpeed
+        velocity.z = -kotlin.math.cos(yaw) * horseSpeed
+
+        val startX = position.x
+        val startZ = position.z
+        val moveX = velocity.x * dt
+        val moveZ = velocity.z * dt
+        val steps = kotlin.math.ceil(kotlin.math.hypot(moveX, moveZ) / MAX_COLLISION_STEP)
+            .toInt().coerceIn(1, 64)
+        var stepX = moveX / steps
+        var stepZ = moveZ / steps
+        repeat(steps) {
+            if (stepX != 0f) {
+                val testX = (position.x + stepX).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+                val stepY = maxOf(position.y, Terrain.walkingHeight(testX, position.z) - modelBB.minY)
+                var canMove = true
+                for (solid in allSolids) {
+                    if (bbCollides3D(testX, stepY, position.z, modelBB, solid)) {
+                        canMove = false
+                        break
+                    }
+                }
+                if (canMove) position.x = testX else { stepX = 0f; velocity.x = 0f }
+            }
+            if (stepZ != 0f) {
+                val testZ = (position.z + stepZ).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
+                val stepY = maxOf(position.y, Terrain.walkingHeight(position.x, testZ) - modelBB.minY)
+                var canMove = true
+                for (solid in allSolids) {
+                    if (bbCollides3D(position.x, stepY, testZ, modelBB, solid)) {
+                        canMove = false
+                        break
+                    }
+                }
+                if (canMove) position.z = testZ else { stepZ = 0f; velocity.z = 0f }
+            }
+        }
+        if (position.x == startX) velocity.x = 0f
+        if (position.z == startZ) velocity.z = 0f
+        groundSpeed = kotlin.math.hypot(position.x - startX, position.z - startZ) / dt.coerceAtLeast(0.00001f)
+        if (groundSpeed + 0.08f < kotlin.math.abs(horseSpeed)) horseSpeed *= 0.22f
+        if (kotlin.math.abs(horseSpeed) < 0.02f) horseSpeed = 0f
+        gallopingNow = wantsGallop && horseSpeed > HorseRules.GALLOP_MIN_SPEED
+
+        // Лошадь не тратит силы всадника на галоп; пока герой в седле, силы восстанавливаются.
+        recoveryDelay = (recoveryDelay - dt).coerceAtLeast(0f)
+        if (recoveryDelay == 0f && onGround) {
+            val recovery = StaminaRules.recoveryPerSecond(groundSpeed < 0.1f)
+            stamina = (stamina + recovery * dt).coerceAtMost(StaminaRules.MAX)
+            exhausted = StaminaRules.exhaustionState(stamina, exhausted)
+            if (!exhausted) awaitingExhaustionAck = false
+        }
+
+        val wantsJump = input.jump || jumpQueued
+        jumpQueued = false
+        updateVertical(dt, wantsJump, allSolids, modelBB, HorseRules.JUMP_FORCE, allowJump = true)
+        animTime += dt * if (kotlin.math.abs(horseSpeed) < 0.05f) 1f else 3f
+        crouchAmount += (0f - crouchAmount).coerceIn(-6f * dt, 6f * dt)
+        landing = if (wasAirborne && onGround) 1f else (landing - dt * 6f).coerceAtLeast(0f)
+    }
+
+    /** Вертикальная часть движения: общая для пешего героя и всадника. */
+    private fun updateVertical(
+        dt: Float, wantsJump: Boolean, allSolids: List<CollisionBox>, modelBB: CollisionBox,
+        jumpForce: Float, allowJump: Boolean,
+    ) {
         val modelBBMinY = modelBB.minY
         val modelBBMaxY = modelBB.maxY
         val prevPosY = position.y
@@ -764,26 +919,16 @@ class Player {
         val prevMaxY = position.y + modelBBMaxY
 
         velocity.y += GRAVITY * dt
-
-        // Прыжок по удержанию (input.jump) или по запомненному короткому нажатию
-        val wantsJump = input.jump || jumpQueued
-        jumpQueued = false
-        // Прыжок не начинает манёвр и не обрывает его: сначала докручивается рывок.
-        if (wantsJump && onGround && !dodging) {
-            velocity.y = JUMP_FORCE
+        if (wantsJump && onGround && allowJump) {
+            velocity.y = jumpForce
             onGround = false
         }
-
-        // Применяем вертикальное движение
         position.y += velocity.y * dt
 
         val newMinY = position.y + modelBBMinY
         val newMaxY = position.y + modelBBMaxY
         onGround = false
-
         if (velocity.y <= 0f) {
-            // Приземление только на верх, который ноги пересекли сверху.
-            // Блок над головой тоже пересекается по XZ — на него вставать нельзя.
             val ground = Terrain.walkingHeight(position.x, position.z)
             var landY: Float? = ground.takeIf { newMinY <= it }
             for (solid in allSolids) {
@@ -799,7 +944,6 @@ class Player {
                 onGround = true
             }
         } else {
-            // Низ блока, под которым уже стоим: голова упирается в него и не проходит наверх.
             var underside: Float? = null
             for (solid in allSolids) {
                 if (!bbXZOverlaps(position.x, position.z, solid, modelBB)) continue
@@ -812,7 +956,6 @@ class Player {
                 position.y = underside - modelBBMaxY
                 velocity.y = 0f
             } else {
-                // Сбоку низкий куб можно запрыгнуть: удар в стенку, а не в потолок.
                 var hitCeiling = false
                 var ceilingY: Float? = null
                 for (solid in allSolids) {
@@ -850,8 +993,6 @@ class Player {
                 }
             }
         }
-
-        // Фоллбэк: если упал слишком низко — респавн
         if (position.y < -50f) {
             position.y = 10f
             position.x = 0f
@@ -859,15 +1000,6 @@ class Player {
             velocity.y = 0f
             onGround = false
         }
-
-        animTime += dt * when {
-            groundSpeed < 0.05f -> 1f
-            isCrouching -> 5f
-            else -> 4.5f + groundSpeed * 1.6f
-        }
-        val target = if (isCrouching && onGround) 1f else 0f
-        crouchAmount += (target - crouchAmount).coerceIn(-6f*dt, 6f*dt)
-        landing = if (wasAirborne && onGround) 1f else (landing - dt*6f).coerceAtLeast(0f)
     }
 
     /**
@@ -928,23 +1060,42 @@ class Player {
         val yawDeg = -yaw * 180f / kotlin.math.PI.toFloat() + 180f
         glRotatef(yawDeg, 0f, 1f, 0f)
 
-        // Тень под ногами — визуально «ставит» персонажа на землю
-        if (onGround && !isDead) drawShadow()
+        val riding = ridingHorseId != 0L
+        // Тень под ногами — визуально «ставит» персонажа на землю.
+        if (onGround && !isDead) {
+            if (riding) drawShadow(0.47f, 0.92f) else drawShadow()
+        }
 
-        val attackProgress = getAttackAnimProgress()
-        animateSkeleton(attackProgress)
-        model.rightArmFlush = woundArmFlush()
-        if (isDead) {
-            glTranslatef(0f, 0.12f, 0f)
-            glRotatef(90f, 0f, 0f, 1f)
-            SkeletalAnimator.draw(model)
+        if (riding) {
+            val coat = HorseRules.spawn(ridingHorseId)?.coat ?: 0x342B27
+            val speed = (riddenSpeed() / HorseRules.GALLOP_SPEED).coerceIn(0f, 1f)
+            HorseModel.draw(coat, horsePhase, speed, gallopingNow, !onGround, ridingHorseId)
+            glTranslatef(0f, HorseRules.RIDER_LIFT, 0f)
+            model.rightArmFlush = woundArmFlush()
+            if (isDead) {
+                glTranslatef(0f, 0.12f, 0f)
+                glRotatef(90f, 0f, 0f, 1f)
+                SkeletalAnimator.draw(model)
+            } else {
+                SkeletalAnimator.ride(model, horsePhase, gallopingNow, speed, !onGround)
+                SkeletalAnimator.draw(model)
+            }
         } else {
-            val visibleWeapon = if (weapon == Weapon.HOLSTERED && drawLeft > 0f) previousWeapon else weapon
-            SkeletalAnimator.draw(model, when (visibleWeapon) {
-                Weapon.PISTOL -> PistolModel::draw
-                Weapon.SWORD -> SwordModel::draw
-                Weapon.HOLSTERED -> null
-            })
+            val attackProgress = getAttackAnimProgress()
+            animateSkeleton(attackProgress)
+            model.rightArmFlush = woundArmFlush()
+            if (isDead) {
+                glTranslatef(0f, 0.12f, 0f)
+                glRotatef(90f, 0f, 0f, 1f)
+                SkeletalAnimator.draw(model)
+            } else {
+                val visibleWeapon = if (weapon == Weapon.HOLSTERED && drawLeft > 0f) previousWeapon else weapon
+                model.draw(drawRightHand = when (visibleWeapon) {
+                    Weapon.PISTOL -> PistolModel::draw
+                    Weapon.SWORD -> SwordModel::draw
+                    Weapon.HOLSTERED -> null
+                }, swordGrip = visibleWeapon == Weapon.SWORD, pistolGrip = visibleWeapon == Weapon.PISTOL)
+            }
         }
 
         // Кольцо повышения уровня расходится под ногами
@@ -956,7 +1107,7 @@ class Player {
 
 
     /** Мягкое тёмное пятно чуть выше поверхности под ногами персонажа. */
-    private fun drawShadow() {
+    private fun drawShadow(rx: Float = 0.38f, rz: Float = 0.30f) {
         // Тень не должна писать в глубину: настил причала рисуется в terrain.draw
         // до персонажей, иначе квадрат тени перекрывает доски и в них остаётся
         // «дыра» с фоном. Заодно изолируем состояние от текстур и тумана сцены.
@@ -971,8 +1122,6 @@ class Player {
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             glDepthMask(false)
 
-            val rx = 0.38f
-            val rz = 0.30f
             val strength = 0.38f
             val radii = floatArrayOf(0f, 0.35f, 0.62f, 0.82f, 1f)
             val steps = 24
@@ -1006,7 +1155,8 @@ class Player {
         val barWidth = 1.2f
         val hpHeight = 0.12f
         val xpHeight = 0.07f
-        val hpY = ModelRenderer.totalHeight() + 0.3f
+        val hpY = ModelRenderer.totalHeight() + 0.3f +
+            if (ridingHorseId != 0L) HorseRules.RIDER_LIFT else 0f
         val xpY = hpY + hpHeight + 0.05f
         val healthPercent = hp.toFloat() / maxHp
         val xpPercent = Leveling.progressToNext(xp)

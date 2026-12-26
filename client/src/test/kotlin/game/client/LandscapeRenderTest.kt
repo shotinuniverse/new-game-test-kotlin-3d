@@ -32,19 +32,26 @@ class LandscapeRenderTest {
         glLoadMatrixf(projection.get(FloatArray(16)))
         glMatrixMode(GL_MODELVIEW)
         val terrain = TerrainChunks()
+        val scene = ScenePass()
         val swordsman = CombatEntity().apply {
             spawn(game.shared.Flintlock.bandit)
             position.set(-2f, 0f, -7f)
             yaw = kotlin.math.PI.toFloat()
         }
         fun shot(name: String, eye: Vector3f, look: Vector3f, time: Float, player: Player? = null): BufferedImage {
+            val graded=name in setOf("town","laboratory","square","church","river-camp","academy","shop","portal","priest","street-night")
+            val sky=if(name=="street-night") game.shared.SkyCycle.state(0L) else defaultSkyState()
+            if(graded) scene.begin(w,h,sky.daylight,0f)
             glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
             val view = Matrix4f().lookAt(eye,look,Vector3f(0f,1f,0f))
             glLoadMatrixf(view.get(FloatArray(16)))
-            terrain.draw(eye,time,Matrix4f(projection).mul(view),compileBudget = 64)
+            val vp=Matrix4f(projection).mul(view)
+            if(graded) SunMap.render(eye,sky,defaultWeatherState(),emptyList())
+            terrain.draw(eye,time,vp,compileBudget = 64,sky=sky)
+            if(graded) Materials.frame(eye,sky,defaultWeatherState())
             if (name in listOf("street-night","laboratory","town","square","shop","church","portal","priest")) {
                 TownRenderer.draw(if (name == "portal" || name == "priest") 90f else 0f)
-                Residents().apply { update(11.0); draw(time) }
+                Residents().apply { update(11.0); draw(time,view=vp) }
                 LaboratoryRenderer.draw(game.shared.Laboratory.BRIEFED)
                 Merchant().draw(eye)
             }
@@ -53,7 +60,7 @@ class LandscapeRenderTest {
             if (name == "academy") {
                 InteractableObject(Vector3f(3f,0f,-3f)).draw(eye)
             }
-            if (player == null) terrain.drawWater(time,eye)
+            if (player == null) terrain.drawWater(time,eye,sky)
             else if (name == "remote-bars") drawActors(terrain,time,eye,
                 Player().apply { position.set(20f,0f,20f) }, listOf(player),emptyList(),emptyList())
             else drawActors(terrain,time,eye,player,emptyList(),emptyList(),emptyList())
@@ -63,6 +70,12 @@ class LandscapeRenderTest {
                 feedback.record(game.shared.CombatEvent(1,game.shared.CombatKind.SHOT,0,-2f,1.1f,-7f),eye)
                 feedback.update(0.8f)
                 feedback.draw(eye)
+            }
+            if(graded) {
+                scene.finish()
+                assertTrue(glGetError()==GL_NO_ERROR,"GL error rendering $name")
+                Materials.dispose()
+                SunMap.dispose()
             }
             if (name in listOf("street-night", "menu", "atlas", "controls")) {
                 Ui.init()
@@ -180,6 +193,9 @@ class LandscapeRenderTest {
             }
         } finally {
             Ui.dispose()
+            scene.dispose()
+            Materials.dispose()
+            GlbModels.dispose()
             ObjModels.dispose()
             terrain.dispose()
             glfwDestroyWindow(win)

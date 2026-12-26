@@ -14,6 +14,9 @@ import game.server.repositories.PurchaseRequestRepository
 import game.server.repositories.WorldObjectRepository
 import game.shared.ChestSnapshot
 import game.shared.EntitySnapshot
+import game.shared.HorseRules
+import game.shared.HorseSnapshot
+import game.shared.HorseSpawn
 import game.shared.GameItems
 import game.shared.InventoryEntry
 import game.shared.Leveling
@@ -105,6 +108,8 @@ class GameWorld(
     private var worsenRoll: () -> Float = { random.nextFloat() }
     private var swordHitRoll: () -> Float = { random.nextFloat() }
     private val creeps = (CreepCamp.slots + Flintlock.bandit).map(::SimCreep)
+    private val horses: LinkedHashMap<Long, SimHorse> =
+        HorseRules.spawns.associateTo(linkedMapOf()) { it.id to SimHorse(it) }
     private class WatchGuard(val id: Long, val homeX: Float) {
         val navigation = CreepNavigation()
         var x = homeX
@@ -390,17 +395,23 @@ class GameWorld(
     fun setPose(
         playerId: Long, x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int?,
         blocking: Boolean = false, sprinting: Boolean = false, crouching: Boolean = false,
+        galloping: Boolean = false,
     ): WorldSnapshot? {
         val player = activePlayer(playerId) ?: return null
         val now = clock()
         updateStamina(player, now)
         if (player.isDead || (respawnCount ?: 0) != player.respawnCount) return snapshot(playerId)
+        val mounted = player.ridingHorseId != 0L && horses[player.ridingHorseId]?.riderId == player.id
+        if (!mounted) {
+            player.ridingHorseId = 0L
+            player.galloping = false
+        }
         // Присед — намерение игрока, как блок и бег: сервер лишь хранит его для
-        // обнаружения врагами и раздаёт остальным в снимке.
-        player.crouching = crouching
+        // обнаружения врагами и раздаёт остальным в снимке. В седле не приседают.
+        player.crouching = crouching && !mounted
         if (!player.blocking(now)) player.guard.update(false, now)
         // Во время уклонения нельзя поднять блок: сначала нужно закончить манёвр.
-        val wantsBlock = blocking && !player.dodging(now)
+        val wantsBlock = blocking && !player.dodging(now) && !mounted
         // Поднятый блок отменяет ещё не разрешённый удар текущего взмаха.
         if (wantsBlock) cancelSwordSwing(player)
         player.guardAt = if (wantsBlock && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD &&
@@ -409,13 +420,20 @@ class GameWorld(
         val elapsed = player.consumeMovementTime(now)
         val fromX = player.x
         val fromZ = player.z
+        player.galloping = galloping && mounted
         val (nx, ny, nz) = WorldCollision.resolvePose(
             player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget,
-            WoundRules.maxHorizontalSpeed(player.wounds),
+            if (mounted) HorseRules.maxHorizontalSpeed(player.galloping)
+            else WoundRules.maxHorizontalSpeed(player.wounds),
         )
         updatePosition(player, nx, ny, nz, yaw)
         val moved = kotlin.math.hypot(nx - fromX, nz - fromZ)
         if (moved > 0.0005f) player.lastMovedAt = now
+        if (mounted) {
+            syncMountedHorse(player)
+            player.wasSprinting = false
+            return snapshot(playerId)
+        }
         // Бег клиент объявляет флагом SPRINT в POSE. Если он уже остановился из-за нуля,
         // запоздавший POSE без флага всё равно должен списать последний быстрый отрезок:
         // иначе сервер оставит 1–2 силы и не включит одышку.
@@ -434,6 +452,63 @@ class GameWorld(
     }
 
     /**
+     * Посадка в седло и спешивание. Лошадь свободна, пока на ней никто не едет;
+     * сервер проверяет расстояние и занятость, а при спешивании сам выбирает
+     * свободное место сбоку, чтобы всадник не оказался внутри ограды или стены.
+     */
+    fun ride(playerId: Long, horseId: Long): Outcome {
+        val player = activePlayer(playerId) ?: return Outcome.Refused("Игрок не найден")
+        val now = clock()
+        if (player.isDead) return Outcome.Refused("Дождитесь возрождения")
+        if (horseId == 0L) {
+            if (player.ridingHorseId == 0L) return Outcome.Ok(snapshot(playerId))
+            val horse = horses[player.ridingHorseId] ?: return Outcome.Ok(snapshot(playerId))
+            val (x, y, z) = HorseRules.dismountPoint(horse.x, horse.z, horse.yaw)
+            releaseHorse(player)
+            updatePosition(player, x, y, z, horse.yaw)
+            return Outcome.Ok(snapshot(playerId))
+        }
+        val horse = horses[horseId] ?: return Outcome.Refused("Лошадь не найдена")
+        if (player.ridingHorseId == horseId) return Outcome.Ok(snapshot(playerId))
+        if (player.ridingHorseId != 0L) return Outcome.Refused("Сначала спешьтесь")
+        if (horse.riderId != 0L) return Outcome.Refused("Лошадь уже занята")
+        val dy = Terrain.walkingHeight(horse.x, horse.z) - player.y
+        if (!HorseRules.inMountReach(horse.x - player.x, dy, horse.z - player.z)) {
+            return Outcome.Refused("Подойдите ближе к лошади")
+        }
+        cancelSwordSwing(player)
+        player.guardAt = null
+        player.guard.update(false, now)
+        player.crouching = false
+        player.galloping = false
+        player.ridingHorseId = horseId
+        horse.riderId = playerId
+        horse.galloping = false
+        // Всадник садится там, где стоит лошадь: она не проскакивает сквозь ограду к нему.
+        updatePosition(player, horse.x, Terrain.walkingHeight(horse.x, horse.z), horse.z, player.yaw)
+        horse.yaw = player.yaw
+        return Outcome.Ok(snapshot(playerId))
+    }
+
+    private fun syncMountedHorse(player: SimPlayer) {
+        val horse = horses[player.ridingHorseId] ?: return
+        if (horse.riderId != player.id) return
+        horse.x = player.x
+        horse.z = player.z
+        horse.yaw = player.yaw
+        horse.galloping = player.galloping && !player.isDead
+    }
+
+    private fun releaseHorse(player: SimPlayer) {
+        horses[player.ridingHorseId]?.let { if (it.riderId == player.id) {
+            it.riderId = 0L
+            it.galloping = false
+        } }
+        player.ridingHorseId = 0L
+        player.galloping = false
+    }
+
+    /**
      * Уклонение исполняет сервер: он проверяет опору, блок, перезарядку, замах,
      * готовность оружия, свой откат и остаток выносливости. Направление берётся
      * из осей, которые клиент держал в момент нажатия, и его последнего yaw.
@@ -445,6 +520,7 @@ class GameWorld(
         player.wasSprinting = false
         updateStamina(player, now)
         if (player.isDead || respawnCount != player.respawnCount) return snapshot(playerId)
+        if (player.ridingHorseId != 0L) return snapshot(playerId)
         if (player.blocking(now) || player.reloadAt != null || player.dodging(now)) return snapshot(playerId)
         if (now < player.weaponReadyAt) return snapshot(playerId)
         val swingAge = player.lastSwingAt?.let { now - it }
@@ -734,7 +810,8 @@ class GameWorld(
         val attacker = activePlayer(playerId) ?: return false
         val now = clock()
         updateStamina(attacker, now)
-        if (attacker.isDead || attacker.weapon != Weapon.SWORD || Durability.isBroken(attacker.swordDurability) ||
+        if (attacker.isDead || attacker.ridingHorseId != 0L ||
+            attacker.weapon != Weapon.SWORD || Durability.isBroken(attacker.swordDurability) ||
             now < attacker.weaponReadyAt ||
             attacker.blocking(now) || attacker.dodging(now)) return false
         watch.filter { it.target == playerId && it.warnings >= 3 }.forEach { it.hostile = true }
@@ -782,7 +859,8 @@ class GameWorld(
         val player = activePlayer(playerId) ?: return false
         val now = clock()
         updateStamina(player, now)
-        if (player.isDead || player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
+        if (player.isDead || player.ridingHorseId != 0L ||
+            player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
             Durability.isBroken(player.swordDurability) ||
             now < player.weaponReadyAt || player.blocking(now) || player.dodging(now)) return false
         val age = player.lastSwingAt?.let { now - it }
@@ -806,7 +884,8 @@ class GameWorld(
     fun swordLink(playerId: Long, respawnCount: Int): Boolean {
         val player = activePlayer(playerId) ?: return false
         val now = clock()
-        if (player.isDead || player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
+        if (player.isDead || player.ridingHorseId != 0L ||
+            player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
             player.blocking(now) || player.dodging(now)) return false
         if (player.swingStage == 2 &&
             player.lastSwingAt?.let { now - it in 0 until ATTACK_COOLDOWN_NANOS } == true) {
@@ -855,7 +934,7 @@ class GameWorld(
     fun reload(id: Long): Outcome {
         val player = activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
         val now = clock()
-        if (player.isDead || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
+        if (player.isDead || player.ridingHorseId != 0L || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
             return Outcome.Refused("Пистолет ещё не готов")
         if (player.pistolLoaded || player.reloadAt != null) return Outcome.Ok(snapshot(id))
         if (ammo(id) == null) return Outcome.Refused("Нет пуль")
@@ -866,7 +945,7 @@ class GameWorld(
     fun fire(id: Long, pitch: Float): Outcome {
         val player = activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
         val now = clock()
-        if (player.isDead || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
+        if (player.isDead || player.ridingHorseId != 0L || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
             return Outcome.Refused("Пистолет ещё не готов")
         if (!player.pistolLoaded) return Outcome.Refused("Пистолет не заряжен")
         if (Durability.isBroken(player.pistolDurability)) return Outcome.Refused("Пистолет сломан")
@@ -1646,6 +1725,7 @@ class GameWorld(
     }
 
     private fun markDead(player: SimPlayer, now: Long) {
+        releaseHorse(player)
         player.isDead = true
         cancelSwordSwing(player)
         player.counterAt = null
@@ -1708,6 +1788,8 @@ class GameWorld(
                 player.stanceReadyAt = Long.MIN_VALUE
                 player.swingStance = CombatStance.NEUTRAL
                 player.crouching = false
+                player.ridingHorseId = 0L
+                player.galloping = false
                 player.staminaAt = now
                 player.recoveryReadyAt = Long.MIN_VALUE
                 player.lastMovedAt = now - IDLE_AFTER_NANOS
@@ -1736,6 +1818,7 @@ class GameWorld(
 
     fun leave(playerId: Long): Boolean {
         val player = players.remove(playerId) ?: return false
+        releaseHorse(player)
         dirtyPositions.remove(playerId)
         dirtyProgress.remove(playerId)
         departed += player.copy()
@@ -2270,6 +2353,8 @@ class GameWorld(
                 swordDurability = Durability.clamp(player.swordDurability),
                 pistolDurability = Durability.clamp(player.pistolDurability),
                 crouching = player.crouching,
+                ridingHorseId = player.ridingHorseId,
+                galloping = player.galloping,
             )
         },
         entities = creeps.map { creep ->
@@ -2301,6 +2386,17 @@ class GameWorld(
         progress = players[selfId]?.progress,
         projectiles = bullets.map { it.projectile.view() },
         worldTimeMillis = System.currentTimeMillis(),
+        horses = horses.values.map { horse ->
+            HorseSnapshot(
+                id = horse.id,
+                x = horse.x,
+                y = Terrain.walkingHeight(horse.x, horse.z),
+                z = horse.z,
+                yaw = horse.yaw,
+                riderId = horse.riderId,
+                galloping = horse.galloping,
+            )
+        },
     )
     }
 
@@ -2432,6 +2528,8 @@ class GameWorld(
         var swordDurability: Int = Durability.MAX,
         var pistolDurability: Int = Durability.MAX,
         var crouching: Boolean = false,
+        var ridingHorseId: Long = 0L,
+        var galloping: Boolean = false,
     ) {
         fun feet() = ShotPoint(x, y, z)
         fun receive(event: CombatEvent) {
@@ -2475,6 +2573,15 @@ class GameWorld(
             strikeAt = now + if (slot.id == Laboratory.GUARDIAN) GUARDIAN_WINDUP_NANOS else CombatRules.WINDUP_NANOS
             yaw = atan2(player.x - x, z - player.z)
         }
+    }
+
+    private class SimHorse(spawn: HorseSpawn) {
+        val id = spawn.id
+        var x = spawn.x
+        var z = spawn.z
+        var yaw = spawn.yaw
+        var riderId = 0L
+        var galloping = false
     }
 
     private companion object {

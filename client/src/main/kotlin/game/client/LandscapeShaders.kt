@@ -1,6 +1,13 @@
 package game.client
 
 import game.shared.WorldCollision
+import game.shared.SkyCycle
+import game.shared.SkyState
+import game.shared.WorldTime
+import game.shared.WeatherKind
+import game.shared.WeatherState
+import game.shared.WindState
+import game.shared.WetnessState
 import org.joml.Vector3f
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11.*
@@ -13,13 +20,37 @@ internal class LandscapeShaders {
     private val programs = mutableMapOf<String, Int>()
     private var lookup = 0
 
-    fun use(name: String, time: Float, camera: Vector3f) {
+    fun use(name: String, time: Float, camera: Vector3f, sky: SkyState,
+            weather: WeatherState = defaultWeatherState(),
+            wind: WindState = defaultWindState(),
+            wetness: WetnessState = WetnessState.NONE) {
         if (lookup == 0) lookup = makeLookup()
         glBindTexture(GL_TEXTURE_2D, lookup)
         val program = programs.getOrPut(name) { link(name) }
         glUseProgram(program)
+        if (name=="land") {
+            SunMap.bind(program)
+            StreetLighting.posts.sortedBy { (x,z) -> (x-camera.x)*(x-camera.x)+(z-camera.z)*(z-camera.z) }
+                .take(4).forEachIndexed { i,(x,z) ->
+                    glUniform2f(glGetUniformLocation(program,"street[$i]"),x,z)
+                }
+        }
         glUniform1f(glGetUniformLocation(program, "time"), time)
         glUniform3f(glGetUniformLocation(program, "camera"), camera.x, camera.y, camera.z)
+        glUniform3f(glGetUniformLocation(program, "sun"), sky.sunX, sky.sunY, sky.sunZ)
+        glUniform3f(glGetUniformLocation(program, "moonDir"), sky.moonX, sky.moonY, sky.moonZ)
+        glUniform1f(glGetUniformLocation(program, "moonPhase"), sky.moonPhase)
+        glUniform1f(glGetUniformLocation(program, "moonIllumination"), sky.moonIllumination)
+        glUniform1f(glGetUniformLocation(program, "moonVisible"), if (sky.moonVisible) 1f else 0f)
+        glUniform1f(glGetUniformLocation(program, "daylight"), sky.daylight * weather.brightness)
+        glUniform1f(glGetUniformLocation(program, "cloudCover"), weather.cloudCover)
+        glUniform1f(glGetUniformLocation(program, "rainAmount"), weather.rainAmount)
+        glUniform1f(glGetUniformLocation(program, "sunVisibility"), weather.sunVisibility)
+        glUniform2f(glGetUniformLocation(program, "windVector"), wind.vectorX, wind.vectorZ)
+        val drift = game.shared.WindCycle.cloudOffset(time)
+        glUniform2f(glGetUniformLocation(program, "cloudOffset"), drift[0], drift[1])
+        glUniform1f(glGetUniformLocation(program, "wetness"), wetness.wetness)
+        glUniform1f(glGetUniformLocation(program, "puddle"), wetness.puddle)
     }
 
     fun end() {
@@ -30,6 +61,7 @@ internal class LandscapeShaders {
     fun dispose() {
         programs.values.forEach { glDeleteProgram(it) }
         programs.clear()
+        SunMap.dispose()
         glDeleteTextures(lookup)
         lookup = 0
     }
@@ -51,7 +83,7 @@ internal class LandscapeShaders {
                 }
             }
             attach(GL_VERTEX_SHADER, source(if (name == "sky") "sky.vert" else "world.vert"))
-            attach(GL_FRAGMENT_SHADER, source("common.glsl") + "\n" + source("$name.frag"))
+            attach(GL_FRAGMENT_SHADER, source("common.glsl") + "\n" + (if(name=="land") SunMap.source+"\n" else "") + source("$name.frag"))
             glLinkProgram(program)
             check(glGetProgrami(program, GL_LINK_STATUS) != 0) { glGetProgramInfoLog(program) }
             return program
@@ -90,3 +122,13 @@ internal class LandscapeShaders {
         return id
     }
 }
+
+/** Static sky used by render tests and previews that do not simulate the world clock. */
+internal fun defaultSkyState(): SkyState =
+    SkyCycle.state(WorldTime.DAY_MILLIS * 17L / 24L)
+
+/** Cloudy sky used by legacy previews without a weather clock; keeps clouds drifting. */
+internal fun defaultWeatherState(): WeatherState =
+    WeatherState(WeatherKind.CLOUDY, 0.50f, 0f, 0.79f, 1f)
+
+internal fun defaultWindState(): WindState = WindState(0.82f, 0.42f, 0.55f)

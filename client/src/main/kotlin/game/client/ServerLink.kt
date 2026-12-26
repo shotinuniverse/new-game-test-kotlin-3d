@@ -86,8 +86,11 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun reportPose(
         x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int = ownRespawnCount(),
         blocking: Boolean = false, sprinting: Boolean = false, crouching: Boolean = false,
+        galloping: Boolean = false,
     ): WorldSnapshot {
-        val body = post(GameProtocol.poseRequest(selfId, x, y, z, yaw, respawnCount, blocking, sprinting, crouching))
+        val body = post(GameProtocol.poseRequest(
+            selfId, x, y, z, yaw, respawnCount, blocking, sprinting, crouching, galloping,
+        ))
         return GameProtocol.parseSnapshot(body).also { snapshot = it }
     }
 
@@ -95,8 +98,17 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun setPose(
         x: Float, y: Float, z: Float, yaw: Float, respawnCount: Int,
         blocking: Boolean = false, sprinting: Boolean = false, crouching: Boolean = false,
+        galloping: Boolean = false,
     ) {
-        pose.set(Pose(x, y, z, yaw, respawnCount, blocking, sprinting, crouching))
+        pose.set(Pose(x, y, z, yaw, respawnCount, blocking, sprinting, crouching, galloping))
+    }
+
+    /** Посадка в седло выбранной лошади; ноль — спешиться. */
+    fun ride(horseId: Long) {
+        enqueue(Action(
+            GameProtocol.rideRequest(selfId, horseId), ownRespawnCount(),
+            failureNote = if (horseId == 0L) "Не удалось спешиться" else "Не удалось сесть в седло",
+        ))
     }
 
     fun equipWeapon(weapon: game.shared.Weapon) {
@@ -250,6 +262,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         reportPose(
             currentPose.x, currentPose.y, currentPose.z, currentPose.yaw,
             currentPose.respawnCount, currentPose.blocking, currentPose.sprinting, currentPose.crouching,
+            currentPose.galloping,
         )
         sentAt = now
         lastSentPose = currentPose
@@ -347,6 +360,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         val x: Float, val y: Float, val z: Float, val yaw: Float,
         val respawnCount: Int, val blocking: Boolean, val sprinting: Boolean,
         val crouching: Boolean = false,
+        val galloping: Boolean = false,
     )
     private data class Action(
         val request: String,

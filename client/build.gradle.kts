@@ -27,7 +27,9 @@ dependencies {
         runtimeOnly("org.lwjgl:$it::$natives")
     }
     implementation("org.joml:joml:1.10.8")
+    implementation("com.google.code.gson:gson:2.11.0")
     testImplementation(kotlin("test"))
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.1")
 }
 
 tasks.test {
@@ -143,7 +145,7 @@ goto forceJava21
 :execute
 @rem Setup the command line
 
-set CLASSPATH=%APP_HOME%\lib\client.jar;%APP_HOME%\lib\shared.jar;%APP_HOME%\lib\joml-1.10.8.jar;%APP_HOME%\lib\kotlin-stdlib-jdk8-1.8.20.jar;%APP_HOME%\lib\kotlin-stdlib-jdk7-1.8.20.jar;%APP_HOME%\lib\kotlin-stdlib-2.2.21.jar;%APP_HOME%\lib\lwjgl-glfw-3.3.6.jar;%APP_HOME%\lib\lwjgl-glfw-3.3.6-natives-windows.jar;%APP_HOME%\lib\lwjgl-opengl-3.3.6.jar;%APP_HOME%\lib\lwjgl-opengl-3.3.6-natives-windows.jar;%APP_HOME%\lib\lwjgl-3.3.6.jar;%APP_HOME%\lib\lwjgl-3.3.6-natives-windows.jar;%APP_HOME%\lib\annotations-13.0.jar
+set CLASSPATH=%APP_HOME%\lib\*
 
 
 @rem Execute client

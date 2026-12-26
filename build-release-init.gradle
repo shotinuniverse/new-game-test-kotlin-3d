@@ -1,0 +1,5 @@
+gradle.beforeProject { project ->
+    if (project.path == ':server') {
+        project.layout.buildDirectory.set(project.layout.projectDirectory.dir('build-release'))
+    }
+}

@@ -3,6 +3,10 @@ package game.client
 import game.shared.Terrain
 import game.shared.CreepCamp
 import game.shared.WorldCollision
+import game.shared.SkyState
+import game.shared.WeatherState
+import game.shared.WindState
+import game.shared.WetnessState
 import org.joml.Vector3f
 import org.joml.Matrix4f
 import kotlin.math.*
@@ -27,11 +31,17 @@ internal class TerrainChunks {
         val limit = Terrain.EXTENT / Terrain.CHUNK_SIZE
         for (z in -limit until limit) for (x in -limit until limit) add(Key(x,z))
     }.toMutableList()
+    private val ground = mutableMapOf<Key,Int>()
+    private val waterView = Matrix4f()
     private var horizon = 0
     private val shaders = LandscapeShaders()
 
-    fun draw(camera: Vector3f, time: Float, viewProjection: Matrix4f, compileBudget: Int = 2) {
-        shaders.use("land",time,camera)
+    fun draw(camera: Vector3f, time: Float, viewProjection: Matrix4f, compileBudget: Int = 2,
+             sky: SkyState = defaultSkyState(), weather: WeatherState = defaultWeatherState(),
+             wind: WindState = defaultWindState(), wetness: WetnessState = WetnessState.NONE) {
+        waterView.set(viewProjection)
+        val quality=RenderQuality.current
+        shaders.use("land",time,camera,sky,weather,wind,wetness)
         glTexCoord2f(0f,0f)
         if (horizon == 0) {
             horizon = glGenLists(1)
@@ -48,7 +58,7 @@ internal class TerrainChunks {
         }
         val expired = loaded.keys.filter { distanceTo(it) > 58f*58f }
         for (key in expired) {
-            glDeleteLists(loaded.remove(key)!!,2)
+            glDeleteLists(loaded.remove(key)!!,3)
             pending.add(key)
         }
         repeat(min(compileBudget,pending.size)) {
@@ -70,24 +80,35 @@ internal class TerrainChunks {
             val z = (key.z*size).toFloat()
             // Include branches reaching past chunk edges and crowns on the highest hills.
             if (!viewProjection.testAab(x-3f,-2f,z-3f,x+size+3f,12f,z+size+3f)) continue
-            glCallList(list)
             val dx = camera.x - camera.x.coerceIn(x,x+size)
             val dz = camera.z - camera.z.coerceIn(z,z+size)
-            if (dx*dx+dz*dz < 24f*24f) glCallList(list+1)
+            val distance=dx*dx+dz*dz
+            glCallList(if(distance<quality.trees*quality.trees) list else list+2)
+            if (distance < quality.grass*quality.grass) glCallList(list+1)
         }
         // Draw ground while nearby vegetation lists are being prepared.
         if (pending.isNotEmpty()) {
-            glBegin(GL_TRIANGLES)
             for (key in pending) {
                 val x = key.x*size.toFloat()
                 val z = key.z*size.toFloat()
-                if (viewProjection.testAab(x,-2f,z,x+size,10f,z+size)) drawGround(key)
+                if (viewProjection.testAab(x,-2f,z,x+size,10f,z+size)) {
+                    val id=ground.getOrPut(key) {
+                        val mesh=glGenLists(1)
+                        check(mesh!=0)
+                        glNewList(mesh,GL_COMPILE)
+                        glBegin(GL_TRIANGLES)
+                        drawGround(key)
+                        glEnd()
+                        glEndList()
+                        mesh
+                    }
+                    glCallList(id)
+                }
             }
-            glEnd()
         }
         glCallList(horizon)
         // Let the depth buffer reject pixels hidden by the ground and canopies.
-        shaders.use("sky",time,camera)
+        shaders.use("sky",time,camera,sky,weather,wind,wetness)
         glPushAttrib(GL_DEPTH_BUFFER_BIT)
         glDepthFunc(GL_LEQUAL)
         glDepthMask(false)
@@ -107,13 +128,15 @@ internal class TerrainChunks {
         shaders.dispose()
         if (horizon != 0) glDeleteLists(horizon,1)
         horizon = 0
-        loaded.values.forEach { glDeleteLists(it, 2) }
+        ground.values.forEach { glDeleteLists(it,1) }
+        ground.clear()
+        loaded.values.forEach { glDeleteLists(it, 3) }
         pending.addAll(loaded.keys)
         loaded.clear()
     }
 
     private fun compile(key: Key): Int {
-        val list = glGenLists(2)
+        val list = glGenLists(3)
         check(list != 0) { "Could not allocate terrain mesh" }
         val size = Terrain.CHUNK_SIZE
         glNewList(list, GL_COMPILE)
@@ -131,6 +154,15 @@ internal class TerrainChunks {
         glBegin(GL_TRIANGLES)
         for (z in key.z * size until (key.z + 1) * size) {
             for (x in key.x * size until (key.x + 1) * size) drawTuft(x,z)
+        }
+        glTexCoord2f(0f,0f)
+        glEnd()
+        glEndList()
+        glNewList(list+2,GL_COMPILE)
+        glBegin(GL_TRIANGLES)
+        drawGround(key)
+        for(tree in WorldCollision.trees) {
+            if(floor(tree.x/size).toInt()==key.x && floor(tree.z/size).toInt()==key.z) drawTree(tree,true)
         }
         glTexCoord2f(0f,0f)
         glEnd()
@@ -159,6 +191,7 @@ internal class TerrainChunks {
         val meadow = grass.mix(lime, 0.5f + 0.26f*sin(x*0.63f) + 0.24f*cos(z*0.81f+x*0.4f))
         val clearing = (4.7f-CreepCamp.radius(x.toFloat(),z.toFloat())+0.3f*sin(x*3f+z))*0.85f
         val color = meadow.mix(rock, (abs(dx)+abs(dz)-0.85f)*1.45f)
+            .mix(earth, game.shared.Stable.yardMix(x.toFloat(),z.toFloat()))
             .mix(earth, clearing)
             .mix(sand, -h*5.5f).mix(bed, (Terrain.WATER_LEVEL-h)*1.5f)
         color.paint(light)
@@ -167,10 +200,11 @@ internal class TerrainChunks {
     }
 
     private val lake = WaterSurface()
-    fun drawWater(time: Float, camera: Vector3f) {
-        shaders.use("water",time,camera)
+    fun drawWater(time: Float, camera: Vector3f, sky: SkyState = defaultSkyState(),
+                  weather: WeatherState = defaultWeatherState(), wind: WindState = defaultWindState()) {
+        shaders.use("water",time,camera,sky,weather,wind)
         glTexCoord2f(0f,0f)
-        lake.draw(time, camera)
+        lake.draw(time, camera, waterView)
         shaders.end()
     }
 
@@ -313,12 +347,15 @@ private class WaterSurface {
         }
     }
 
-    fun draw(time: Float, camera: Vector3f) {
+    fun draw(time: Float, camera: Vector3f, view: Matrix4f) {
         glPushAttrib(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT or GL_CURRENT_BIT)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA)
         glDepthMask(false)
         for (strip in strips) {
+            val start=strip.first()
+            val end=strip.last()
+            if (!view.testAab(start.x,Terrain.WATER_LEVEL-.06f,start.z,end.x,Terrain.WATER_LEVEL+.06f,end.z)) continue
             glBegin(GL_TRIANGLE_STRIP)
             for (sample in strip) sample.emit(time,camera)
             glEnd()

@@ -41,3 +41,9 @@ build/
 
 # Private game design notes
 /notes/
+/.cloudvid/
+/.gradle-build-local/
+/game-install/
+/server/build-release/
+/server/updates/
+/server/.server-run.pid

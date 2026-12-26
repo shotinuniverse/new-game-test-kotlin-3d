@@ -85,6 +85,46 @@ object SkeletalAnimator {
         data object CROUCH_WALK : State()
     }
 
+    /**
+     * Посадка в седле: колени разведены и согнуты, корпус держит равновесие,
+     * руки собраны на поводьях. На галопе всадник подаётся вперёд и повторяет
+     * толчок лошади, в прыжке привстаёт над седлом.
+     */
+    fun ride(m: SkeletalModel, phase: Float, galloping: Boolean, speed: Float, airborne: Boolean) {
+        m.reset()
+        val motion = speed.coerceIn(0f, 1f)
+        val bounce = if (airborne) 0f else
+            sin(phase * if (galloping) 2f else 1f) * (if (galloping) 0.045f else 0.018f) * motion
+        m.root.animPos.y = -0.10f + bounce - (if (airborne) 0.035f else 0f)
+        m.root.animPos.z = if (galloping) 0.035f * motion else 0f
+        m.spine.animRot.x = 0.11f + (if (galloping) 0.22f else 0.025f) * motion +
+            (if (airborne) -0.07f else bounce * 0.35f)
+        m.spine.animRot.z = sin(phase) * 0.035f * motion
+        m.spine.animRot.y = -sin(phase) * 0.025f * motion
+        m.head.animRot.x = -m.spine.animRot.x * 0.72f - 0.03f
+        m.head.animRot.y = -m.spine.animRot.y
+        m.head.animRot.z = -m.spine.animRot.z * 0.5f
+
+        // Руки держат поводья перед лукой; на галопе они чуть подрагивают в такт.
+        m.leftArm.animRot.set(-0.72f - bounce * 0.8f, 0f, -0.10f)
+        m.leftElbow.animRot.x = -0.62f - bounce * 0.45f
+        m.rightArm.animRot.set(-0.72f - bounce * 0.8f, 0f, 0.30f)
+        m.elbow.animRot.x = -0.62f - bounce * 0.45f
+        m.wrist.animRot.x = 0.32f
+
+        // Бёдра вынесены вперёд, голени согнуты и охватывают бока лошади.
+        m.leftLeg.animPos.x = -0.16f
+        m.rightLeg.animPos.x = 0.16f
+        m.leftLeg.animRot.x = -0.84f + bounce * 0.5f
+        m.leftLeg.animRot.z = -0.80f
+        m.leftKnee.animRot.x = 0.86f
+        m.leftFoot.animRot.x = -0.04f
+        m.rightLeg.animRot.x = -0.84f + bounce * 0.5f
+        m.rightLeg.animRot.z = 0.80f
+        m.rightKnee.animRot.x = 0.86f
+        m.rightFoot.animRot.x = -0.04f
+    }
+
     fun animate(m: SkeletalModel, state: State, phase: Float, crouch: Float, landing: Float = 0f,
                 rise: Float = if (state == State.JUMP) 1f else 0f, legWounded: Boolean = false) {
         m.reset()
@@ -359,5 +399,5 @@ object SkeletalAnimator {
         }
     }
 
-    fun draw(model: SkeletalModel, drawRightHand: (() -> Unit)? = null) = model.draw(drawRightHand)
+    fun draw(model: SkeletalModel, drawRightHand: (() -> Unit)? = null) = model.draw(drawRightHand = drawRightHand)
 }

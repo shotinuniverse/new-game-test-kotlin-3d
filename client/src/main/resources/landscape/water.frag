@@ -13,6 +13,7 @@ void main() {
     vec3 color = mix(depth,air(r),0.11+0.46*fresnel);
     float glint = max(dot(r,normalize(sun)),0.0);
     float ring = abs(length(r-normalize(sun))-0.047);
-    color += vec3(1.0,0.748,0.329)*(0.83*exp(-ring*110.0)+pow(glint,68.0)*0.23);
+    float sunGlint = smoothstep(-0.04,0.05,sun.y);
+    color += vec3(1.0,0.748,0.329)*(0.83*exp(-ring*110.0)+pow(glint,68.0)*0.23)*sunGlint;
     gl_FragColor = vec4(mix(color,vec3(0.365,0.457,0.462),smoothstep(8.0,43.0,distance(camera,world))),tint.a);
 }

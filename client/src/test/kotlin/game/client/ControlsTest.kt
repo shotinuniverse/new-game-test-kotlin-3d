@@ -5,6 +5,17 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class ControlsTest {
+    @Test fun qualityShortcutCyclesAllPresets() {
+        val controls=Controls(Files.createTempDirectory("controls").resolve("keys"))
+        assertEquals(GLFW_KEY_F6,controls.action(GLFW_KEY_F6))
+        val initial=RenderQuality.current
+        try {
+            val presets=List(3) { RenderQuality.cycle(); RenderQuality.current }
+            assertEquals(RenderQuality.entries.toSet(),presets.toSet())
+            assertEquals(initial,RenderQuality.current)
+        } finally { RenderQuality.current=initial }
+    }
+
     @Test fun newActionKeepsOldAssignmentsWhenItsDefaultWasAlreadyUsed() {
         val path = Files.createTempDirectory("controls").resolve("keys")
         val saved = java.util.Properties()

@@ -1,6 +1,9 @@
 package game.client
 
 import org.lwjgl.opengl.GL11.*
+import org.joml.Matrix4f
+import org.joml.Quaternionf
+import org.joml.Vector3f
 
 /** Rigid meshes attached to a hierarchy. The same arm transform carries the sword. */
 class SkeletalModel {
@@ -24,6 +27,11 @@ class SkeletalModel {
     private val children = mutableMapOf<Bone, MutableList<Bone>>()
     var wardrobe = game.shared.Wardrobe()
     var rightArmFlush = 0f
+    /** Enables the in-development GLB for local visual testing. */
+    var meshPreview = false
+    /** Opt-in preview of the separately authored investigator study. */
+    var drapePreview = java.lang.Boolean.getBoolean("game.hero.drape")
+    var investigatorEnabled = true
 
     init {
         place(root, null, 0f, 0.54f)
@@ -58,11 +66,145 @@ class SkeletalModel {
         }
     }
 
-    fun draw(drawRightHand: (() -> Unit)? = null) {
+    fun draw(drawRightHand: (() -> Unit)? = null) = draw(false, false, drawRightHand)
+
+    fun draw(swordGrip: Boolean, pistolGrip: Boolean = false, drawRightHand: (() -> Unit)?) {
+        if (drapePreview && wardrobe.outfit == game.shared.Outfit.DAILY && wardrobe.count == 9) {
+            drawInvestigator(drawRightHand, "/meshes/hero_drape.glb", -.218f, .899f, .084f)
+            return
+        }
+        if (investigatorEnabled && wardrobe.outfit == game.shared.Outfit.DAILY && wardrobe.count == 9 && !meshPreview) {
+            drawInvestigator(drawRightHand, "/meshes/hero_investigator.glb", -.238f, .914f, .084f, swordGrip, pistolGrip)
+            return
+        }
+        if (meshPreview && wardrobe.outfit == game.shared.Outfit.DAILY && wardrobe.count == 9) {
+            val byName = bones.associateBy { it.name }
+            glPushMatrix()
+            try {
+                glScalef(.756f,.756f,.756f)
+                GlbModels.poseHierarchy("/meshes/hero_rebuilt.glb", afterPose = { world, bind, indices ->
+                    if (drawRightHand != null) {
+                        val joint = checkNotNull(indices["elbow"])
+                        val transform = org.joml.Matrix4f(world[joint]).mul(org.joml.Matrix4f(bind[joint]).invert())
+                        glPushMatrix()
+                        try {
+                            glMultMatrixf(transform.get(FloatArray(16)))
+                            glTranslatef(-.22f,.72f,.02f)
+                            glScalef(1f/.756f,1f/.756f,1f/.756f)
+                            for (jointBone in listOf(wrist,blade)) {
+                                val pos=jointBone.animPos
+                                val rotation=jointBone.animRot
+                                glTranslatef(pos.x,pos.y,pos.z)
+                                glRotatef(Math.toDegrees(rotation.x.toDouble()).toFloat(),1f,0f,0f)
+                                glRotatef(Math.toDegrees(rotation.y.toDouble()).toFloat(),0f,1f,0f)
+                                glRotatef(Math.toDegrees(rotation.z.toDouble()).toFloat(),0f,0f,1f)
+                            }
+                            drawRightHand()
+                        } finally { glPopMatrix() }
+                    }
+                }) { name, local ->
+                    val bone = byName[name]
+                    if (bone != null) {
+                        val p=bone.animPos
+                        val r=bone.animRot
+                        // The original rigid model separates the thighs when riding.
+                        // A skinned body needs those joints to remain at the pelvis.
+                        if (bone !== leftLeg && bone !== rightLeg) {
+                            local.translate(p.x*1.58f,p.y*1.58f,p.z*1.58f)
+                        }
+                        if (bone === rightArm) local.rotateZ(r.z)
+                        local.rotateX(r.x).rotateY(r.y)
+                        if (bone !== rightArm) local.rotateZ(r.z)
+                    }
+                }
+            } finally { glPopMatrix() }
+            return
+        }
         glPushMatrix()
         glScalef(1f, 1.22f, 1f)
         drawBone(root, drawRightHand)
         glPopMatrix()
+    }
+
+    private fun drawInvestigator(drawRightHand: (() -> Unit)?, resource: String,
+                                 gripX: Float, gripY: Float, gripZ: Float, swordGrip: Boolean = false,
+                                 pistolGrip: Boolean = false) {
+        // In bind space the hilt runs from the little finger towards the index.
+        val gripFrame = Quaternionf().rotateY(-.419f).rotateX(1.5707963f)
+        val byName = bones.associateBy { it.name }
+        val scale = .716f
+        glPushMatrix()
+        try {
+            glScalef(scale,scale,scale)
+            GlbModels.poseHierarchy(resource, afterPose = { world, bind, indices ->
+                if (drawRightHand != null) {
+                    val joint = checkNotNull(indices["wrist"])
+                    val delta = Matrix4f(world[joint]).mul(Matrix4f(bind[joint]).invert())
+                    glPushMatrix()
+                    try {
+                        glMultMatrixf(delta.get(FloatArray(16)))
+                        if (swordGrip || pistolGrip) {
+                            val origin = bind[joint].getTranslation(Vector3f())
+                            glTranslatef(origin.x + .022f, origin.y - .077f, origin.z + .010f)
+                            if (swordGrip) {
+                                glMultMatrixf(Matrix4f().rotation(gripFrame).rotateY(blade.animRot.y).get(FloatArray(16)))
+                            } else {
+                                // PistolModel's grip is below and behind its origin.
+                                glScalef(1f/scale,1f/scale,1f/scale)
+                                glTranslatef(0f,.15f,.04f)
+                                drawRightHand()
+                            }
+                        } else {
+                        glTranslatef(gripX,gripY,gripZ)
+                        val gripRotation = Quaternionf().rotationTo(
+                            Vector3f(0f,1f,0f),Vector3f(-.407f,0f,.914f).normalize())
+                        glMultMatrixf(Matrix4f().rotation(gripRotation).get(FloatArray(16)))
+                        }
+                        if (!pistolGrip) {
+                            glScalef(1f/scale,1f/scale,1f/scale)
+                            drawRightHand()
+                        }
+                    } finally { glPopMatrix() }
+                }
+            }, bindMotion = { name, local, bind ->
+                val bone = byName[name]
+                if (bone != null) {
+                    // The study's bone rolls differ from the rigid game's axes.
+                    val orientation = bind.getUnnormalizedRotation(Quaternionf())
+                    val inverse = Quaternionf(orientation).invert()
+                    val p = inverse.transform(Vector3f(bone.animPos.x,bone.animPos.y,bone.animPos.z))
+                    local.translate(p.x/scale,p.y/scale,p.z/scale)
+                    val r = bone.animRot
+                    val rotation = Quaternionf()
+                    if (bone === rightArm) rotation.rotateZ(r.z)
+                    rotation.rotateX(r.x).rotateY(r.y)
+                    if (bone !== rightArm) rotation.rotateZ(r.z)
+                    if (swordGrip && bone === wrist) {
+                        // Keep the blade pitch and bank on the fist. Roll only spins the guard.
+                        rotation.rotateX(blade.animRot.x).rotateZ(blade.animRot.z)
+                            .mul(Quaternionf(gripFrame).invert())
+                    }
+                    local.rotate(Quaternionf(inverse).mul(rotation).mul(orientation))
+                } else if (drawRightHand != null &&
+                    listOf("rightIndex","rightMiddle","rightRing","rightLittle","rightThumb").any { name.startsWith(it) }) {
+                    val orientation = bind.getUnnormalizedRotation(Quaternionf())
+                    val thumb = name.startsWith("rightThumb")
+                    val direction = when {
+                        !swordGrip && !pistolGrip -> Vector3f(.407f,0f,-.914f)
+                        thumb -> Vector3f(.407f,.45f,.914f)
+                        else -> Vector3f(-.407f,0f,.914f)
+                    }
+                    val axis = Quaternionf(orientation).invert().transform(direction.normalize())
+                    val bend = when {
+                        !swordGrip && !pistolGrip -> if (thumb) .20f else .55f
+                        pistolGrip && name.startsWith("rightIndex") -> .45f
+                        thumb -> when (name.last()) { '1' -> .39f; '2' -> .45f; else -> .32f }
+                        else -> when (name.last()) { '1' -> .91f; '2' -> 1.31f; else -> .87f }
+                    }
+                    local.rotate(Quaternionf().rotationAxis(bend,axis))
+                }
+            }) { _, _ -> }
+        } finally { glPopMatrix() }
     }
 
     private fun drawBone(bone: Bone, drawRightHand: (() -> Unit)?) {
@@ -76,8 +218,11 @@ class SkeletalModel {
         // Scale only the attached mesh, keeping joint pivots and weapon transforms intact.
         glPushMatrix()
         when (bone) {
-            head -> glScalef(0.61f,0.61f,0.63f)
-            spine -> glScalef(0.74f,1f,0.81f)
+            head -> glScalef(0.73f,0.70f,0.66f)
+            spine -> glScalef(0.76f,1f,0.84f)
+            chest -> glScalef(0.84f,1f,0.86f)
+            leftArm, rightArm -> glScalef(0.79f,1f,0.82f)
+            leftLeg, rightLeg -> glScalef(0.81f,1f,0.83f)
             else -> glScalef(0.72f,1f,0.77f)
         }
         when (bone) {
@@ -87,7 +232,7 @@ class SkeletalModel {
             spine -> Clothing.body(wardrobe)
             leftArm -> Clothing.shoulder(wardrobe)
             rightArm -> Clothing.shoulder(wardrobe, rightArmFlush)
-            leftElbow -> Clothing.forearm(wardrobe)
+            leftElbow -> Clothing.forearm(wardrobe,side=-1f)
             elbow -> Clothing.forearm(wardrobe, rightArmFlush)
             leftLeg, rightLeg -> Clothing.thigh(wardrobe)
             leftKnee, rightKnee -> {
