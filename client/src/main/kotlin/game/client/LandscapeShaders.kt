@@ -18,6 +18,7 @@ import kotlin.random.Random
 /** OpenGL 2.1 compatibility shaders. The lookup texture packs noise and canopy shade. */
 internal class LandscapeShaders {
     private val programs = mutableMapOf<String, Int>()
+    private val uniforms = mutableMapOf<Int, MutableMap<String, Int>>()
     private var lookup = 0
 
     fun use(name: String, time: Float, camera: Vector3f, sky: SkyState,
@@ -27,30 +28,32 @@ internal class LandscapeShaders {
         if (lookup == 0) lookup = makeLookup()
         glBindTexture(GL_TEXTURE_2D, lookup)
         val program = programs.getOrPut(name) { link(name) }
+        val locations = uniforms.getOrPut(program) { mutableMapOf() }
+        fun location(uniform: String) = locations.getOrPut(uniform) { glGetUniformLocation(program,uniform) }
         glUseProgram(program)
         if (name=="land") {
             SunMap.bind(program)
             StreetLighting.posts.sortedBy { (x,z) -> (x-camera.x)*(x-camera.x)+(z-camera.z)*(z-camera.z) }
                 .take(4).forEachIndexed { i,(x,z) ->
-                    glUniform2f(glGetUniformLocation(program,"street[$i]"),x,z)
+                    glUniform2f(location("street[$i]"),x,z)
                 }
         }
-        glUniform1f(glGetUniformLocation(program, "time"), time)
-        glUniform3f(glGetUniformLocation(program, "camera"), camera.x, camera.y, camera.z)
-        glUniform3f(glGetUniformLocation(program, "sun"), sky.sunX, sky.sunY, sky.sunZ)
-        glUniform3f(glGetUniformLocation(program, "moonDir"), sky.moonX, sky.moonY, sky.moonZ)
-        glUniform1f(glGetUniformLocation(program, "moonPhase"), sky.moonPhase)
-        glUniform1f(glGetUniformLocation(program, "moonIllumination"), sky.moonIllumination)
-        glUniform1f(glGetUniformLocation(program, "moonVisible"), if (sky.moonVisible) 1f else 0f)
-        glUniform1f(glGetUniformLocation(program, "daylight"), sky.daylight * weather.brightness)
-        glUniform1f(glGetUniformLocation(program, "cloudCover"), weather.cloudCover)
-        glUniform1f(glGetUniformLocation(program, "rainAmount"), weather.rainAmount)
-        glUniform1f(glGetUniformLocation(program, "sunVisibility"), weather.sunVisibility)
-        glUniform2f(glGetUniformLocation(program, "windVector"), wind.vectorX, wind.vectorZ)
+        glUniform1f(location("time"), time)
+        glUniform3f(location("camera"), camera.x, camera.y, camera.z)
+        glUniform3f(location("sun"), sky.sunX, sky.sunY, sky.sunZ)
+        glUniform3f(location("moonDir"), sky.moonX, sky.moonY, sky.moonZ)
+        glUniform1f(location("moonPhase"), sky.moonPhase)
+        glUniform1f(location("moonIllumination"), sky.moonIllumination)
+        glUniform1f(location("moonVisible"), if (sky.moonVisible) 1f else 0f)
+        glUniform1f(location("daylight"), sky.daylight * weather.brightness)
+        glUniform1f(location("cloudCover"), weather.cloudCover)
+        glUniform1f(location("rainAmount"), weather.rainAmount)
+        glUniform1f(location("sunVisibility"), weather.sunVisibility)
+        glUniform2f(location("windVector"), wind.vectorX, wind.vectorZ)
         val drift = game.shared.WindCycle.cloudOffset(time)
-        glUniform2f(glGetUniformLocation(program, "cloudOffset"), drift[0], drift[1])
-        glUniform1f(glGetUniformLocation(program, "wetness"), wetness.wetness)
-        glUniform1f(glGetUniformLocation(program, "puddle"), wetness.puddle)
+        glUniform2f(location("cloudOffset"), drift[0], drift[1])
+        glUniform1f(location("wetness"), wetness.wetness)
+        glUniform1f(location("puddle"), wetness.puddle)
     }
 
     fun end() {
@@ -61,6 +64,7 @@ internal class LandscapeShaders {
     fun dispose() {
         programs.values.forEach { glDeleteProgram(it) }
         programs.clear()
+        uniforms.clear()
         SunMap.dispose()
         glDeleteTextures(lookup)
         lookup = 0

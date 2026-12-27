@@ -73,7 +73,7 @@ class LandscapeRenderTest {
             }
             if(graded) {
                 scene.finish()
-                assertTrue(glGetError()==GL_NO_ERROR,"GL error rendering $name")
+                assertEquals(GL_NO_ERROR,glGetError(),"GL error rendering $name")
                 Materials.dispose()
                 SunMap.dispose()
             }

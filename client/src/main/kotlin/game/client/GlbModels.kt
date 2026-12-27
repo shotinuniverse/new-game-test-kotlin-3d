@@ -22,6 +22,18 @@ internal object GlbModels {
         val bind = GlbPose.evaluate(asset.nodes, null, 0f)
         val bones = asset.parts.flatMap { it.skeleton.joints.toList() }.distinct()
             .associateBy { asset.nodes[it].name }
+        val parents = IntArray(asset.nodes.size) { -1 }.also { parent ->
+            asset.nodes.forEachIndexed { index, node -> node.children.forEach { parent[it] = index } }
+        }
+        val localBind = asset.nodes.map { node ->
+            node.matrix?.let { org.joml.Matrix4f(it) }
+                ?: org.joml.Matrix4f().translationRotateScale(node.translation,node.rotation,node.scale)
+        }
+
+        fun drawPose(world: List<org.joml.Matrix4f>, armFlush: Float = 0f) {
+            val cache = mutableMapOf<Pair<Int,GlbSkeleton>,List<org.joml.Matrix4f>>()
+            parts.forEach { it.drawPose(world,armFlush,cache) }
+        }
 
         fun draw(seconds: Float, clip: Int) {
             val animation = asset.animations.getOrNull(clip)
@@ -29,7 +41,7 @@ internal object GlbModels {
             val duration = animation?.channels?.maxOfOrNull { it.times.last() } ?: 0f
             val time = if (duration > 0f) seconds % duration else 0f
             val pose = GlbPose.evaluate(asset.nodes, animation, time)
-            for (part in parts) part.drawPose(pose)
+            drawPose(pose)
         }
 
         override fun close() = parts.forEach { it.close() }
@@ -62,7 +74,7 @@ internal object GlbModels {
         val model = model(resource)
         val world = model.bind.map { org.joml.Matrix4f(it) }
         for ((name,index) in model.bones) motion(name,world[index])
-        model.parts.forEach { it.drawPose(world) }
+        model.drawPose(world)
     }
 
     /** Applies local joint rotations while preserving the hierarchy and bind transforms. */
@@ -73,15 +85,13 @@ internal object GlbModels {
         motion:(String,org.joml.Matrix4f)->Unit) {
         val model = model(resource)
         val nodes = model.asset.nodes
-        val parent = IntArray(nodes.size) { -1 }
-        nodes.forEachIndexed { index, node -> node.children.forEach { parent[it] = index } }
+        val parent = model.parents
         val world = List(nodes.size) { org.joml.Matrix4f() }
         val done = BooleanArray(nodes.size)
         fun visit(index:Int) {
             if (done[index]) return
             val node = nodes[index]
-            val local = node.matrix?.let { org.joml.Matrix4f(it) }
-                ?: org.joml.Matrix4f().translationRotateScale(node.translation,node.rotation,node.scale)
+            val local = org.joml.Matrix4f(model.localBind[index])
             if (model.bones[node.name] == index) {
                 if (bindMotion != null) bindMotion(node.name,local,model.bind[index])
                 else motion(node.name,local)
@@ -93,7 +103,7 @@ internal object GlbModels {
             done[index] = true
         }
         nodes.indices.forEach(::visit)
-        model.parts.forEach { it.drawPose(world, armFlush) }
+        model.drawPose(world,armFlush)
         afterPose?.invoke(world,model.bind,model.bones)
     }
 

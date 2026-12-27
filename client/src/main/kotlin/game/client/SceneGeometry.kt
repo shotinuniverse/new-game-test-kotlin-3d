@@ -8,10 +8,31 @@ internal object SceneGeometry {
         glPushMatrix()
         glTranslatef(x, y + h / 2f, z)
         glScalef(w, h, d)
-        cubeFaces(0.82f, 0.61f, 0.54f) { shade ->
+        fun shade(shade: Float) {
             glColor3f((rgb shr 16) * shade / 255f, ((rgb shr 8) and 255) * shade / 255f,
                 (rgb and 255) * shade / 255f)
         }
+        // Emit all six faces in one batch. Keep the same local coordinates and shading.
+        glBegin(GL_QUADS)
+        shade(.82f)
+        glVertex3f(-.5f,-.5f,.5f); glVertex3f(.5f,-.5f,.5f)
+        glVertex3f(.5f,.5f,.5f); glVertex3f(-.5f,.5f,.5f)
+        shade(.61f)
+        glVertex3f(.5f,-.5f,.5f); glVertex3f(.5f,-.5f,-.5f)
+        glVertex3f(.5f,.5f,-.5f); glVertex3f(.5f,.5f,.5f)
+        shade(.82f)
+        glVertex3f(.5f,-.5f,-.5f); glVertex3f(-.5f,-.5f,-.5f)
+        glVertex3f(-.5f,.5f,-.5f); glVertex3f(.5f,.5f,-.5f)
+        shade(.61f)
+        glVertex3f(-.5f,-.5f,-.5f); glVertex3f(-.5f,-.5f,.5f)
+        glVertex3f(-.5f,.5f,.5f); glVertex3f(-.5f,.5f,-.5f)
+        shade(1f)
+        glVertex3f(-.5f,.5f,.5f); glVertex3f(.5f,.5f,.5f)
+        glVertex3f(.5f,.5f,-.5f); glVertex3f(-.5f,.5f,-.5f)
+        shade(.54f)
+        glVertex3f(-.5f,-.5f,-.5f); glVertex3f(.5f,-.5f,-.5f)
+        glVertex3f(.5f,-.5f,.5f); glVertex3f(-.5f,-.5f,.5f)
+        glEnd()
         glPopMatrix()
     }
 

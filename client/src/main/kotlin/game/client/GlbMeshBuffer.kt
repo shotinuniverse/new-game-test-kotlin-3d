@@ -17,6 +17,8 @@ internal class GlbMeshBuffer(mesh: GlbLoader.Mesh) : AutoCloseable {
     private var indexBuffer = 0
     private var normalBuffer = 0
     private var texCoordBuffer = 0
+    private var jointBuffer = 0
+    private var weightBuffer = 0
     private val textures = IntArray(5)
     private val texture get() = textures[0]
     private val count = mesh.indices.size
@@ -111,9 +113,24 @@ internal class GlbMeshBuffer(mesh: GlbLoader.Mesh) : AutoCloseable {
         }
     }
 
+    fun configureSkin(joints: IntArray, weights: FloatArray) {
+        val old = glGetInteger(GL_ARRAY_BUFFER_BINDING)
+        val data = MemoryUtil.memAllocFloat(joints.size)
+        try {
+            jointBuffer = glGenBuffers()
+            glBindBuffer(GL_ARRAY_BUFFER, jointBuffer)
+            joints.forEach { data.put(it.toFloat()) }
+            data.flip()
+            glBufferData(GL_ARRAY_BUFFER, data, GL_STATIC_DRAW)
+            data.clear().put(weights).flip()
+            weightBuffer = glGenBuffers()
+            glBindBuffer(GL_ARRAY_BUFFER, weightBuffer)
+            glBufferData(GL_ARRAY_BUFFER, data, GL_STATIC_DRAW)
+        } finally { glBindBuffer(GL_ARRAY_BUFFER,old); MemoryUtil.memFree(data) }
+    }
     fun draw() = drawTinted(null, 0f)
     private var tint: java.nio.FloatBuffer? = null
-    fun drawTinted(weights: FloatArray?, strength: Float) {
+    fun drawTinted(weights: FloatArray?, strength: Float, skin: List<org.joml.Matrix4f>? = null) {
         check(vertexBuffer != 0 && indexBuffer != 0) { "Mesh has been closed" }
         val oldVertices = glGetInteger(GL_ARRAY_BUFFER_BINDING)
         val oldIndices = glGetInteger(GL_ELEMENT_ARRAY_BUFFER_BINDING)
@@ -177,7 +194,22 @@ internal class GlbMeshBuffer(mesh: GlbLoader.Mesh) : AutoCloseable {
             val previous = glGetInteger(org.lwjgl.opengl.GL20.GL_CURRENT_PROGRAM)
             try {
                 Materials.use(Materials.Kind.GLB,material,textures,normalBuffer!=0)
+                val attributes = if (skin != null) Materials.skinLocations() else null
+                if (attributes != null) {
+                    glBindBuffer(GL_ARRAY_BUFFER,jointBuffer)
+                    org.lwjgl.opengl.GL20.glEnableVertexAttribArray(attributes.first)
+                    org.lwjgl.opengl.GL20.glVertexAttribPointer(attributes.first,4,GL_FLOAT,false,0,0L)
+                    glBindBuffer(GL_ARRAY_BUFFER,weightBuffer)
+                    org.lwjgl.opengl.GL20.glEnableVertexAttribArray(attributes.second)
+                    org.lwjgl.opengl.GL20.glVertexAttribPointer(attributes.second,4,GL_FLOAT,false,0,0L)
+                    Materials.skin(skin)
+                }
                 glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, 0L)
+                if (attributes != null) {
+                    Materials.skin(null)
+                    org.lwjgl.opengl.GL20.glDisableVertexAttribArray(attributes.first)
+                    org.lwjgl.opengl.GL20.glDisableVertexAttribArray(attributes.second)
+                }
             } finally { org.lwjgl.opengl.GL20.glUseProgram(previous) }
         } finally {
             glPopAttrib()
@@ -201,11 +233,13 @@ internal class GlbMeshBuffer(mesh: GlbLoader.Mesh) : AutoCloseable {
         try {
             data.put(positions).flip()
             glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer)
+            glBufferData(GL_ARRAY_BUFFER, positionCount.toLong() * 4, GL_STREAM_DRAW)
             glBufferSubData(GL_ARRAY_BUFFER, 0L, data)
             if (normals != null) {
                 data.clear()
                 data.put(normals).flip()
                 glBindBuffer(GL_ARRAY_BUFFER, normalBuffer)
+                glBufferData(GL_ARRAY_BUFFER, positionCount.toLong() * 4, GL_STREAM_DRAW)
                 glBufferSubData(GL_ARRAY_BUFFER, 0L, data)
             }
         } finally {
@@ -220,6 +254,8 @@ internal class GlbMeshBuffer(mesh: GlbLoader.Mesh) : AutoCloseable {
         if (indexBuffer != 0) glDeleteBuffers(indexBuffer)
         if (normalBuffer != 0) glDeleteBuffers(normalBuffer)
         if (texCoordBuffer != 0) glDeleteBuffers(texCoordBuffer)
+        if (jointBuffer != 0) glDeleteBuffers(jointBuffer)
+        if (weightBuffer != 0) glDeleteBuffers(weightBuffer)
         textures.forEach { if(it!=0) glDeleteTextures(it) }
         vertexBuffer = 0
         indexBuffer = 0

@@ -15,11 +15,13 @@ internal class GlbAnimatedMesh(
     private val skinnedPositions = FloatArray(mesh.positions.size)
     private val skinnedNormals = FloatArray(mesh.normals?.size ?: 0)
     private val buffer: GlbMeshBuffer
+    private var cpuGeometry = false
 
     init {
         require(meshNode in nodes.indices)
         require(joints.size == mesh.positions.size / 3 * 4 && weights.size == joints.size)
         buffer = GlbMeshBuffer(mesh)
+        if (skeleton.joints.size <= 48) buffer.configureSkin(joints,weights)
     }
 
     fun update(animation: GlbAnimationLoader.Animation?, time: Float): Matrix4f {
@@ -35,8 +37,25 @@ internal class GlbAnimatedMesh(
         }
     }
 
-    fun drawPose(world: List<Matrix4f>, armFlush: Float = 0f) {
-        val transform = updatePose(world)
+    fun drawPose(world: List<Matrix4f>, armFlush: Float = 0f,
+                 matrixCache: MutableMap<Pair<Int, GlbSkeleton>, List<Matrix4f>>? = null) {
+        fun matrices(): List<Matrix4f> = matrixCache?.getOrPut(meshNode to skeleton) {
+            skeleton.jointMatrices(world[meshNode],world)
+        } ?: skeleton.jointMatrices(world[meshNode],world)
+        if (Materials.available && Materials.gpuSkinning && skeleton.joints.size <= 48) {
+            if (cpuGeometry) {
+                buffer.updateGeometry(mesh.positions,mesh.normals)
+                cpuGeometry = false
+            }
+            val matrices = matrices()
+            glPushMatrix()
+            try {
+                glMultMatrixf(world[meshNode].get(FloatArray(16)))
+                buffer.drawTinted(if (armFlush > 0f) armWeights else null, armFlush, matrices)
+            } finally { glPopMatrix() }
+            return
+        }
+        val transform = updatePose(world,matrices())
         glPushMatrix()
         try {
             glMultMatrixf(transform.get(FloatArray(16)))
@@ -46,11 +65,11 @@ internal class GlbAnimatedMesh(
         }
     }
 
-    private fun updatePose(world: List<Matrix4f>): Matrix4f {
-        val matrices = skeleton.jointMatrices(world[meshNode], world)
+    private fun updatePose(world: List<Matrix4f>, matrices: List<Matrix4f> = skeleton.jointMatrices(world[meshNode],world)): Matrix4f {
         val positions = GlbSkinning.positions(mesh.positions, joints, weights, matrices, skinnedPositions)
         val normals = mesh.normals?.let { GlbSkinning.normals(it, joints, weights, matrices, skinnedNormals) }
         buffer.updateGeometry(positions, normals)
+        cpuGeometry = true
         return Matrix4f(world[meshNode])
     }
 

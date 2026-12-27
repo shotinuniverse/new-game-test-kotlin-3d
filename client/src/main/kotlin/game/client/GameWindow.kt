@@ -752,8 +752,8 @@ class GameWindow(
                     val height = stack.mallocInt(1)
                     glfwGetFramebufferSize(window, width, height)
                     if (width[0] > 0 && height[0] > 0) {
-                        if (!mapOpen) scenePass.begin(width[0], height[0], skyState().daylight, AtmosphereDebug.weather(worldMillis()).rainAmount)
                         glViewport(0, 0, width[0], height[0])
+                        if (!mapOpen) scenePass.begin(width[0], height[0], skyState().daylight, AtmosphereDebug.weather(worldMillis()).rainAmount, RenderQuality.current.sceneScale)
                         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
 
                         val matrix = stack.mallocFloat(16)
@@ -789,6 +789,8 @@ class GameWindow(
             if (window != 0L) {
                 scenePass.dispose()
                 terrain.dispose()
+                TownRenderer.dispose()
+                SkeletalModel.disposeClothing()
                 battleFeedback.dispose()
                 worldMap.dispose()
                 Materials.dispose()
@@ -1393,7 +1395,7 @@ class GameWindow(
         glEnable(GL_FOG)
         CampRenderer.draw(time)
         LaboratoryRenderer.draw(labStage)
-        TownRenderer.draw(churchDoors.angle)
+        TownRenderer.draw(churchDoors.angle, viewProjection)
         StableRenderer.draw(time)
         if (bellStage == BellQuest.SEARCH) TownRenderer.clapper(time)
         residents.draw(time, drawCivilians = player.position.z > -5f, view = viewProjection)

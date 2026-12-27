@@ -13,6 +13,8 @@ import org.lwjgl.opengl.GL30.*
 internal class ScenePass {
     private var width = 0
     private var height = 0
+    private var outputWidth = 0
+    private var outputHeight = 0
     private var program = 0
     private var target = 0
     private var color = 0
@@ -48,11 +50,13 @@ internal class ScenePass {
         }
     }
 
-    fun begin(w: Int,h: Int,daylight: Float,rain: Float) {
+    fun begin(w: Int,h: Int,daylight: Float,rain: Float, scale: Float = 1f) {
         check(!active)
         if (failed || !GL.getCapabilities().OpenGL30 || w<=0 || h<=0) return
         draw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING)
         read = glGetInteger(GL_READ_FRAMEBUFFER_BINDING)
+        val renderWidth = (w * scale.coerceIn(.5f,1f)).toInt().coerceAtLeast(1)
+        val renderHeight = (h * scale.coerceIn(.5f,1f)).toInt().coerceAtLeast(1)
         try {
             if (target==0) {
                 program = compile()
@@ -61,29 +65,32 @@ internal class ScenePass {
                 depth = glGenRenderbuffers()
             }
             glBindFramebuffer(GL_FRAMEBUFFER,target)
-            if (width!=w || height!=h) {
+            if (width!=renderWidth || height!=renderHeight) {
                 val oldTex = glGetInteger(GL_TEXTURE_BINDING_2D)
                 val oldDepth = glGetInteger(GL_RENDERBUFFER_BINDING)
                 try {
                     glBindTexture(GL_TEXTURE_2D,color)
-                    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,w,h,0,GL_RGBA,GL_FLOAT,0L)
+                    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,renderWidth,renderHeight,0,GL_RGBA,GL_FLOAT,0L)
                     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR)
                     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR)
                     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE)
                     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE)
                     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0)
                     glBindRenderbuffer(GL_RENDERBUFFER,depth)
-                    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,w,h)
+                    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,renderWidth,renderHeight)
                     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth)
                     check(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE)
-                    width=w
-                    height=h
+                    width=renderWidth
+                    height=renderHeight
                 } finally {
                     glBindTexture(GL_TEXTURE_2D,oldTex)
                     glBindRenderbuffer(GL_RENDERBUFFER,oldDepth)
                 }
             }
             exposure = 1.04f + .24f*(1f-daylight.coerceIn(0f,1f)) + .08f*rain.coerceIn(0f,1f)
+            outputWidth=w
+            outputHeight=h
+            glViewport(0,0,width,height)
             active=true
             Materials.hdr=true
         } catch (e: IllegalStateException) {
@@ -97,6 +104,7 @@ internal class ScenePass {
     private fun restore() {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw)
         glBindFramebuffer(GL_READ_FRAMEBUFFER,read)
+        if (active) glViewport(0,0,outputWidth,outputHeight)
         Materials.hdr=false
         active=false
     }
@@ -107,6 +115,7 @@ internal class ScenePass {
         val previous=glGetInteger(GL_CURRENT_PROGRAM)
         glPushAttrib(GL_ALL_ATTRIB_BITS)
         try {
+            glViewport(0,0,outputWidth,outputHeight)
             glDisable(GL_BLEND)
             glDisable(GL_DEPTH_TEST)
             glDisable(GL_CULL_FACE)
@@ -118,6 +127,7 @@ internal class ScenePass {
             glUseProgram(program)
             glUniform1i(glGetUniformLocation(program,"scene"),0)
             glUniform2f(glGetUniformLocation(program,"pixel"),1f/width,1f/height)
+            glUniform2f(glGetUniformLocation(program,"outputPixel"),1f/outputWidth,1f/outputHeight)
             glUniform1i(glGetUniformLocation(program,"fxaa"),if(RenderQuality.current.fxaa) 1 else 0)
             glUniform1f(glGetUniformLocation(program,"exposure"),exposure)
             glBegin(GL_TRIANGLES)

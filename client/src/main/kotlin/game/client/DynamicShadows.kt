@@ -195,6 +195,9 @@ internal object DynamicShadows {
     }
 
     private fun sq(v: Float): Float = v * v
+    private val scratchX = FloatArray(23 * 21)
+    private val scratchY = FloatArray(23 * 21)
+    private val scratchZ = FloatArray(23 * 21)
 
     private fun blob(bx: Float, bz: Float, tx: Float, tz: Float, radius: Float, alpha: Float) {
         val dx = tx - bx
@@ -211,22 +214,28 @@ internal object DynamicShadows {
         // and left angular black wedges; rings of <=1.2 m follow the relief instead.
         val rings = (len / 1.1f).toInt().coerceIn(4, 22)
         val segments = (radius * 9f).toInt().coerceIn(8, 20)
+        val stride = segments + 1
+        for (ring in 0..rings) for (seg in 0..segments) {
+            val r = ring.toFloat() / rings
+            val a = seg.toFloat() / segments * 6.2831853f
+            val along = cos(a) * r * half
+            val side = sin(a) * r * radius
+            val i = ring * stride + seg
+            scratchX[i] = ox + ux * along - uz * side
+            scratchZ[i] = oz + uz * along + ux * side
+            scratchY[i] = pointY(scratchX[i],scratchZ[i])
+        }
         glBegin(GL_QUADS)
         for (ring in 0 until rings) {
             val r0 = ring.toFloat() / rings
             val r1 = (ring + 1).toFloat() / rings
             for (seg in 0 until segments) {
-                val a0 = seg.toFloat() / segments * 6.2831853f
-                val a1 = (seg + 1).toFloat() / segments * 6.2831853f
-                fun corner(r: Float, a: Float) {
-                    val along = cos(a) * r * half
-                    val side = sin(a) * r * radius
-                    val x = ox + ux * along - uz * side
-                    val z = oz + uz * along + ux * side
+                fun corner(r: Float, i: Int) {
                     glColor4f(0.035f, 0.045f, 0.075f, alpha * (1f - r * r))
-                    glVertex3f(x, pointY(x, z), z)
+                    glVertex3f(scratchX[i],scratchY[i],scratchZ[i])
                 }
-                corner(r0, a0); corner(r1, a0); corner(r1, a1); corner(r0, a1)
+                val i = ring * stride + seg
+                corner(r0,i); corner(r1,i+stride); corner(r1,i+stride+1); corner(r0,i+1)
             }
         }
         glEnd()
