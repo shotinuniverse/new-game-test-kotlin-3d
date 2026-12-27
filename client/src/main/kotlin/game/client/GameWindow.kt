@@ -84,6 +84,8 @@ class GameWindow(
     private var input = PlayerInput()
     private val interactables = mutableListOf<InteractableObject>()
     private val horses = StableHorses()
+    private val cats = Cats()
+    private val offlineAnimals = game.shared.AnimalSystem()
     private val entities get() = offline.entities
     private var displayMessage: String? = null
     private var messageTimer = 0f
@@ -168,7 +170,7 @@ class GameWindow(
     }
 
     private val residents = Residents()
-    private val worldView = WorldView(player, residents, horses)
+    private val worldView = WorldView(player, residents, horses, cats)
     private val session = ClientSession(link) {
         OfflineSimulation(player, horses, battleFeedback, ::showNotice, onShot = { shot ->
             residents.reactToShot(System.currentTimeMillis() / 1000.0, shot.x, shot.y, shot.z)
@@ -224,8 +226,10 @@ class GameWindow(
         check(glfwInit()) { "Could not initialize GLFW" }
         var window = 0L
         try {
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2)
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1)
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4)
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3)
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_COMPAT_PROFILE)
+            glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_FALSE)
             glfwWindowHint(GLFW_SAMPLES, 4)
             val baseTitle = if (mainMenu) "Game - Главное меню" else "Game - player ${link?.selfId ?: "offline"}"
             val monitor = if (graphics.fullscreen) glfwGetPrimaryMonitor() else 0L
@@ -236,6 +240,9 @@ class GameWindow(
             glfwMakeContextCurrent(window)
             glfwSwapInterval(1)
             GL.createCapabilities()
+            check(GL.getCapabilities().OpenGL43) {
+                "OpenGL 4.3 is required (found ${glGetString(GL_VERSION)})"
+            }
             Ui.init()
             if (!mainMenu) {
                 staticImages.load("heart-hp")
@@ -519,6 +526,11 @@ class GameWindow(
                     }
                 }
                 horses.update(dt)
+                if (link == null && !mainMenu) {
+                    offlineAnimals.update(dt)
+                    cats.applySnapshot(offlineAnimals.snapshots())
+                }
+                cats.update(dt)
 
                 val canFight = detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead &&
                     !player.dodging && uiMode == UiMode.NONE && player.ridingHorseId == 0L
@@ -1033,6 +1045,7 @@ class GameWindow(
         }
         for (horse in horses.all()) if (horse.riderId == 0L)
             addShadow(horse.x, horse.y, horse.z, 0.82f, 2.0f)
+        for (cat in cats.all()) addShadow(cat.x, cat.y, cat.z, 0.18f, 0.28f)
         for (entity in entities) if (!entity.isDead)
             addShadow(entity.position.x, entity.position.y, entity.position.z, 0.42f, 1.55f)
         for (entity in serverCreeps.values) if (!entity.isDead)
@@ -1060,6 +1073,7 @@ class GameWindow(
         merchant.draw(player.position)
         for (drop in goldDrops) drop.draw(time)
         horses.drawFree(viewProjection)
+        cats.draw(viewProjection)
         drawActors(terrain, time, cameraPos, player, remotePlayers.values, entities, serverCreeps.values,
             sky = sky, weather = weather, wind = wind)
         val shots = lastServerSnapshot?.projectiles ?: offline.projectiles()

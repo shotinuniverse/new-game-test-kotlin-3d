@@ -5,7 +5,7 @@ import game.shared.PlayerSnapshot
 import game.shared.WorldRules
 import game.shared.WorldSnapshot
 
-internal class WorldView(private val player: Player, private val residents: Residents, private val horses: StableHorses) {
+internal class WorldView(private val player: Player, private val residents: Residents, private val horses: StableHorses, private val cats: Cats) {
     var frame: WorldSnapshot? = null
         private set
     val self get() = frame?.let { snapshot -> snapshot.players.firstOrNull { it.id == snapshot.selfId } }
@@ -24,6 +24,7 @@ internal class WorldView(private val player: Player, private val residents: Resi
         remotePlayers.keys.retainAll(frame.players.map { it.id }.toSet())
         residents.applyGuards(frame.entities.filter { it.type == WorldRules.CITY_GUARD_TYPE })
         residents.applyCivilians(frame.entities.filter { it.type == WorldRules.TOWN_RESIDENT_TYPE })
+        cats.applySnapshot(frame.entities)
 
         val savedCreeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE || it.type == Flintlock.BANDIT_TYPE }
         for (saved in savedCreeps) creeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)

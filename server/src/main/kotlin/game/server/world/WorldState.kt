@@ -1,6 +1,7 @@
 package game.server.world
 
 import game.server.TownResidents
+import game.shared.AnimalSystem
 import game.server.world.entities.FlyingShot
 import game.server.world.entities.SimCreep
 import game.server.world.entities.SimHorse
@@ -22,6 +23,7 @@ internal class WorldState {
 
     val watch = listOf(WatchGuard(2100,-4f),WatchGuard(2101,4f))
     val townResidents = TownResidents()
+    val animals = AnimalSystem()
     val bullets = mutableListOf<FlyingShot>()
 
     var creepsLoaded = false

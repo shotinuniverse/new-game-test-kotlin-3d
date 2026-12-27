@@ -1,10 +1,10 @@
 uniform float time;
 uniform vec3 camera;
 uniform vec2 windVector;
-varying vec3 world;
-varying vec4 tint;
-varying float material;
-varying vec2 leaf;
+out vec3 world;
+out vec4 tint;
+out float material;
+out vec2 leaf;
 void main() {
     leaf = gl_MultiTexCoord0.zw;
     world = gl_Vertex.xyz;

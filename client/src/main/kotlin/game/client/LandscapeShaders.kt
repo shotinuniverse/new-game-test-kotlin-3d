@@ -15,7 +15,7 @@ import org.lwjgl.opengl.GL20.*
 import kotlin.math.*
 import kotlin.random.Random
 
-/** OpenGL 2.1 compatibility shaders. The lookup texture packs noise and canopy shade. */
+/** OpenGL 4.3 compatibility-profile shaders. The lookup texture packs noise and canopy shade. */
 internal class LandscapeShaders {
     private val programs = mutableMapOf<String, Int>()
     private val uniforms = mutableMapOf<Int, MutableMap<String, Int>>()
@@ -78,7 +78,7 @@ internal class LandscapeShaders {
             fun attach(type: Int, code: String) {
                 val shader = glCreateShader(type)
                 try {
-                    glShaderSource(shader, "#version 120\n$code")
+                    glShaderSource(shader, "#version 430 compatibility\n$code")
                     glCompileShader(shader)
                     check(glGetShaderi(shader, GL_COMPILE_STATUS) != 0) { "$name: ${glGetShaderInfoLog(shader)}" }
                     glAttachShader(program, shader)

@@ -305,6 +305,7 @@ class GameWorld(
         lastTickAt = now
         state.townResidents.update(now, clock.epochMillis() / 1000.0, dt,
             state.players.values.filter { !it.isDead && presence.sessionIsActive(it,now) && it.weapon != Weapon.HOLSTERED }.map { it.feet() })
+        state.animals.update(dt)
         ranged.advanceShots(now, dt)
         creepSystem.updateCreeps(now, dt)
         watchSystem.updateWatch(now,dt)
@@ -411,7 +412,7 @@ class GameWorld(
 
     internal fun snapshot(selfId: Long): WorldSnapshot = WorldSnapshotFactory.create(
         selfId, clock.nanoTime(), clock.epochMillis(), state.players, state.creeps, state.watch,
-        state.townResidents.snapshots(), state.chest.snapshot(), state.inventories,
+        state.townResidents.snapshots() + state.animals.snapshots(), state.chest.snapshot(), state.inventories,
         events.combatStream, state.bullets, state.horses.values,
     )
 

@@ -1,7 +1,8 @@
-#version 120
-varying vec3 pos, norm, local;
-varying vec4 tint;
-varying vec2 uv;
+#version 430 compatibility
+in vec3 pos, norm, local;
+in vec4 tint;
+in vec2 uv;
+out vec4 fragColor;
 uniform vec3 camera, sun, emission;
 uniform vec4 lamps[4], climate, maps;
 uniform vec2 factors, detail;
@@ -37,10 +38,10 @@ void main(){
     vec3 n=normalize(cross(dx,dy));
     if(smoothNormals==1 && dot(norm,norm)>0.00001) n=normalize(norm);
     if(dot(n,v)<0.0)n=-n;
-    vec4 tex=textured==1 ? texture2D(albedo,uv) : vec4(1.0);
+    vec4 tex=textured==1 ? texture(albedo,uv) : vec4(1.0);
     vec3 base=kind==0 ? tint.rgb*linearRGB(tex.rgb) : linearRGB(tint.rgb);
     vec2 mr=factors;
-    if(maps.x>0.5)mr*=texture2D(surface,uv).bg;
+    if(maps.x>0.5)mr*=texture(surface,uv).bg;
     if(maps.y>0.5){
         vec2 u=dFdx(uv), w=dFdy(uv);
         float det=u.x*w.y-u.y*w.x;
@@ -49,7 +50,7 @@ void main(){
         if(abs(det)>1e-12 && dot(t,t)>1e-20){
             t=normalize(t);
             vec3 b=cross(n,t)*sign(dot(cross(n,t),(dy*u.x-dx*w.x)*sign(det)));
-            vec3 q=texture2D(bump,uv).xyz*2.0-1.0;
+            vec3 q=texture(bump,uv).xyz*2.0-1.0;
             n=normalize(mat3(t,b,n)*vec3(q.xy*detail.x,q.z));
         }
     }
@@ -70,7 +71,7 @@ void main(){
     float r=clamp(mix(mr.y,0.19,wet),0.09,1.0), m=mr.x;
     base*=1.0-0.24*wet;
     vec3 f=mix(vec3(0.04),base,m);
-    float occ=maps.z>0.5 ? mix(1.0,texture2D(ao,uv).r,detail.y) : 1.0;
+    float occ=maps.z>0.5 ? mix(1.0,texture(ao,uv).r,detail.y) : 1.0;
     vec3 F=fresnel(f,max(dot(n,v),0.0));
     vec3 c=occ*((1.0-F)*(1.0-m)*base*environment(n)+F*environment(reflect(-v,n))*(1.0-0.72*r));
     c*=mix(1.0,0.42,room)*(0.75+0.25*smoothstep(0.0,0.32,pos.y));
@@ -82,9 +83,9 @@ void main(){
     }
     vec3 wick=vec3(14.25,2.66,15.6)-pos;
     c+=vec3(1.0,0.43,0.12)*(0.09+0.21*(1.0-climate.x))/(0.16+dot(wick,wick))*room;
-    c+=emission*(maps.w>0.5 ? linearRGB(texture2D(glow,uv).rgb) : vec3(1.0));
+    c+=emission*(maps.w>0.5 ? linearRGB(texture(glow,uv).rgb) : vec3(1.0));
     if(kind==5)c+=base*0.14*climate.x*pow(1.0-clamp(dot(n,v),0.0,1.0),3.0);
     vec3 rgb=displayRGB(hdrScene==1 ? max(c,vec3(0.0)) : c/(1.0+0.55*c));
     if(fogged==1)rgb=mix(rgb,gl_Fog.color.rgb,clamp((distance(camera,pos)-gl_Fog.start)*gl_Fog.scale,0.0,1.0));
-    gl_FragColor=vec4(rgb,opaque==1 ? 1.0 : tint.a*tex.a);
+    fragColor=vec4(rgb,opaque==1 ? 1.0 : tint.a*tex.a);
 }

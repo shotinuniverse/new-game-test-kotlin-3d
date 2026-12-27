@@ -1,12 +1,13 @@
-#version 120
+#version 430 compatibility
 uniform sampler2D scene;
 uniform vec2 pixel;
 uniform vec2 outputPixel;
 uniform float exposure;
 uniform int fxaa;
+out vec4 fragColor;
 const vec3 weights=vec3(0.2126,0.7152,0.0722);
 float luma(vec3 c){return dot(c,weights);}
-vec3 tap(vec2 uv){return max(texture2D(scene,uv).rgb,vec3(0.0));}
+vec3 tap(vec2 uv){return max(texture(scene,uv).rgb,vec3(0.0));}
 
 // Directional FXAA. Keep low-contrast fabric and stone texture intact.
 vec3 filtered(vec2 uv){
@@ -40,5 +41,5 @@ void main(){
     vec3 rgb=mix(12.92*c,1.055*pow(c,vec3(1.0/2.4))-0.055,step(vec3(0.0031308),c));
     // A gentle toe keeps dark wool readable without lifting absolute black.
     rgb+=0.044*(1.0-smoothstep(0.10,0.36,rgb))*smoothstep(0.0,0.09,rgb);
-    gl_FragColor=vec4(rgb,1.0);
+    fragColor=vec4(rgb,1.0);
 }

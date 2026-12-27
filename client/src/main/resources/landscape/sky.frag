@@ -1,4 +1,5 @@
-varying vec3 ray;
+in vec3 ray;
+out vec4 fragColor;
 float cloud(vec2 p) {
     return layers(p+vec2(0.46,-0.27)*field(p*0.4+time*0.045));
 }
@@ -156,5 +157,5 @@ void main() {
     float soot = 1.0-smoothstep(13.0,29.0,length((camera.xz-vec2(0.0,37.0))*vec2(0.85,1.0)));
     color = mix(color,vec3(dot(color,vec3(0.3,0.6,0.1))),0.42*soot);
     color *= mix(vec3(1.0),vec3(0.57,0.57,0.63),soot);
-    gl_FragColor = vec4(color,1.0);
+    fragColor = vec4(color,1.0);
 }

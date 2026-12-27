@@ -38,7 +38,7 @@ internal class ScenePass {
             } finally { glDeleteShader(shader) }
         }
         try {
-            attach(GL_VERTEX_SHADER,"#version 120\nvoid main(){gl_Position=gl_Vertex;}")
+            attach(GL_VERTEX_SHADER,"#version 430 compatibility\nvoid main(){gl_Position=gl_Vertex;}")
             attach(GL_FRAGMENT_SHADER,checkNotNull(javaClass.getResourceAsStream("/landscape/resolve.frag"))
                 .bufferedReader().use { it.readText() })
             glLinkProgram(id)
