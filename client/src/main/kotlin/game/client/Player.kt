@@ -267,6 +267,7 @@ class Player {
     private var remoteSpeed = 0f
     private var remoteSnapshotElapsed = 0f
     private var remoteVertical = 0f
+    private var remoteRideVertical = 0f
     private var remote = false
     private var remoteTarget: PlayerSnapshot? = null
     var swordSkill: Int = 0
@@ -281,6 +282,7 @@ class Player {
 
     fun eyeHeight() = position.y + ModelRenderer.totalHeight() - 0.2f +
         if (ridingHorseId != 0L) HorseRules.RIDER_LIFT else 0f
+    private fun remoteRidingSpeed() = if (remoteMotion > 0f) remoteSpeed else 0f
     internal fun riddenSpeed(): Float = kotlin.math.abs(horseSpeed)
     internal fun horseGaitPhase(): Float = horsePhase
     fun isOnGround() = onGround
@@ -396,6 +398,7 @@ class Player {
         val dy = saved.y - (previous?.y ?: saved.y)
         if (!snap && remoteSnapshotElapsed > 0.001f) {
             remoteSpeed = kotlin.math.hypot(dx, dz) / remoteSnapshotElapsed
+            remoteRideVertical = dy / remoteSnapshotElapsed
         }
         remoteSnapshotElapsed = 0f
         if (dx * dx + dz * dz > 0.0001f) remoteMotion = 0.18f
@@ -407,6 +410,7 @@ class Player {
             remoteMotion = 0f
             remoteSpeed = 0f
             remoteVertical = 0f
+            remoteRideVertical = 0f
         }
     }
 
@@ -664,12 +668,9 @@ class Player {
             animTime += dt * if (remoteMotion > 0f) 1.6f else 1f
         }
         if (ridingHorseId != 0L) {
-            val speed = if (remote) remoteSpeed else kotlin.math.abs(horseSpeed)
-            horsePhase += dt * when {
-                gallopingNow -> 16f
-                speed > 0.15f -> 8f + speed * 0.55f
-                else -> 1.25f
-            }
+            val speed = if (remote) remoteRidingSpeed() else kotlin.math.abs(horseSpeed)
+            val direction = if (!remote && horseSpeed < 0f) -1f else 1f
+            horsePhase += direction * dt * HorseModel.phaseRate(speed, gallopingNow)
         }
         levelUpEffectTime = (levelUpEffectTime - dt).coerceAtLeast(0f)
     }
@@ -1086,16 +1087,20 @@ class Player {
 
         if (riding) {
             val coat = HorseRules.spawn(ridingHorseId)?.coat ?: 0x342B27
-            val speed = (riddenSpeed() / HorseRules.GALLOP_SPEED).coerceIn(0f, 1f)
-            HorseModel.draw(coat, horsePhase, speed, gallopingNow, !onGround, ridingHorseId)
-            glTranslatef(0f, HorseRules.RIDER_LIFT, 0f)
+            val travel = if (remote) remoteRidingSpeed() else riddenSpeed()
+            val speed = (travel / HorseRules.GALLOP_SPEED).coerceIn(0f, 1f)
+            val airborne = if (remote) position.y > Terrain.walkingHeight(position.x, position.z) + .08f else !onGround
+            val vertical = if (remote) remoteRideVertical else velocity.y
+            val progress = (.5f - .5f * vertical / HorseRules.JUMP_FORCE).coerceIn(0f, 1f)
+            val seat = HorseModel.draw(coat, horsePhase, speed, gallopingNow, airborne, ridingHorseId, progress, mounted = true)
+            HorseModel.placeRider(seat)
             model.rightArmFlush = woundArmFlush()
             if (isDead) {
                 glTranslatef(0f, 0.12f, 0f)
                 glRotatef(90f, 0f, 0f, 1f)
                 SkeletalAnimator.draw(model)
             } else {
-                SkeletalAnimator.ride(model, horsePhase, gallopingNow, speed, !onGround)
+                SkeletalAnimator.ride(model, horsePhase, gallopingNow, speed, airborne)
                 SkeletalAnimator.draw(model)
             }
         } else {

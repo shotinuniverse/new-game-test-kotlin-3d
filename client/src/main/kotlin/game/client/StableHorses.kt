@@ -110,7 +110,7 @@ internal class StableHorses {
                 }
             }
             val fast = view.moving
-            view.phase += dt * if (fast) 8f else 1.1f
+            view.phase += dt * HorseModel.phaseRate(if (fast) 1.9f else 0f, false)
         }
     }
 

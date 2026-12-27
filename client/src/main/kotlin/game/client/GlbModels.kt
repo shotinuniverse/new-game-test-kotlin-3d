@@ -78,6 +78,24 @@ internal object GlbModels {
             blend?.let(::animation), blendTime, weight))
     }
 
+    fun drawCycle(resource: String, clip: String, phase: Float, socket: String,
+                  blend: String? = null, blendPhase: Float = 0f, weight: Float = 0f,
+                  adjust: (List<GlbPose.Node>, List<org.joml.Matrix4f>) -> Unit): org.joml.Vector3f {
+        val model = model(resource)
+        val asset = model.asset
+        fun animation(name: String) = asset.animations.single { it.name == name }
+        fun duration(animation: GlbAnimationLoader.Animation) = animation.channels.maxOf { it.times.last() }
+        val primary = animation(clip)
+        val secondary = blend?.takeIf { weight > 0f }?.let(::animation)
+        val world = GlbPose.evaluate(asset.nodes, primary, phase * duration(primary),
+            secondary, blendPhase * (secondary?.let(::duration) ?: 0f), weight)
+        adjust(asset.nodes, world)
+        model.drawPose(world)
+        val index = asset.nodes.indexOfFirst { it.name == socket }
+        require(index >= 0) { "Missing attachment $socket in $resource" }
+        return world[index].getTranslation(org.joml.Vector3f())
+    }
+
     // Procedural motion is applied in world axes relative to each bone's bind pose.
     fun pose(resource:String, motion:(String,org.joml.Matrix4f)->Unit) {
         val model = model(resource)

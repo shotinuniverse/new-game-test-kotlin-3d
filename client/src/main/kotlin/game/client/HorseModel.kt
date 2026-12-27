@@ -1,75 +1,64 @@
 package game.client
 
 import org.lwjgl.opengl.GL11.*
-import org.joml.Matrix4f
+import org.joml.Vector3f
 import kotlin.math.*
 
 internal object HorseModel {
-    data class Step(val travel:Float, val lift:Float)
+    private const val SCALE = .097f
+    private const val CYCLE = 6.2831855f
 
-    // During stance the hoof moves back at constant speed. The return curve has
-    // zero vertical velocity at both ends to avoid a snap at ground contact.
-    fun step(phase:Float, speed:Float, gallop:Boolean, jump:Boolean, front:Boolean, right:Boolean):Step {
-        if (jump) return if(front) Step(-.19f,.49f) else Step(-.33f,.24f)
-        val trot = ((speed-.26f)/.21f).coerceIn(0f,1f)
-        val offset = if(gallop) (if(front) 0f else .48f)+(if(right) .13f else 0f)
-            else (if(right) .5f else 0f)+(if(front) 0f else .25f+.25f*trot)
-        val cycle = phase/(2f*PI.toFloat())+offset
-        val t = cycle-floor(cycle)
-        val stance = if(gallop) .31f else .63f-.15f*trot
-        val reach = if(gallop) .47f else min(.395f,speed*1.45f)
-        if(t<=stance) return Step(reach*(1f-2f*t/stance),0f)
-        val u=(t-stance)/(1f-stance)
-        val lift=sin(PI.toFloat()*u)
-        return Step(reach*(2f*u*u*(3f-2f*u)-1f), lift*lift*min(1f,speed*5f)*(if(gallop) .34f else .12f+.095f*trot))
+    fun phaseRate(speed: Float, galloping: Boolean): Float = CYCLE * when {
+        speed < .15f -> 1f / 5.95833f
+        galloping -> speed / 5.15f
+        speed > 2.5f -> speed / 2.25f
+        else -> speed / 1.85f
     }
 
-    fun draw(coat:Int, phase:Float, speed:Float, galloping:Boolean, airborne:Boolean, horseId:Long) {
-        val path=if(coat==0x814D2A) "/meshes/bay.glb" else "/meshes/black.glb"
-        val motion=speed.coerceIn(0f,1f)
-        val breath=sin(phase+horseId.toFloat())
-        val bounce=if(airborne) 0f else .006f*breath+sin(2f*phase)*motion*.036f
-        val steps = Array(4) { index -> step(phase,motion,galloping,airborne,index < 2,index % 2 == 1) }
-        GlbModels.pose(path) { name, bone ->
-            when(name) {
-                "body" -> bone.translateLocal(0f,bounce,0f)
-                "neck" -> {
-                    val nod=if(airborne) -.17f else breath*.034f+motion*.078f*sin(phase)
-                    Matrix4f().translation(0f,1.54f+bounce,.56f).rotateX(nod)
-                        .translate(0f,-1.54f,-.56f).mul(bone,bone)
-                }
-                "tail" -> Matrix4f().translation(0f,1.51f+bounce,-.85f)
-                    .rotateZ(.13f*breath).rotateX(.47f*motion).translate(0f,-1.51f,.85f).mul(bone,bone)
-                else -> {
-                    val front=name.startsWith("F")
-                    val right=!name.contains('-')
-                    val (travel,lift)=steps[(if (front) 0 else 2) + if (right) 1 else 0]
-                    val footZ=if(front) .54f else -.69f
-                    val kneeZ=if(front) .56f else -.736f
-                    val hipZ=if(front) .51f else -.62f
-                    val dy=.99f+bounce-lift
-                    val dz=footZ+travel-hipZ
-                    val length=hypot(dy,dz)
-                    val bend=sqrt(max(0f,.51f*.51f-length*length*.25f))*min(1f,lift*8f)
-                    val sign=if(front) 1f else -1f
-                    val ky=.56f+(bounce+lift)*.5f+sign*dz/length*bend
-                    val kz=kneeZ+travel*.54f+sign*dy/length*bend*.79f
-                    when {
-                        name.endsWith("foot") -> bone.translateLocal(0f,lift,travel)
-                        name.endsWith("knee") -> segment(bone,.16f,footZ,.56f,kneeZ,.16f+lift,footZ+travel,ky,kz)
-                        else -> segment(bone,.56f,kneeZ,1.15f,hipZ,ky,kz,1.15f+bounce,hipZ)
-                    }
+    fun draw(coat: Int, phase: Float, speed: Float, galloping: Boolean, airborne: Boolean,
+             horseId: Long, jumpProgress: Float = .5f, mounted: Boolean = false): Vector3f {
+        val path = if (coat == 0x814D2A) "/meshes/bay.glb" else "/meshes/black.glb"
+        val cycle = phase / CYCLE
+        val fraction = cycle - floor(cycle)
+        val idleCycle = cycle + horseId % 13 * .137f
+        val idle = idleCycle - floor(idleCycle)
+        val gait = when {
+            galloping -> "Gallop"
+            speed > .28f -> "Trot"
+            else -> "Walk"
+        }
+        val motion = (speed / .12f).coerceIn(0f, 1f)
+        glPushMatrix()
+        try {
+            glScalef(SCALE, SCALE, SCALE)
+            val seat = GlbModels.drawCycle(
+                path, if (airborne) "S.Jump" else "Idle",
+                if (airborne) .24f + .43f * jumpProgress else idle,
+                "Seat", if (airborne) null else gait, fraction, motion
+            ) { nodes, world ->
+                val grip = world[nodes.indexOfFirst { it.name == "ReinGrip" }]
+                if (mounted) {
+                    // The leather ends share the spine's orientation. Keep their centre
+                    // at the rider's reach as the saddle pitches underneath the torso.
+                    val saddle = world[nodes.indexOfFirst { it.name == "Seat" }]
+                    val reach = if (galloping && !airborne) 4.88f else 3.85f
+                    val height = if (galloping && !airborne) 3.65f else 3.81f
+                    val centre = grip.transformPosition(Vector3f(-.89232f, 60.65466f, -49.15072f))
+                    grip.translateLocal(saddle.m30() - centre.x, saddle.m31() + height - centre.y,
+                        saddle.m32() + reach - centre.z)
+                } else {
+                    grip.translateLocal(0f, -2.35f, -1.55f)
                 }
             }
+            return seat.mul(SCALE)
+        } finally {
+            glPopMatrix()
         }
     }
 
-    private fun segment(bone:Matrix4f, y:Float,z:Float, y2:Float,z2:Float,
-                        py:Float,pz:Float, py2:Float,pz2:Float) {
-        val angle=atan2(z2-z,y2-y)
-        val ratio=hypot(py2-py,pz2-pz)/hypot(y2-y,z2-z)
-        Matrix4f().translation(0f,py,pz).rotateX(atan2(pz2-pz,py2-py))
-            .scale(1f,ratio,1f).rotateX(-angle).translate(0f,-y,-z).mul(bone,bone)
+    fun placeRider(seat: Vector3f) {
+        // Offset from the saddle surface to the hero's seated pelvis.
+        glTranslatef(seat.x, seat.y - .49f, seat.z)
     }
 
     /** Мягкая овальная тень под свободной лошадью. */

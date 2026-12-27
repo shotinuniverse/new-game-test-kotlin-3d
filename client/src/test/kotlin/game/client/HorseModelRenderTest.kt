@@ -9,6 +9,7 @@ import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.ByteBuffer
 import javax.imageio.ImageIO
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -16,21 +17,35 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 
 class HorseModelRenderTest {
     @Test fun hoofContactAcrossStrides() {
-        for (speed in listOf(0f,.22f,.52f,1f)) {
-            val contacts = IntArray(4)
-            repeat(120) { frame ->
-                for (leg in 0..3) {
-                    val step = HorseModel.step(frame * 6.2831853f / 120f, speed, speed == 1f, false, leg < 2, leg%2 == 1)
-                    assertTrue(step.lift >= 0f)
-                    if (step.lift == 0f) contacts[leg]++
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/meshes/bay.glb")).use { it.readBytes() }
+        val asset = GlbAnimatedAsset.read(bytes)
+        val shoes = asset.parts.single { asset.nodes[it.node].name == "Object_113" }
+        val seat = asset.nodes.indexOfFirst { it.name == "Seat" }
+        assertTrue(seat >= 0)
+        assertTrue(asset.animations.size >= 29)
+        assertTrue(asset.parts.all { it.skeleton.joints.size <= 48 })
+        for (name in listOf("Idle", "Walk", "Trot", "Gallop", "S.Jump")) {
+            val animation = asset.animations.single { it.name == name }
+            val duration = animation.channels.maxOf { it.times.last() }
+            val contact = IntArray(4)
+            repeat(48) { frame ->
+                val world = GlbPose.evaluate(asset.nodes, animation, duration * frame / 48f)
+                val anchor = world[seat].getTranslation(Vector3f())
+                assertTrue(anchor.y in 12f..18f && abs(anchor.z) < 3f, "$name seat $anchor")
+                val matrices = shoes.skeleton.jointMatrices(world[shoes.node], world)
+                val skin = shoes.influences
+                val points = GlbSkinning.positions(shoes.mesh.positions, skin.joints, skin.weights, matrices)
+                val heights = FloatArray(4) { Float.MAX_VALUE }
+                val point = Vector3f()
+                for (i in points.indices step 3) {
+                    world[shoes.node].transformPosition(point.set(points[i], points[i+1], points[i+2]))
+                    val leg = (if (point.x < 0) 2 else 0) + (if (point.z < 0) 1 else 0)
+                    heights[leg] = minOf(heights[leg], point.y)
                 }
+                for (leg in heights.indices) if (abs(heights[leg]) < .12f) contact[leg]++
             }
-            for (count in contacts) when(speed) {
-                0f -> assertEquals(120,count)
-                .22f -> assertTrue(count in 74..77)
-                .52f -> assertTrue(count in 56..59)
-                else -> assertTrue(count in 36..39)
-            }
+            if (name == "Idle") contact.forEach { assertEquals(48, it) }
+            if (name == "Walk" || name == "Trot") contact.forEach { assertTrue(it > 0, "$name leg $it") }
         }
     }
 
