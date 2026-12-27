@@ -1423,7 +1423,7 @@ class GameWindow(
         invId: Long, request: (Long, Long) -> String, success: String, failure: String,
     ): Boolean {
         val server = link ?: return false
-        val queued = server.offer(request(server.selfId, invId), success, failure)
+        val queued = server.offerInventoryTrade(request(server.selfId, invId), success, failure)
         if (!queued) showNotice(failure, 2f)
         menu = null
         return queued
@@ -1484,7 +1484,7 @@ class GameWindow(
         val done = if (weapon == Weapon.SWORD) "Меч починен" else "Пистолет починен"
         session.route<Unit>(
             online = {
-                val queued = offer(GameProtocol.repairGearRequest(selfId, weapon), done, "Ремонт недоступен")
+                val queued = offerInventoryTrade(GameProtocol.repairGearRequest(selfId, weapon), done, "Ремонт недоступен")
                 if (!queued) showNotice("Не удалось отправить запрос", 2f)
             },
             local = {

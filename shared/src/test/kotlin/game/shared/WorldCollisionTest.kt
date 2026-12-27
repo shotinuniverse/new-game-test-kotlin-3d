@@ -70,6 +70,29 @@ class WorldCollisionTest {
     }
 
     @Test
+    fun `creep and bandit spawns are free and bandit can leave its spawn`() {
+        for (spawn in CreepCamp.slots + Flintlock.bandit) {
+            val y = Terrain.walkingHeight(spawn.x, spawn.z)
+            assertFalse(
+                WorldCollision.blocked(spawn.x, y, spawn.z),
+                "Spawn ${spawn.id} at ${spawn.x},${spawn.z} overlaps an obstacle",
+            )
+        }
+        val bandit = Flintlock.bandit
+        val targetZ = bandit.z + 1.2f
+        val navigation = CreepNavigation()
+        var x = bandit.x
+        var z = bandit.z
+        repeat(12) {
+            val (nextX, nextZ) = navigation.step(x, z, bandit.x, targetZ, 0.1f)
+            x = nextX
+            z = nextZ
+        }
+        assertTrue(z > bandit.z + 0.8f, "Bandit stayed stuck at $x,$z")
+        assertEquals(bandit.x, x, 0.05f)
+    }
+
+    @Test
     fun `a pose cannot cross the map or outrun a sprint in one packet`() {
         val (x, y, z) = WorldCollision.resolvePose(0f, 0f, 0f, 99f, -99f, 40f, 5f)
         val horizontal = sqrt(x * x + z * z)

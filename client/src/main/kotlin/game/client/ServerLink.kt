@@ -195,6 +195,9 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun offer(request: String, successNote: String, failureNote: String, retryable: Boolean = false): Boolean =
         actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable))
 
+    fun offerInventoryTrade(request: String, successNote: String, failureNote: String): Boolean =
+        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable = true, tradeKey = newRequestKey()))
+
     fun pollNotice(): String? = notice.getAndSet(null)
 
     private inline fun trade(what: String, request: () -> String): Boolean = synchronized(exchangeLock) {
@@ -287,16 +290,20 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         while (true) {
             val action = inflight ?: actions.poll() ?: return
             val own = snapshot.players.first { it.id == selfId }
-            if (own.isDead || action.respawnCount != own.respawnCount) {
+            if (inflight == null && (own.isDead || action.respawnCount != own.respawnCount)) {
                 inflight = null
                 continue
             }
             if (action.retryable) inflight = action
             try {
-                snapshot = readFrame(post(action.request))
+                snapshot = readFrame(post(action.request, action.tradeKey))
                 inflight = null
                 if (action.successNote != null) notice.set(action.successNote)
             } catch (error: GameResponseException) {
+                if (error.status == 503 && action.retryable) {
+                    notice.set("Сделка ещё обрабатывается")
+                    return
+                }
                 if (error.status != 400) throw error
                 inflight = null
                 action.failureNote?.let(notice::set)
@@ -335,9 +342,9 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         }
     }
 
-    private fun post(message: String): String {
+    private fun post(message: String, tradeKey: String? = null): String {
         val builder = HttpRequest.newBuilder(endpoint)
-            .timeout(Duration.ofSeconds(5))
+            .timeout(Duration.ofSeconds(if (tradeKey == null) 5 else 8))
             .header("Authorization", GameApi.authorization(token))
             .header("Content-Type", "text/plain; charset=UTF-8")
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
@@ -345,6 +352,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             builder.header(GameProtocol.COMBAT_ACK_HEADER, it.eventId.toString())
             builder.header(GameProtocol.COMBAT_STREAM_HEADER, it.stream)
         }
+        tradeKey?.let { builder.header(GameProtocol.TRADE_KEY_HEADER, it) }
         sessionToken?.let { builder.header(GameProtocol.SESSION_HEADER, it) }
         val request = builder.POST(HttpRequest.BodyPublishers.ofString(message)).build()
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
@@ -386,5 +394,6 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         val successNote: String? = null,
         val failureNote: String? = null,
         val retryable: Boolean = false,
+        val tradeKey: String? = null,
     )
 }

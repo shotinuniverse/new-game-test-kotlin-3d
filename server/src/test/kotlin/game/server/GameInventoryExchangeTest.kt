@@ -115,7 +115,7 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
         assertEquals(0, repeated.players.first { it.id == second }.gold)
         assertEquals(50, exchange(GameProtocol.interactRequest(first, chest.id)).self().gold)
 
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         val restored = snapshot(joinAs(first))
         assertTrue(restored.chests.single().isOpen)
         assertEquals(50, exchange(GameProtocol.interactRequest(first, chest.id)).self().gold)
@@ -218,7 +218,7 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
         val joined = snapshot(joinAs(me))
         assertEquals(49, joined.players.single { it.id == me }.swordDurability)
         assertEquals(49, joined.inventory.single().durability)
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         val crashed = snapshot(joinAs(me))
         assertEquals(49, crashed.players.single { it.id == me }.swordDurability)
         assertEquals(49, crashed.inventory.single().durability)
@@ -257,7 +257,7 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
         val joined = snapshot(joinAs(me))
         assertEquals(Durability.MAX, joined.inventory.single().durability)
         assertEquals(193, joined.players.single { it.id == me }.gold)
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         assertEquals(Durability.MAX, snapshot(joinAs(me)).inventory.single().durability)
         val dropped = snapshot(exchange(GameProtocol.dropRequest(me, second)))
         assertTrue(dropped.inventory.isEmpty())
@@ -301,7 +301,7 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
         val rejoined = snapshot(joinAs(me)).players.single { it.id == me }
         assertEquals(0, rejoined.swordDurability)
         assertEquals(0, rejoined.pistolDurability)
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         val crashed = snapshot(joinAs(me)).players.single { it.id == me }
         assertEquals(0, crashed.swordDurability)
         assertEquals(0, crashed.pistolDurability)
@@ -321,7 +321,7 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
         assertEquals(100, repeated.players.first { it.id == me }.gold)
         assertEquals(1, repeated.inventory.size)
 
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         exchange(GameProtocol.joinRequest(me))
         val afterCrash = snapshot(exchange(GameProtocol.buyRequest(me, 1, key)))
         assertEquals(100, afterCrash.players.first { it.id == me }.gold)

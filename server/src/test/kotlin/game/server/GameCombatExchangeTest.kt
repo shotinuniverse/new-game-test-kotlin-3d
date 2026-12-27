@@ -4,6 +4,7 @@ import game.server.entities.Inventory
 import game.server.entities.Item
 import game.server.entities.Player
 import game.server.entities.withProgress
+import game.server.repositories.CreepState
 import game.shared.GameProtocol
 import game.shared.Attribute
 import game.shared.Skill
@@ -19,6 +20,7 @@ import game.shared.Flintlock
 import game.shared.StealthRules
 import game.shared.WoundKind
 import game.shared.WoundRules
+import game.shared.WorldCollision
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -27,6 +29,40 @@ import org.junit.jupiter.api.Test
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 
 class GameCombatExchangeTest : GameExchangeFixture() {
+    @Test
+    fun `bandit spawns clear of obstacles and is hit by a normal sword attack`() {
+        val spawn = Flintlock.bandit
+        val spawnY = Terrain.walkingHeight(spawn.x, spawn.z)
+        assertFalse(WorldCollision.blocked(spawn.x, spawnY, spawn.z))
+
+        val z = spawn.z + 1.2f
+        val account = createAccount()
+        dbPlayers[account.id] = account.copy(
+            x = spawn.x,
+            y = Terrain.walkingHeight(spawn.x, z),
+            z = z,
+        )
+        joinAs(account.id)
+        clock.addAndGet(550_000_000L)
+        val hit = snapshot(exchange(GameProtocol.attackRequest(account.id)))
+        val bandit = hit.entities.single { it.id == spawn.id }
+        assertTrue(bandit.hp < Flintlock.BANDIT_HP)
+        assertTrue(hit.combat.any { it.kind == CombatKind.HIT || it.kind == CombatKind.BACKSTAB })
+    }
+
+    @Test
+    fun `saved bandit inside an old obstacle is returned to the free spawn`() {
+        storedCreeps[Flintlock.bandit.id] = CreepState(
+            Flintlock.bandit.id, 1, Flintlock.BANDIT_HP, -23f, -6f, 0f, 0L, 0, false,
+        )
+        val me = joinWithProgress()
+        val bandit = snapshot(exchange(GameProtocol.snapshotRequest(me)))
+            .entities.single { it.id == Flintlock.bandit.id }
+        assertEquals(Flintlock.bandit.x, bandit.x, 0.001f)
+        assertEquals(Flintlock.bandit.z, bandit.z, 0.001f)
+        assertFalse(WorldCollision.blocked(bandit.x, bandit.y, bandit.z))
+    }
+
     @Test
     fun `holstered weapon is visible to others and cannot attack or fire`() {
         val first = joinWithProgress()
@@ -131,7 +167,7 @@ class GameCombatExchangeTest : GameExchangeFixture() {
 
         // Разряженный после осечки пистолет переживает переподключение.
         world.flushPersistence()
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         assertTrue(!snapshot(joinAs(shooter)).self().pistolLoaded)
         assertEquals(1, snapshot(exchange(GameProtocol.snapshotRequest(shooter))).inventory.size)
 
@@ -413,7 +449,7 @@ class GameCombatExchangeTest : GameExchangeFixture() {
         assertEquals(beforeLeave.legWound, rejoined.legWound, 0.05f)
         assertEquals(beforeLeave.armWound, rejoined.armWound, 0.05f)
 
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         val afterCrash = snapshot(joinAs(me)).players.single { it.id == me }
         assertTrue(afterCrash.legWound > 0f)
         assertTrue(afterCrash.armWound > 0f)
@@ -531,7 +567,7 @@ class GameCombatExchangeTest : GameExchangeFixture() {
         assertTrue(dbPlayers.getValue(me).legBleed > 0f)
         val rejoined = snapshot(joinAs(me)).players.single { it.id == me }
         assertEquals(beforeLeave.legBleed, rejoined.legBleed, 0.05f)
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         val afterCrash = snapshot(joinAs(me)).players.single { it.id == me }
         assertTrue(afterCrash.legBleed > 0f)
         assertEquals(beforeLeave.legBleedRate, afterCrash.legBleedRate, 0.0001f)

@@ -11,8 +11,8 @@ class WorldTimeTest {
             assertTrue(WorldTime.daylight(time) in 0f..1f)
             assertTrue(kotlin.math.abs(WorldTime.daylight(time + 1000) - WorldTime.daylight(time)) < 0.02f)
         }
-        val frame = WorldSnapshot(1, emptyList(), worldTimeMillis = 1234567)
+        val frame = WorldSnapshot(1, listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f)), worldTimeMillis = 1234567)
         assertEquals(1234567, GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(frame)).worldTimeMillis)
-        assertNull(GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(WorldSnapshot(1,emptyList()))).worldTimeMillis)
+        assertNull(GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f))))).worldTimeMillis)
     }
 }

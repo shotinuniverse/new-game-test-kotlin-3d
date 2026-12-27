@@ -28,6 +28,7 @@ class ServerLinkTest {
     private val requests = CopyOnWriteArrayList<String>()
     private var failSnapshots = 0
     private var failBuys = 0
+    private val inventoryKeys = CopyOnWriteArrayList<String>()
     @Volatile private var dressStarted: CountDownLatch? = null
     @Volatile private var dressRelease: CountDownLatch? = null
 
@@ -36,6 +37,14 @@ class ServerLinkTest {
         http.createContext(GameProtocol.PATH) { exchange ->
             val body = exchange.requestBody.reader().readText()
             requests += body
+            if (body.startsWith("USE ")) {
+                inventoryKeys += exchange.requestHeaders.getFirst(GameProtocol.TRADE_KEY_HEADER).orEmpty()
+                if (inventoryKeys.size == 1) {
+                    exchange.sendResponseHeaders(503, -1)
+                    exchange.close()
+                    return@createContext
+                }
+            }
             if (body.startsWith("DRESS ")) {
                 val started = dressStarted
                 if (started != null) {
@@ -142,6 +151,22 @@ class ServerLinkTest {
                 listOf("JOIN", "POSE 1 0.0000 0.0000 10.0000 0.0000 0", "BUY 1 1", "LEAVE 1"),
                 writes(),
             )
+        } finally {
+            stub.stop(0)
+        }
+    }
+
+    @Test
+    fun `a timed out inventory trade is retried with the same key`() {
+        try {
+            link().use { link ->
+                link.join()
+                assertTrue(link.offerInventoryTrade(GameProtocol.useRequest(1, 7), "Готово", "Отказ"))
+                link.startSync()
+                await { inventoryKeys.size == 2 }
+                assertTrue(inventoryKeys.first().isNotBlank())
+                assertEquals(inventoryKeys.first(), inventoryKeys.last())
+            }
         } finally {
             stub.stop(0)
         }

@@ -3,6 +3,10 @@ package game.shared
 object GameProtocol {
     const val PATH = "/game"
     const val VERSION = 11
+    const val TRADE_KEY_HEADER = "X-Game-Trade-Key"
+    fun validTradeKey(value: String): Boolean = TRADE_KEY.matches(value)
+    private val TRADE_KEY = Regex("[A-Za-z0-9_-]{8,48}")
+
     const val COMBAT_ACK_HEADER = "X-Game-Combat-Ack"
     const val COMBAT_STREAM_HEADER = "X-Game-Combat-Stream"
     const val VERSION_HEADER = "X-Game-Protocol"

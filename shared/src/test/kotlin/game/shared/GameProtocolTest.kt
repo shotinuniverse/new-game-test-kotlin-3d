@@ -63,6 +63,17 @@ class GameProtocolTest {
     }
 
     @Test
+    fun `snapshot requires a unique local player and finite coordinates`() {
+        val self = PlayerSnapshot(1, 0f, 0f, 0f, 0f)
+        val missing = WorldSnapshot(1, listOf(self.copy(id = 2)))
+        val duplicate = WorldSnapshot(1, listOf(self, self))
+        val overflow = GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(self))).replace("\"x\":0.0", "\"x\":1e40")
+        for (body in listOf(GameProtocol.encodeSnapshot(missing), GameProtocol.encodeSnapshot(duplicate), overflow)) {
+            assertFailsWith<IllegalArgumentException> { GameProtocol.parseSnapshot(body) }
+        }
+    }
+
+    @Test
     fun `malformed nested snapshots are rejected before use`() {
         val body = GameProtocol.encodeSnapshot(WorldSnapshot(
             1, listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f)), progress = CharacterProgress.START,

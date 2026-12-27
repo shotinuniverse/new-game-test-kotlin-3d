@@ -13,13 +13,13 @@ class GameService(private val world: GameWorld) {
         data class Snapshot(val snapshot: WorldSnapshot, val token: String? = null) : Reply
     }
 
-    fun command(request: ClientCommand, secret: String?, combatStream: String?, acknowledgedEvent: Long): Reply {
-        val reply = execute(request, secret)
+    fun command(request: ClientCommand, secret: String?, combatStream: String?, acknowledgedEvent: Long, tradeKey: String? = null): Reply {
+        val reply = execute(request, secret, tradeKey)
         if (reply !is Reply.Snapshot || combatStream != reply.snapshot.combatStream || acknowledgedEvent == 0L) return reply
         return reply.copy(snapshot = reply.snapshot.copy(combat = reply.snapshot.combat.filter { it.id > acknowledgedEvent }))
     }
 
-    private fun execute(request: ClientCommand, secret: String?): Reply {
+    private fun execute(request: ClientCommand, secret: String?, tradeKey: String?): Reply {
         // Хэширование пароля — сотни миллисекунд процессора: под замком мира его не считают,
         // иначе каждый вход задерживал бы тик и команды остальных игроков
         try {
@@ -52,11 +52,28 @@ class GameService(private val world: GameWorld) {
                 GameWorld.JoinResult.Conflict -> Reply.Text(HttpStatus.CONFLICT, "Player is already connected")
             }
         }
-        val key = (request as? ClientCommand.Buy)?.requestKey
-        val handled = if (request is ClientCommand.Buy && key != null) {
-            world.withPurchaseReplay(request.playerId, key) { applyCommand(request, secret, it) }
+        // Keep header keys separate from the existing BUY keys in the same journal.
+        val operation = when (request) {
+            is ClientCommand.Use -> "use"
+            is ClientCommand.Sell -> "sell"
+            is ClientCommand.Drop -> "drop"
+            is ClientCommand.Repair -> "repair"
+            else -> null
+        }
+        val inventoryKey = if (operation != null && tradeKey != null) "$operation:$tradeKey" else null
+        val key = (request as? ClientCommand.Buy)?.requestKey ?: inventoryKey
+        val handled = if (key != null && request is ClientCommand.OfPlayer) {
+            world.withPurchaseReplay(request.playerId, key) { replay ->
+                world.locked {
+                    val result = applyCommand(request, secret, replay)
+                    if (inventoryKey != null && !replay && result is Handled.Snapshot) {
+                        world.recordInventoryTrade(request.playerId, inventoryKey)
+                    }
+                    result
+                }
+            }
         } else {
-            applyCommand(request, secret, buyReplay = false)
+            applyCommand(request, secret, tradeReplay = false)
         }
         world.requestPersistence()
         return when (handled) {
@@ -70,20 +87,26 @@ class GameService(private val world: GameWorld) {
                     world.awaitPersistence((request as ClientCommand.OfPlayer).playerId)
                 }
                 world.locked {
-                    Reply.Snapshot(world.snapshot(handled.playerId))
+                    val frame = world.snapshot(handled.playerId)
+                    if (frame.players.none { it.id == handled.playerId }) Reply.Text(HttpStatus.BAD_REQUEST, "Unknown player")
+                    else Reply.Snapshot(frame)
                 }
             }
         }
     }
 
     // Команды и тик делят замок мира.
-    private fun applyCommand(request: ClientCommand, secret: String?, buyReplay: Boolean): Handled =
+    private fun applyCommand(request: ClientCommand, secret: String?, tradeReplay: Boolean): Handled =
         world.locked {
             val actor = request.actorId()
             world.noteActivity(secret, actor)
             world.updateWorld()
             if (actor != null && world.heldByOther(secret, actor)) {
                 return@locked Handled.Raw(Reply.Text(HttpStatus.UNAUTHORIZED, "Session is not valid"))
+            }
+            if (tradeReplay && actor != null) {
+                if (world.refresh(actor) == null) return@locked Handled.Raw(Reply.Text(HttpStatus.BAD_REQUEST, "Unknown player"))
+                return@locked Handled.Snapshot(actor)
             }
             when (request) {
                 is ClientCommand.Join -> error("Join is handled before the world lock")
@@ -137,11 +160,7 @@ class GameService(private val world: GameWorld) {
                 is ClientCommand.Reload -> outcome(request.playerId, world.reload(request.playerId))
                 is ClientCommand.Fire -> outcome(request.playerId, world.fire(request.playerId, request.pitch))
                 is ClientCommand.Interact -> outcome(request.playerId, world.interact(request.playerId, request.targetId))
-                is ClientCommand.Buy -> if (buyReplay) {
-                    world.refresh(request.playerId)
-                        ?: return@locked Handled.Raw(Reply.Text(HttpStatus.BAD_REQUEST, "Unknown player"))
-                    Handled.Snapshot(request.playerId)
-                } else outcome(request.playerId, world.buy(request.playerId, request.itemId, request.requestKey))
+                is ClientCommand.Buy -> outcome(request.playerId, world.buy(request.playerId, request.itemId, request.requestKey))
                 is ClientCommand.Use -> outcome(request.playerId, world.use(request.playerId, request.invId))
                 is ClientCommand.Sell -> outcome(request.playerId, world.sell(request.playerId, request.invId))
                 is ClientCommand.Drop -> outcome(request.playerId, world.drop(request.playerId, request.invId))

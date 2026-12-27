@@ -223,7 +223,7 @@ abstract class GameExchangeFixture {
                 val player = args!![0] as Player
                 if (blockedPlayerSaveId == null || player.id == blockedPlayerSaveId) {
                     playerSaveEntered?.countDown()
-                    blockPlayerSave?.await(5, TimeUnit.SECONDS)
+                    blockPlayerSave?.await(15, TimeUnit.SECONDS)
                 }
                 val saved = if (player.id == 0L) player.copy(id = nextPlayerId.incrementAndGet()) else player
                 dbPlayers[saved.id] = saved

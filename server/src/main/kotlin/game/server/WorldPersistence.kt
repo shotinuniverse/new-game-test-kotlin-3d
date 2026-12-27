@@ -1,7 +1,7 @@
 package game.server
 
-import game.server.GameWorld.SimItem
-import game.server.GameWorld.SimPlayer
+import game.server.world.entities.SimItem
+import game.server.world.entities.SimPlayer
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -95,6 +95,8 @@ internal class WorldPersistence(
     }
 
     fun clear() {
+        pendingCreeps.clear()
+        nextTempInvId = -1L
         dirtyPositions.clear()
         dirtyProgress.clear()
         departed.clear()
@@ -109,8 +111,10 @@ internal class WorldPersistence(
         logPruneBefore = null
     }
 
+    @Synchronized
     fun start() = synchronized(signal) {
-        if (thread != null) return@synchronized
+        if (running) return@synchronized
+        check(thread?.isAlive != true && ownerWriters?.isTerminated != false) { "Persistence writers are still stopping" }
         running = true
         ownerWriters = Executors.newFixedThreadPool(4, Thread.ofPlatform().daemon().name("game-persist-owner-", 0).factory())
         thread = Thread(::runWriter, "game-persist").also {
@@ -119,6 +123,7 @@ internal class WorldPersistence(
         }
     }
 
+    @Synchronized
     fun stop() {
         val writer = synchronized(signal) {
             running = false
@@ -129,16 +134,21 @@ internal class WorldPersistence(
         writer?.join(5_000)
         check(writer?.isAlive != true) { "Persistence writer did not stop" }
         check(ownerWriters?.awaitTermination(5, TimeUnit.SECONDS) != false) { "Owner writers did not stop" }
-        flushPersistence()
-        synchronized(signal) {
-            thread = null
-            ownerWriters = null
+        try {
+            flushPersistence()
+        } finally {
+            synchronized(signal) {
+                thread = null
+                ownerWriters = null
+                requested = false
+            }
         }
     }
 
     fun request() {
         synchronized(signal) {
             if (thread != null) {
+                check(running) { "Persistence writer is stopping" }
                 requested = true
                 signal.notifyAll()
                 return
@@ -197,7 +207,12 @@ internal class WorldPersistence(
                 batch.forEach { it.complete(Unit) }
             } catch (error: Exception) {
                 batch.forEach { it.completeExceptionally(error) }
-                request()
+                synchronized(signal) {
+                    if (running) {
+                        requested = true
+                        signal.notifyAll()
+                    }
+                }
             }
         }
     }

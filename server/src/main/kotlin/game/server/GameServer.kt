@@ -48,6 +48,7 @@ class GameController(private val game: GameService) {
         @RequestHeader(name = "Authorization", required = false) authorization: String?,
         @RequestHeader(name = GameProtocol.COMBAT_ACK_HEADER, required = false) combatAck: String?,
         @RequestHeader(name = GameProtocol.COMBAT_STREAM_HEADER, required = false) combatStream: String?,
+        @RequestHeader(name = GameProtocol.TRADE_KEY_HEADER, required = false) tradeKey: String?,
         @RequestBody message: String,
     ): ResponseEntity<String> {
         if (!GameProtocol.protocolMatches(protocol)) {
@@ -60,8 +61,11 @@ class GameController(private val game: GameService) {
         val acknowledgedEvent = if (combatAck == null) 0L else
             combatAck.toLongOrNull()?.takeIf { it >= 0 }
                 ?: return protocolResponse(HttpStatus.BAD_REQUEST, "Invalid combat acknowledgement")
+        if (tradeKey != null && !GameProtocol.validTradeKey(tradeKey)) {
+            return protocolResponse(HttpStatus.BAD_REQUEST, "Invalid trade key")
+        }
         val reply = try {
-            game.command(request, secret, combatStream, acknowledgedEvent)
+            game.command(request, secret, combatStream, acknowledgedEvent, tradeKey)
         } catch (_: java.util.concurrent.TimeoutException) {
             return protocolResponse(HttpStatus.SERVICE_UNAVAILABLE, "Persistence timed out")
         }

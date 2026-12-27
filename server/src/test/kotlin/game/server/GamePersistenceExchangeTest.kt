@@ -32,7 +32,7 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         clock.addAndGet(5_000_000_000L)
         world.updateWorld()
         world.flushPersistence()
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         assertEquals(moved, snapshot(joinAs(id)).players.single { it.id == id })
     }
 
@@ -59,7 +59,7 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         assertEquals(moved.gold, dbPlayers.getValue(id).gold)
         assertEquals(moved.hp, dbPlayers.getValue(id).hp)
 
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         val rejoined = snapshot(joinAs(id)).players.single { it.id == id }
         assertEquals(moved.x, rejoined.x, 0.001f)
         assertEquals(moved.gold, rejoined.gold)
@@ -173,7 +173,7 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         world.flushPersistence()
         assertTrue(dbInventory.values.none { it.playerId == id })
 
-        world.discardMemoryForTest()
+        world.clearPlayersForTest()
         assertTrue(snapshot(joinAs(id)).inventory.isEmpty())
     }
 
@@ -264,6 +264,101 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
             world.stopPersistenceWriter()
         }
         assertTrue(dbInventory.values.any { it.playerId == id })
+    }
+
+    @Test
+    fun `inventory trade timeouts replay the persisted outcome`() {
+        val status = org.springframework.test.web.servlet.result.MockMvcResultMatchers.status()
+        val id = joinWithProgress(hp = 60, gold = 1000)
+        enterShop(id)
+        fun buyItem(itemId: Long) = snapshot(exchange(GameProtocol.buyRequest(id, itemId))).inventory
+            .last { it.itemId == itemId }.invId
+        val potion = buyItem(3)
+        val armor = buyItem(1)
+        val sword = buyItem(2)
+        world.locked { world.setGearDurabilityForTest(id, sword = 60) }
+        for (command in listOf(
+            GameProtocol.useRequest(id, potion), GameProtocol.sellRequest(id, armor),
+            GameProtocol.dropRequest(id, sword), GameProtocol.repairGearRequest(id, Weapon.SWORD),
+        )) {
+            val release = CountDownLatch(1)
+            blockPlayerSave = release
+            world.startPersistenceWriter()
+            val key = "trade-timeout"
+            fun send() = mvc.perform(gamePost(command).header(GameProtocol.SESSION_HEADER, tokens.getValue(id))
+                .header(GameProtocol.TRADE_KEY_HEADER, key))
+            try {
+                send().andExpect(status.isServiceUnavailable)
+            } finally {
+                release.countDown()
+                blockPlayerSave = null
+                world.stopPersistenceWriter()
+            }
+            val stored = dbPlayers.getValue(id)
+            val inventory = dbInventory.toMap()
+            world.clearPlayersForTest()
+            joinAs(id)
+            send().andExpect(status.isOk)
+            assertEquals(stored.gold, dbPlayers.getValue(id).gold)
+            assertEquals(stored.hp, dbPlayers.getValue(id).hp)
+            assertEquals(stored.swordDurability, dbPlayers.getValue(id).swordDurability)
+            assertEquals(inventory, dbInventory.toMap())
+        }
+    }
+
+    @Test
+    fun `writer can restart after a failed final flush`() {
+        val id = joinWithProgress(gold = 200)
+        enterShop(id)
+        world.buy(id, 1)
+        failPlayerSave = true
+        try {
+            world.startPersistenceWriter()
+            assertThrows(IllegalStateException::class.java) { world.stopPersistenceWriter() }
+        } finally {
+            failPlayerSave = false
+        }
+        world.startPersistenceWriter()
+        try {
+            world.requestPersistence()
+            world.awaitPersistence(id)
+            assertEquals(100, dbPlayers.getValue(id).gold)
+        } finally {
+            world.stopPersistenceWriter()
+        }
+    }
+
+    @Test
+    fun `clearing player memory resets temporary ids after persistence`() {
+        val id = joinWithProgress(gold = 300)
+        enterShop(id)
+        val first = assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.buy(id, 1))
+        assertEquals(-1L, first.snapshot.inventory.single().invId)
+        world.clearPlayersForTest()
+        joinAs(id)
+        val second = assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.buy(id, 1))
+        assertEquals(listOf(-1L), second.snapshot.inventory.filter { it.invId < 0 }.map { it.invId })
+        assertEquals(1, second.snapshot.inventory.count { it.invId > 0 })
+    }
+
+    @Test
+    fun `direct world commands use the simulation lock`() {
+        val id = joinWithProgress()
+        val attempting = CountDownLatch(1)
+        java.util.concurrent.Executors.newSingleThreadExecutor().use { executor ->
+            val move = world.locked {
+                val future = executor.submit<game.shared.WorldSnapshot?> {
+                    attempting.countDown()
+                    world.move(id, 0, 0, 0)
+                }
+                assertTrue(attempting.await(5, TimeUnit.SECONDS))
+                assertThrows(java.util.concurrent.TimeoutException::class.java) {
+                    future.get(100, TimeUnit.MILLISECONDS)
+                }
+                future
+            }
+            assertEquals(id, move.get(5, TimeUnit.SECONDS)?.selfId)
+        }
     }
 
     @Test
