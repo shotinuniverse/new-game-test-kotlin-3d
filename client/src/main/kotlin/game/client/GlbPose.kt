@@ -15,7 +15,9 @@ internal object GlbPose {
         val name: String = "",
     )
 
-    fun evaluate(nodes: List<Node>, animation: GlbAnimationLoader.Animation?, time: Float): List<Matrix4f> {
+    fun evaluate(nodes: List<Node>, animation: GlbAnimationLoader.Animation?, time: Float,
+                 blend: GlbAnimationLoader.Animation? = null, blendTime: Float = 0f,
+                 weight: Float = 0f): List<Matrix4f> {
         require(time.isFinite())
         val translations = nodes.map { Vector3f(it.translation) }
         val rotations = nodes.map { Quaternionf(it.rotation) }
@@ -30,6 +32,25 @@ internal object GlbPose {
                 "rotation" -> rotations[channel.node].set(value[0], value[1], value[2], value[3])
                 "scale" -> scales[channel.node].set(value[0], value[1], value[2])
                 else -> error("Unsupported animation target")
+            }
+        }
+        if (blend != null && weight > 0f) {
+            // Blend local transforms before hierarchy evaluation to preserve bone lengths.
+            val t = nodes.map { Vector3f(it.translation) }
+            val r = nodes.map { Quaternionf(it.rotation) }
+            val s = nodes.map { Vector3f(it.scale) }
+            for (channel in blend.channels) {
+                val v = channel.sample(blendTime)
+                when (channel.path) {
+                    "translation" -> t[channel.node].set(v[0], v[1], v[2])
+                    "rotation" -> r[channel.node].set(v[0], v[1], v[2], v[3])
+                    "scale" -> s[channel.node].set(v[0], v[1], v[2])
+                }
+            }
+            for (i in nodes.indices) {
+                translations[i].lerp(t[i], weight)
+                rotations[i].slerp(r[i], weight)
+                scales[i].lerp(s[i], weight)
             }
         }
         val parents = IntArray(nodes.size) { -1 }

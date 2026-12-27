@@ -1,6 +1,7 @@
 package game.server
 
 import game.shared.CombatKind
+import game.shared.AnimalSystem
 import game.shared.CreepCamp
 import game.shared.Flintlock
 import game.shared.HorseRules
@@ -33,7 +34,7 @@ class WorldSnapshotTest : GameExchangeFixture() {
         assertEquals(listOf(first, second), own.players.map { it.id })
         assertEquals(own.players, other.players)
         val entityIds = (CreepCamp.slots + Flintlock.bandit).map { it.id } +
-            listOf(2100L, 2101L) + TownResidents().snapshots().map { it.id }
+            listOf(2100L, 2101L) + TownResidents().snapshots().map { it.id } + AnimalSystem().snapshots().map { it.id }
         assertEquals(entityIds, own.entities.map { it.id })
         assertEquals(own.entities.map { it.id }, other.entities.map { it.id })
         assertEquals(

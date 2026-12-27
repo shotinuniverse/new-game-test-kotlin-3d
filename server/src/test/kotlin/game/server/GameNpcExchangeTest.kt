@@ -15,6 +15,25 @@ import org.junit.jupiter.api.Test
 
 class GameNpcExchangeTest : GameExchangeFixture() {
     @Test
+    fun `cat simulation is shared by observers and advances without players`() {
+        world.locked { world.updateWorld() }
+        val initial = world.locked { world.snapshot(1).entities.single { it.type == game.shared.WorldRules.CAT_TYPE } }
+        repeat(100) {
+            clock.addAndGet(100_000_000L)
+            world.locked { world.updateWorld() }
+        }
+        val advanced = world.locked { world.snapshot(1).entities.single { it.type == game.shared.WorldRules.CAT_TYPE } }
+        assertTrue(initial.x != advanced.x || initial.z != advanced.z)
+        val first = joinWithProgress()
+        val second = joinWithProgress()
+        val (a, b) = world.locked { world.snapshot(first) to world.snapshot(second) }
+        assertEquals(a.entities.single { it.type == game.shared.WorldRules.CAT_TYPE },
+            b.entities.single { it.type == game.shared.WorldRules.CAT_TYPE })
+        assertEquals(a.entities.single { it.type == game.shared.WorldRules.CAT_TYPE },
+            snapshot(exchange(GameProtocol.snapshotRequest(first))).entities.single { it.type == game.shared.WorldRules.CAT_TYPE })
+    }
+
+    @Test
     fun `guard patrol and world timestamp use the same test clock`() {
         world.setClockForTest(clock::get, epochStart = 34_000L)
         world.locked { world.updateWorld() }

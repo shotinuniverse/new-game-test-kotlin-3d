@@ -4,7 +4,7 @@ import java.util.PriorityQueue
 import kotlin.math.*
 
 /** Ground navigation shared by the server and offline combat. */
-class CreepNavigation {
+class CreepNavigation(private val allowed: (Float, Float) -> Boolean = { _, _ -> true }) {
     private data class Cell(val x: Int, val z: Int)
     private data class Candidate(val cell: Cell, val cost: Int, val score: Int)
     private var goal: Cell? = null
@@ -20,7 +20,7 @@ class CreepNavigation {
         return (1..steps).all { step ->
             val px = x+(tx-x)*step/steps
             val pz = z+(tz-z)*step/steps
-            abs(px) <= WorldCollision.MAP_LIMIT && abs(pz) <= WorldCollision.MAP_LIMIT &&
+            allowed(px, pz) && abs(px) <= WorldCollision.MAP_LIMIT && abs(pz) <= WorldCollision.MAP_LIMIT &&
                 !WorldCollision.blocked(px,Terrain.walkingHeight(px,pz),pz)
         }
     }
@@ -44,9 +44,12 @@ class CreepNavigation {
             targetZ = next.z/2f
         }
         val length = hypot(targetX-x,targetZ-z)
-        if (length <= distance && path.isNotEmpty()) path.removeFirst()
         val fraction = if (length > 0f) min(1f,distance/length) else 0f
-        return x+(targetX-x)*fraction to z+(targetZ-z)*fraction
+        val nextX = x+(targetX-x)*fraction
+        val nextZ = z+(targetZ-z)*fraction
+        if (!clear(x, z, nextX, nextZ)) { reset(); return x to z }
+        if (length <= distance && path.isNotEmpty()) path.removeFirst()
+        return nextX to nextZ
     }
 
     private fun findPath(x: Float, z: Float, end: Cell, xTarget: Float, zTarget: Float) {

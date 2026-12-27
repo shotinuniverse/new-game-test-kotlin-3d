@@ -72,6 +72,7 @@ data class EntitySnapshot(
     val windup: Boolean = false,
     val weapon: Weapon = Weapon.SWORD,
     val attackProgress: Float = -1f,
+    val animalState: AnimalState? = null,
 )
 
 data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float, val isOpen: Boolean)

@@ -69,6 +69,15 @@ internal object GlbModels {
     fun drawAnimated(resource: String, seconds: Float, clip: Int = 0) =
         model(resource).draw(seconds,clip)
 
+    fun drawClip(resource: String, clip: String, time: Float,
+                 blend: String?, blendTime: Float, weight: Float) {
+        val model = model(resource)
+        val asset = model.asset
+        fun animation(name: String) = asset.animations.single { it.name == name }
+        model.drawPose(GlbPose.evaluate(asset.nodes, animation(clip), time,
+            blend?.let(::animation), blendTime, weight))
+    }
+
     // Procedural motion is applied in world axes relative to each bone's bind pose.
     fun pose(resource:String, motion:(String,org.joml.Matrix4f)->Unit) {
         val model = model(resource)
