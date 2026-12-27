@@ -16,7 +16,7 @@ uniform float puddle;
 uniform vec2 cloudOffset;
 float field(vec2 p) {
     vec2 f = fract(p);
-    return texture2D(lookup,(floor(p)+f*f*(3.0-2.0*f)+0.5)/512.0).r;
+    return texture(lookup,(floor(p)+f*f*(3.0-2.0*f)+0.5)/512.0).r;
 }
 float layers(vec2 p) {
     mat2 twist = mat2(1.64,1.22,-1.22,1.64);

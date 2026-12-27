@@ -8,7 +8,6 @@ float sunShade(vec3 point) {
     if(edge>=0.499 || q.z<0.0 || q.z>1.0) return 0.0;
     float blocked=0.0;
     for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++)
-        blocked+=step(texture2D(sunDepth,q.xy+vec2(float(i),float(j))/1024.0).r,q.z-0.0011);
+        blocked+=step(texture(sunDepth,q.xy+vec2(float(i),float(j))/1024.0).r,q.z-0.0011);
     return shadowPower*(1.0-smoothstep(0.42,0.499,edge))*blocked/9.0;
 }
-

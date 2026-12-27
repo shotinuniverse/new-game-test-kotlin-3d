@@ -62,7 +62,7 @@ internal object Materials {
                         val end = src.indexOf("    vec4 eye =", start)
                         src = src.removeRange(start,end)
                     }
-                    glShaderSource(shader,if(ext=="frag") src.replace("#version 120","#version 120\n"+SunMap.source+"\n") else src)
+                    glShaderSource(shader,if(ext=="frag") src.replace("#version 430 compatibility","#version 430 compatibility\n"+SunMap.source+"\n") else src)
                     glCompileShader(shader)
                     check(glGetShaderi(shader,GL_COMPILE_STATUS)!=0) { glGetShaderInfoLog(shader) }
                     glAttachShader(id,shader)

@@ -1,9 +1,10 @@
 
 uniform vec2 street[4];
-varying vec3 world;
-varying vec4 tint;
-varying float material;
-varying vec2 leaf;
+in vec3 world;
+in vec4 tint;
+in float material;
+in vec2 leaf;
+out vec4 fragColor;
 void main() {
     vec2 p = world.xz;
     vec3 delta = world-camera;
@@ -63,7 +64,7 @@ void main() {
         color = mix(vec3(0.105,0.193,0.155),vec3(0.52,0.355,0.208),dry)*tint.g*1.48;
     }
     if (material < 0.5 || (material > 2.5 && material < 3.5)) {
-        float shade = texture2D(lookup,p/160.0+0.5).g;
+        float shade = texture(lookup,p/160.0+0.5).g;
         float flecks = field(p*7.0+0.16*sin(time*1.8+p.y));
         color *= mix(vec3(1.0),vec3(0.36,0.51,0.62),shade*(0.65+0.4*flecks));
     }
@@ -78,8 +79,8 @@ void main() {
         vec3 halfDir = normalize(-viewDir+normalize(sun));
         float gloss = pow(max(0.0,dot(up,halfDir)),48.0)*damp*sunVisibility;
         color += vec3(0.36,0.40,0.44)*gloss*0.42;
-        float patch = smoothstep(0.48,0.70,field(p*0.31)+0.17*field(p*1.7));
-        float pm = clamp(puddle,0.0,1.0)*patch;
+        float patchMask = smoothstep(0.48,0.70,field(p*0.31)+0.17*field(p*1.7));
+        float pm = clamp(puddle,0.0,1.0)*patchMask;
         if (pm > 0.002) {
             vec2 ripple=vec2(sin(p.x*29.0+time*9.0),cos(p.y*23.0-time*7.0));
             vec3 waterNormal=normalize(up+vec3(ripple.x,0.0,ripple.y)*rainAmount*0.042);
@@ -115,5 +116,5 @@ void main() {
     color = mix(color,mist,min(haze,1.0)*0.97);
     // The world dims into blue night under the same clock that moves the sun and moon.
     color *= mix(0.58,1.0,clamp(daylight,0.0,1.0));
-    gl_FragColor = vec4(color,1.0);
+    fragColor = vec4(color,1.0);
 }

@@ -224,8 +224,10 @@ class GameWindow(
         check(glfwInit()) { "Could not initialize GLFW" }
         var window = 0L
         try {
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2)
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1)
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4)
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3)
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_COMPAT_PROFILE)
+            glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_FALSE)
             glfwWindowHint(GLFW_SAMPLES, 4)
             val baseTitle = if (mainMenu) "Game - Главное меню" else "Game - player ${link?.selfId ?: "offline"}"
             val monitor = if (graphics.fullscreen) glfwGetPrimaryMonitor() else 0L
@@ -236,6 +238,9 @@ class GameWindow(
             glfwMakeContextCurrent(window)
             glfwSwapInterval(1)
             GL.createCapabilities()
+            check(GL.getCapabilities().OpenGL43) {
+                "OpenGL 4.3 is required (found ${glGetString(GL_VERSION)})"
+            }
             Ui.init()
             if (!mainMenu) {
                 staticImages.load("heart-hp")

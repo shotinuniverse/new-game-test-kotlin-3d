@@ -1,13 +1,13 @@
-#version 120
+#version 430 compatibility
 uniform mat4 inverseView;
 uniform int skinEnabled;
 uniform mat4 jointTransform[48];
 uniform mat3 jointNormal[48];
-attribute vec4 skinJoints;
-attribute vec4 skinWeights;
-varying vec3 pos, norm, local;
-varying vec4 tint;
-varying vec2 uv;
+in vec4 skinJoints;
+in vec4 skinWeights;
+out vec3 pos, norm, local;
+out vec4 tint;
+out vec2 uv;
 void main(){
     vec4 vertex = gl_Vertex;
     vec3 normal = gl_Normal;
