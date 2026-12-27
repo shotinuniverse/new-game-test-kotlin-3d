@@ -288,7 +288,7 @@ class GameWindow(
 
             val controls = overlayMenu.controls
             val bindings = controls.bindings
-            fun attack(action: Int) {
+            fun attackInput(action: Int) {
                 if (action == GLFW_RELEASE) attacking = false
                 if (action == GLFW_PRESS && !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
                     attackPressed = true
@@ -305,7 +305,7 @@ class GameWindow(
                 val key = if (physical == GLFW_KEY_ESCAPE) physical else bindings.action(physical)
                     ?: return@glfwSetKeyCallback
                 if (key == ATTACK) {
-                    attack(action)
+                    attackInput(action)
                     return@glfwSetKeyCallback
                 }
                 if (key == GLFW_KEY_F6 && action == GLFW_PRESS) {
@@ -443,7 +443,7 @@ class GameWindow(
                 if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && uiMode == UiMode.INVENTORY) {
                     if (isOverlayOpen) dressing.cancel() else dressing.release(cursorX,cursorY)
                 }
-                if (bindings.action(physical) == ATTACK) attack(action)
+                if (bindings.action(physical) == ATTACK) attackInput(action)
                 if (mapOpen) {
                     if (button == GLFW_MOUSE_BUTTON_LEFT) mapDragging = action == GLFW_PRESS
                     return@glfwSetMouseButtonCallback
@@ -541,7 +541,7 @@ class GameWindow(
                         player.spendAttackStamina(characterProgress?.skillLevel(Skill.ONE_HANDED) ?: 0)
                     }
                     if (player.combo.advance(dt, held, paySwing)) {
-                        session.route({ attack(player.respawnCount) }, { attack() })
+                        session.route({ this.attack(player.respawnCount) }, { attack() })
                     }
                     if (player.combo.consumeSwingSound()) GameAudio.play("swing_sword.wav", 0.55f)
                     if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press(paySwing)
