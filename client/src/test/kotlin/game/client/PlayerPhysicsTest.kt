@@ -138,6 +138,52 @@ class PlayerPhysicsTest {
         assertEquals(ground, player.position.y, 1e-4f)
     }
 
+    @Test
+    fun `walking and riding downhill keep ground contact at different frame rates`() {
+        // Find a clear, consistently descending stretch of the seeded terrain.
+        val obstacles = WorldCollision.trees + WorldCollision.tents + WorldCollision.buildingWalls +
+            WorldCollision.townSolids + WorldCollision.stable + WorldCollision.CUBES
+        val (x, z) = (-55..55).asSequence().flatMap { x ->
+            (-55..55).asSequence().map { z -> x.toFloat() to z.toFloat() }
+        }.first { (x, z) ->
+            val heights = (0..20).map { Terrain.walkingHeight(x, z - it * 0.05f) }
+            heights.first() - heights.last() > 0.15f &&
+                heights.zipWithNext().all { (a, b) -> a - b in 0f..0.075f } &&
+                (0..20).none { Terrain.onPier(x, z - it * 0.05f) } &&
+                obstacles.none { x >= it.minX - 1f && x <= it.maxX + 1f &&
+                    z >= it.minZ - 1f && z - 1f <= it.maxZ + 1f }
+        }
+        for (fps in listOf(30, 60, 144)) for (mounted in listOf(false, true)) for (sprint in listOf(false, true)) {
+            player = Player()
+            place(x, z, Terrain.walkingHeight(x, z))
+            player.onGround = true
+            if (mounted) player.ridingHorseId = 1L
+            var frames = 0
+            while (player.position.z > z - 0.8f && frames < fps * 3) {
+                player.update(1f / fps, PlayerInput(forward = true, sprint = sprint), cubes)
+                assertTrue(player.onGround, "Lost ground at $fps FPS, mounted=$mounted, sprint=$sprint, z=${player.position.z}")
+                assertEquals(Terrain.walkingHeight(player.position.x, player.position.z), player.position.y, 1e-4f)
+                frames++
+            }
+            assertTrue(player.position.z <= z - 0.8f, "Failed to move downhill")
+            val beforeJump = player.position.y
+            player.update(1f / fps, PlayerInput(forward = true, jump = true), cubes)
+            assertTrue(!player.onGround && player.position.y > beforeJump, "Jump was snapped to the slope")
+        }
+    }
+
+    @Test
+    fun `walking off a cube begins a real fall`() {
+        place(3f, -3f, 3f)
+        repeat(60) { step() }
+        var fell = false
+        repeat(120) {
+            step(PlayerInput(forward = true))
+            if (!player.onGround && player.position.y > 0.5f) fell = true
+        }
+        assertTrue(fell, "Stepping off the cube should start a fall")
+    }
+
     @Test fun sprintFatigueAndRecovery() {
         for (fps in listOf(30,60,120)) {
             player = Player()
