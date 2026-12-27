@@ -136,8 +136,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     /** Просит сервер исполнить уклонение; предсказанный рывок уже идёт локально. */
-    fun dodge(respawnCount: Int, forward: Int, strafe: Int) {
-        actions.offer(Action(GameProtocol.dodgeRequest(selfId, respawnCount, forward, strafe), respawnCount))
+    fun dodge(respawnCount: Int, forward: Int, strafe: Int): Boolean {
+        val queued = actions.offer(Action(GameProtocol.dodgeRequest(selfId, respawnCount, forward, strafe), respawnCount))
+        if (!queued) notice.set("Сервер не успевает принять действие")
+        return queued
     }
 
     /** Просит сервер сменить стойку. Итог придёт строкой G в следующем снимке. */

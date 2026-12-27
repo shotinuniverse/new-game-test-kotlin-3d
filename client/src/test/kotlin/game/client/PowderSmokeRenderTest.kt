@@ -81,8 +81,10 @@ class PowderSmokeRenderTest {
             glMatrixMode(GL_MODELVIEW)
             glLoadMatrixf(view.get(FloatArray(16)))
             terrain.draw(eye, 5f, Matrix4f(projection).mul(view), compileBudget = 64)
+            assertEquals(GL_NO_ERROR, glGetError(), "$name / terrain")
             drawActors(terrain, 5f, eye, hero, emptyList(),
                 if (enemy == null) emptyList() else listOf(enemy), emptyList())
+            assertEquals(GL_NO_ERROR, glGetError(), "$name / actors")
             feedback.draw(eye, daylight)
             StreetLighting.draw(eye, daylight, 5f)
             feedback.drawVeil(eye, daylight)

@@ -4,10 +4,15 @@ import game.shared.ApiError
 import game.shared.GameApi
 import game.shared.UpdateManifest
 import java.io.IOException
+import java.io.OutputStream
+import java.lang.reflect.Modifier
 import java.net.ConnectException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.jar.JarFile
+import java.util.zip.CRC32
+import java.util.zip.CheckedOutputStream
 import java.util.zip.ZipInputStream
 
 /** Итог сверки установки с сервером. */
@@ -59,16 +64,21 @@ class Updater(private val install: Install, private val api: GameApi) {
         try {
             download(manifest, archive, progress)
             extract(archive, version, staging)
+            validateLibraries(staging.resolve("lib"))
             Files.writeString(staging.resolve(Install.BUILD), manifest.sha256.lowercase())
             // При повторной публикации номера не трогаем старую сборку до полной проверки.
             if (Files.exists(target)) Files.move(target, previous)
+            var moved = false
             try {
                 Files.move(staging, target)
+                moved = true
                 install.activate(version)
-            } catch (error: IOException) {
-                if (Files.exists(previous)) {
-                    if (Files.exists(target)) Files.move(target, staging)
-                    Files.move(previous, target)
+            } catch (error: Exception) {
+                try {
+                    if (moved) Files.move(target, staging)
+                    if (Files.exists(previous)) Files.move(previous, target)
+                } catch (restoreError: Exception) {
+                    error.addSuppressed(restoreError)
                 }
                 throw error
             }
@@ -113,8 +123,61 @@ class Updater(private val install: Install, private val api: GameApi) {
                 Files.newOutputStream(target).use { zip.copyTo(it) }
             }
         }
-        val jars = staging.resolve("lib").takeIf { Files.isDirectory(it) }?.let { Files.list(it).use { s -> s.count() } } ?: 0L
-        if (jars == 0L) throw IOException("в архиве нет lib/*.jar")
+    }
+
+    private fun validateLibraries(lib: Path) {
+        val jars = if (Files.isDirectory(lib)) Files.list(lib).use { files ->
+            files.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".jar") }.toList()
+        } else emptyList()
+        if (jars.isEmpty()) throw IOException("в архиве нет lib/*.jar")
+        for (path in jars) {
+            try {
+                JarFile(path.toFile()).use { jar ->
+                    for (entry in jar.entries()) {
+                        if (entry.isDirectory) continue
+                        val crc = CRC32()
+                        val size = jar.getInputStream(entry).use { input ->
+                            input.transferTo(CheckedOutputStream(OutputStream.nullOutputStream(), crc))
+                        }
+                        if (size != entry.size || crc.value != entry.crc) {
+                            throw IOException("повреждена запись ${entry.name}")
+                        }
+                    }
+                }
+            } catch (error: IOException) {
+                throw IOException("не удалось проверить ${path.fileName}: ${error.message}", error)
+            }
+        }
+        validateEntryPoints(jars)
+    }
+
+    private fun validateEntryPoints(jars: List<Path>) {
+        // Источники классов ограничены распакованными JAR, включая их multi-release записи.
+        val loader = object : ClassLoader(getPlatformClassLoader()) {
+            override fun findClass(name: String): Class<*> {
+                val entryName = name.replace('.', '/') + ".class"
+                for (path in jars) {
+                    val bytes = JarFile(path.toFile(), true, JarFile.OPEN_READ, Runtime.version()).use { jar ->
+                        val entry = jar.getJarEntry(entryName) ?: return@use null
+                        jar.getInputStream(entry).use { it.readBytes() }
+                    } ?: continue
+                    return defineClass(name, bytes, 0, bytes.size)
+                }
+                throw ClassNotFoundException(name)
+            }
+        }
+        for (name in listOf("game.client.ClientKt", "game.launcher.LauncherKt")) {
+            val main = try {
+                Class.forName(name, false, loader).getMethod("main", Array<String>::class.java)
+            } catch (error: ReflectiveOperationException) {
+                throw IOException("не удалось найти класс запуска или публичный main(String[]) в $name", error)
+            } catch (error: LinkageError) {
+                throw IOException("не удалось загрузить класс запуска $name: ${error.message}", error)
+            }
+            if (!Modifier.isStatic(main.modifiers) || main.returnType != Void.TYPE) {
+                throw IOException("в классе $name требуется public static void main(String[])")
+            }
+        }
     }
 }
 

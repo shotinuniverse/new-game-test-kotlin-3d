@@ -10,8 +10,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.jar.JarFile
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import javax.tools.ToolProvider
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -30,6 +32,11 @@ class InstallTest {
     lateinit var tmp: Path
 
     private val stub = StubUpdates()
+    private val fixtureEntryPoints by lazy {
+        listOf("game/client/ClientKt.class", "game/launcher/LauncherKt.class").associateWith { entry ->
+            compileEntryPoint(entry, "public static void main(String[] args) {}")
+        }
+    }
     private val install get() = Install(tmp)
     private val updater get() = Updater(install, stub.api)
 
@@ -86,8 +93,8 @@ class InstallTest {
 
         assertEquals(UpdateOutcome.Installed(manifest), outcome)
         assertEquals("1.0", install.currentVersion())
-        assertEquals("jar of 1.0", Files.readString(install.lib("1.0").resolve("game.jar")))
-        assertEquals("shared", Files.readString(install.lib("1.0").resolve("shared.jar")))
+        assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
+        assertEquals("shared", jarContent("1.0", "shared.jar"))
         assertEquals(manifest.sha256, install.buildHash("1.0"))
         assertEquals(100, progress.last())
         // Скрипты запуска кладутся распаковкой архива и при обновлении не меняются
@@ -120,8 +127,8 @@ class InstallTest {
         assertEquals(UpdateOutcome.Installed(manifest), outcome)
         assertEquals("2.0", install.currentVersion())
         // Прежняя версия не тронута: её файлы могут быть ещё заняты запущенной игрой
-        assertEquals("jar of 1.0", Files.readString(install.lib("1.0").resolve("game.jar")))
-        assertEquals("jar of 2.0", Files.readString(install.lib("2.0").resolve("game.jar")))
+        assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
+        assertEquals("jar of 2.0", jarContent("2.0", "game.jar"))
         assertEquals(listOf("1.0", "2.0"), versionDirs())
         assertEquals(100, progress.last())
     }
@@ -137,7 +144,7 @@ class InstallTest {
         val outcome = updater.checkAndInstall()
 
         assertTrue(outcome is UpdateOutcome.Installed)
-        assertEquals("added", Files.readString(install.lib("1.0").resolve("extra.jar")))
+        assertEquals("added", jarContent("1.0", "extra.jar"))
     }
 
     @Test
@@ -147,12 +154,12 @@ class InstallTest {
         val rebuilt = publish("1.0", mapOf("game.jar" to "new"))
         stub.manifest = rebuilt.copy(sha256 = "0".repeat(64))
         assertTrue(updater.checkAndInstall() is UpdateOutcome.Failed)
-        assertEquals("jar of 1.0", Files.readString(install.lib("1.0").resolve("game.jar")))
+        assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
         assertEquals(first.sha256, install.buildHash("1.0"))
         assertEquals(listOf("1.0"), versionDirs())
         stub.manifest = rebuilt
         assertEquals(UpdateOutcome.Installed(rebuilt), updater.checkAndInstall())
-        assertEquals("new", Files.readString(install.lib("1.0").resolve("game.jar")))
+        assertEquals("new", jarContent("1.0", "game.jar"))
     }
 
     @Test
@@ -166,6 +173,20 @@ class InstallTest {
 
         assertEquals(UpdateOutcome.Failed("архив повредился при загрузке (не сошлась контрольная сумма)"), outcome)
         assertEquals("1.0", install.currentVersion())
+        assertEquals(listOf("1.0"), versionDirs())
+    }
+
+    @Test
+    fun `same version is restored if activation fails after replacing its files`() {
+        val first = publish("1.0")
+        assertEquals(UpdateOutcome.Installed(first), updater.checkAndInstall())
+        Files.createDirectory(tmp.resolve("current.txt.part"))
+        publish("1.0", mapOf("game.jar" to "rebuilt"))
+
+        assertTrue(updater.checkAndInstall() is UpdateOutcome.Failed)
+        assertEquals("1.0", install.currentVersion())
+        assertEquals(first.sha256, install.buildHash("1.0"))
+        assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
         assertEquals(listOf("1.0"), versionDirs())
     }
 
@@ -190,6 +211,77 @@ class InstallTest {
 
         assertEquals(UpdateOutcome.Failed("в архиве нет lib/*.jar"), updater.checkAndInstall())
         assertNull(install.currentVersion())
+    }
+
+    @Test
+    fun `invalid libraries preserve the active installation`() {
+        val current = publish("1.0")
+        assertEquals(UpdateOutcome.Installed(current), updater.checkAndInstall())
+        val invalidBundles = listOf(
+            bundle("1.0", emptyMap(), mapOf("versions/1.0/lib/readme.txt" to "readme")),
+            bundle("1.0", emptyMap(), mapOf("versions/1.0/lib/game.jar/readme.txt" to "directory")),
+            bundle("1.0", emptyMap(), mapOf("versions/1.0/lib/game.jar" to "broken jar")),
+            bundle("1.0", mapOf("shared.jar" to "missing entry points")),
+            bundle("1.0", mapOf("game.jar" to "valid"), mapOf("versions/1.0/lib/extra.jar" to "broken dependency")),
+        )
+        for (invalid in invalidBundles) {
+            stub.archive = invalid
+            stub.manifest = manifest("1.0", invalid)
+            assertTrue(updater.checkAndInstall() is UpdateOutcome.Failed)
+            assertEquals("1.0", install.currentVersion())
+            assertEquals(current.sha256, install.buildHash("1.0"))
+            assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
+            assertEquals(listOf("1.0"), versionDirs())
+        }
+    }
+
+    @Test
+    fun `damaged entry points and invalid main methods preserve the active installation`() {
+        val current = publish("1.0")
+        assertEquals(UpdateOutcome.Installed(current), updater.checkAndInstall())
+        val client = "game/client/ClientKt.class"
+        val launcher = "game/launcher/LauncherKt.class"
+        val invalid = listOf(
+            client to fixtureEntryPoints.getValue(client).copyOf(12),
+            launcher to fixtureEntryPoints.getValue(launcher).copyOf(12),
+            client to compileEntryPoint(client, "public static void other(String[] args) {}"),
+            client to compileEntryPoint(client, "public void main(String[] args) {}"),
+            client to compileEntryPoint(client, "public static int main(String[] args) { return 0; }"),
+        )
+        for ((entry, bytes) in invalid) {
+            val archive = bundle("1.0", entryPoints = mapOf(entry to bytes))
+            stub.archive = archive
+            stub.manifest = manifest("1.0", archive)
+            assertTrue(updater.checkAndInstall() is UpdateOutcome.Failed, entry)
+            assertEquals(current.sha256, install.buildHash("1.0"))
+            assertEquals("1.0", install.currentVersion())
+            assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
+            assertEquals(listOf("1.0"), versionDirs())
+        }
+    }
+
+    @Test
+    fun `entry point validation does not initialize the downloaded class`() {
+        val entry = "game/client/ClientKt.class"
+        val client = compileEntryPoint(entry, """
+            static { if (true) throw new AssertionError("initialized during update"); }
+            public static void main(String[] args) {}
+        """.trimIndent())
+        val archive = bundle("1.0", entryPoints = mapOf(entry to client))
+        stub.archive = archive
+        val manifest = manifest("1.0", archive)
+        stub.manifest = manifest
+        assertEquals(UpdateOutcome.Installed(manifest), updater.checkAndInstall())
+    }
+
+    private fun compileEntryPoint(entry: String, body: String): ByteArray {
+        val packageName = entry.substringBeforeLast('/').replace('/', '.')
+        val className = entry.substringAfterLast('/').removeSuffix(".class")
+        val output = Files.createTempDirectory(tmp, "entry-point-")
+        val source = Files.writeString(output.resolve("$className.java"), "package $packageName; public class $className { $body }")
+        val compiler = ToolProvider.getSystemJavaCompiler()
+        assertEquals(0, compiler.run(null, null, null, "-d", output.toString(), source.toString()))
+        return Files.readAllBytes(output.resolve(entry))
     }
 
     @Test
@@ -247,6 +339,11 @@ class InstallTest {
     private fun versionDirs(): List<String> =
         Files.list(install.versionsDir).use { dirs -> dirs.map { it.fileName.toString() }.toList().sorted() }
 
+    private fun jarContent(version: String, name: String): String =
+        JarFile(install.lib(version).resolve(name).toFile()).use { jar ->
+            jar.getInputStream(jar.getJarEntry("fixture.txt")).bufferedReader().use { it.readText() }
+        }
+
     /** Публикует на заглушке архив версии и возвращает его манифест. */
     private fun publish(
         version: String,
@@ -264,6 +361,16 @@ class InstallTest {
         size = archive.size.toLong(),
         notes = listOf("Что нового в $version"),
     )
+
+    private fun bundle(
+        version: String,
+        jars: Map<String, String> = mapOf("game.jar" to "jar of $version"),
+        extra: Map<String, String> = emptyMap(),
+        entryPoints: Map<String, ByteArray> = emptyMap(),
+    ): ByteArray {
+        val classes = if ("game.jar" in jars) fixtureEntryPoints + entryPoints else emptyMap()
+        return updateArchive(version, jars, extra, classes)
+    }
 }
 
 class SessionStoreTest {
@@ -354,21 +461,34 @@ private class StubUpdates {
 }
 
 /** Архив в раскладке задачи publishUpdate: образ установки с файлами запуска и versions/<версия>/lib. */
-private fun bundle(version: String, jars: Map<String, String> = mapOf("game.jar" to "jar of $version"), extra: Map<String, String> = emptyMap()): ByteArray {
+private fun updateArchive(
+    version: String,
+    jars: Map<String, String>,
+    extra: Map<String, String>,
+    entryPoints: Map<String, ByteArray>,
+): ByteArray {
     val out = ByteArrayOutputStream()
     ZipOutputStream(out).use { zip ->
-        fun put(name: String, content: String) {
-            zip.putNextEntry(ZipEntry(name))
-            zip.write(content.toByteArray())
-            zip.closeEntry()
+        zip.put("launcher.bat", "@echo off".toByteArray())
+        zip.put("current.txt", "$version\n".toByteArray())
+        zip.put("server.txt", "http://127.0.0.1:8080\n".toByteArray())
+        jars.forEach { (name, content) ->
+            val jar = ByteArrayOutputStream()
+            ZipOutputStream(jar).use { entries ->
+                entries.put("fixture.txt", content.toByteArray())
+                if (name == "game.jar") entryPoints.forEach { (entry, bytes) -> entries.put(entry, bytes) }
+            }
+            zip.put("versions/$version/lib/$name", jar.toByteArray())
         }
-        put("launcher.bat", "@echo off")
-        put("current.txt", "$version\n")
-        put("server.txt", "http://127.0.0.1:8080\n")
-        jars.forEach { (name, content) -> put("versions/$version/lib/$name", content) }
-        extra.forEach { (name, content) -> put(name, content) }
+        extra.forEach { (name, content) -> zip.put(name, content.toByteArray()) }
     }
     return out.toByteArray()
+}
+
+private fun ZipOutputStream.put(name: String, bytes: ByteArray) {
+    putNextEntry(ZipEntry(name))
+    write(bytes)
+    closeEntry()
 }
 
 private fun sha256(bytes: ByteArray): String =

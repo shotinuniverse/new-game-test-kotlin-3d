@@ -77,11 +77,8 @@ class GameController(private val world: GameWorld) {
             }
             else -> Unit
         }
-        // Каталог, сундук и ключ покупки читаются до замка: симуляция не ждёт базу.
+        // Каталог и сундук читаются до замка: симуляция не ждёт базу.
         world.preloadPersistent()
-        val buyReplay = (request as? ClientCommand.Buy)?.requestKey?.let { key ->
-            world.purchaseRecorded(request.playerId, key)
-        } == true
         if (request is ClientCommand.Join) {
             world.locked { world.updateWorld() }
             world.awaitJoinPersistence(request.playerId, secret)
@@ -95,8 +92,33 @@ class GameController(private val world: GameWorld) {
                 GameWorld.JoinResult.Conflict -> protocolResponse(HttpStatus.CONFLICT, "Player is already connected")
             }
         }
-        // Команды и тик делят замок мира: обработчик только разбирает запрос и передаёт его симуляции.
-        val handled = world.locked {
+        val key = (request as? ClientCommand.Buy)?.requestKey
+        val handled = if (request is ClientCommand.Buy && key != null) {
+            world.withPurchaseReplay(request.playerId, key) { applyCommand(request, secret, it) }
+        } else {
+            applyCommand(request, secret, buyReplay = false)
+        }
+        world.requestPersistence()
+        return when (handled) {
+            is Handled.Raw -> handled.response
+            is Handled.Snapshot -> {
+                // Предмет в ответе должен получить настоящий id: клиент сразу шлёт USE/SELL/DROP
+                if (request is ClientCommand.Buy || request is ClientCommand.Use ||
+                    request is ClientCommand.Sell || request is ClientCommand.Drop ||
+                    request is ClientCommand.Repair
+                ) {
+                    world.awaitPersistence((request as ClientCommand.OfPlayer).playerId)
+                }
+                world.locked {
+                    protocolResponse(HttpStatus.OK, GameProtocol.encodeSnapshot(world.snapshot(handled.playerId)))
+                }
+            }
+        }
+    }
+
+    // Команды и тик делят замок мира.
+    private fun applyCommand(request: ClientCommand, secret: String?, buyReplay: Boolean): Handled =
+        world.locked {
             val actor = request.actorId()
             world.noteActivity(secret, actor)
             world.updateWorld()
@@ -177,23 +199,6 @@ class GameController(private val world: GameWorld) {
                     error("Account commands never reach the world lock")
             }
         }
-        world.requestPersistence()
-        return when (handled) {
-            is Handled.Raw -> handled.response
-            is Handled.Snapshot -> {
-                // Предмет в ответе должен получить настоящий id: клиент сразу шлёт USE/SELL/DROP
-                if (request is ClientCommand.Buy || request is ClientCommand.Use ||
-                    request is ClientCommand.Sell || request is ClientCommand.Drop ||
-                    request is ClientCommand.Repair
-                ) {
-                    world.awaitPersistence((request as ClientCommand.OfPlayer).playerId)
-                }
-                world.locked {
-                    protocolResponse(HttpStatus.OK, GameProtocol.encodeSnapshot(world.snapshot(handled.playerId)))
-                }
-            }
-        }
-    }
 
     private fun withSession(token: String?, body: String): ResponseEntity<String> {
         val response = ResponseEntity.ok().header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())

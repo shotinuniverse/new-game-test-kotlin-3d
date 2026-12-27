@@ -1,6 +1,8 @@
 package game.client
 
 import org.lwjgl.BufferUtils
+import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.GLCapabilities
 import org.lwjgl.opengl.GL11.*
 import org.lwjgl.opengl.GL14.GL_GENERATE_MIPMAP
 import java.awt.*
@@ -11,6 +13,7 @@ import kotlin.random.Random
 internal object AcademyCargo {
     private const val SIZE = 512
     private var texture = 0
+    private var context: GLCapabilities? = null
 
     private fun create(): Int {
         val rng = Random(1789)
@@ -87,6 +90,11 @@ internal object AcademyCargo {
     }
 
     fun draw(opened: Boolean) {
+        val current = GL.getCapabilities()
+        if (context !== current) {
+            texture = 0
+            context = current
+        }
         glPushAttrib(GL_TEXTURE_BIT or GL_ENABLE_BIT or GL_CURRENT_BIT)
         if (texture == 0) texture = create()
         glEnable(GL_TEXTURE_2D)
@@ -101,7 +109,8 @@ internal object AcademyCargo {
     }
 
     fun dispose() {
-        if (texture != 0) glDeleteTextures(texture)
+        if (texture != 0 && context === GL.getCapabilities()) glDeleteTextures(texture)
         texture = 0
+        context = null
     }
 }

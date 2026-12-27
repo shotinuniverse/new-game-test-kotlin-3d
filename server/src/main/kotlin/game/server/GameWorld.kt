@@ -94,8 +94,9 @@ class GameWorld(
     // иначе flush писал бы каждую строку своей транзакцией репозитория.
     private val transactions = transactionTemplate ?: transactionManager?.let { TransactionTemplate(it) }
     private val lock = Any()
-    // Замок на владельца данных: медленная запись одного игрока не держит чужие flush'и.
-    private val persistOwnerLocks = HashMap<Long, Any>()
+    // Игроки с одинаковым индексом делят замок записи, остальные сохраняются независимо.
+    private val persistOwnerLocks = Array(256) { Any() }
+    private val purchaseRequestLocks = Array(256) { Any() }
     private val persistSignal = java.lang.Object()
     private val persistWriterRunning = AtomicBoolean(false)
     private var persistThread: Thread? = null
@@ -143,13 +144,14 @@ class GameWorld(
     private val departed = mutableListOf<SimPlayer>()
     private val pendingInventoryInserts = mutableListOf<Pair<Long, SimItem>>()
     private val pendingInventoryDeletes = mutableListOf<Pair<Long, Long>>()
-    private val pendingInventoryUpdates = mutableListOf<Pair<Long, SimItem>>()
+    private val pendingInventoryUpdates = LinkedHashMap<Long, InventoryUpdate>()
     // Отрицательные id живут только до первой успешной записи: ноль столкнул бы две покупки
     // и дал бы finishReloads списать патрон, который writePersistJob потом не удалит.
     private var nextTempInvId = -1L
     private val pendingPurchases = mutableListOf<PurchaseRequest>()
-    private val memoryPurchases = HashSet<PurchaseRequestKey>()
-    private var pendingChestOpen = false
+    private val uncommittedPurchases = HashSet<PurchaseRequestKey>()
+    private val committedPurchases = LinkedHashSet<PurchaseRequestKey>()
+    private var pendingChestOwner: Long? = null
     private var positionCheckpointDue = false
     private var logPruneBefore: ZonedDateTime? = null
     private var lastPositionSaveAt: Long? = null
@@ -203,10 +205,15 @@ class GameWorld(
         }
     }
 
-    /** Ключ покупки уже записан: повтор после обрыва не должен списать золото второй раз. */
-    fun purchaseRecorded(playerId: Long, requestKey: String): Boolean {
+    /** Повторы одного ключа проходят проверку БД и применение последовательно. */
+    internal fun <T> withPurchaseReplay(playerId: Long, requestKey: String, apply: (Boolean) -> T): T {
         val key = PurchaseRequestKey(playerId, requestKey)
-        if (synchronized(lock) { key in memoryPurchases }) return true
+        val requestLock = purchaseRequestLocks[Math.floorMod(key.hashCode(), purchaseRequestLocks.size)]
+        return synchronized(requestLock) { apply(purchaseRecorded(key)) }
+    }
+
+    private fun purchaseRecorded(key: PurchaseRequestKey): Boolean {
+        if (locked { key in uncommittedPurchases || key in committedPurchases }) return true
         return purchaseRepo.existsById(key)
     }
 
@@ -1193,7 +1200,7 @@ class GameWorld(
             return Outcome.Refused("Chest is out of reach")
         }
         if (isChestOpen()) return Outcome.Ok(snapshot(playerId))
-        pendingChestOpen = true
+        pendingChestOwner = playerId
         player.adventure.progress(QuestType.COLLECT, QuestTarget.CHEST)
         reward(player, CombatRules.CHEST_GOLD_REWARD, 0)
         chestOpen = true
@@ -1228,8 +1235,7 @@ class GameWorld(
 
     private fun markInventoryUpdate(playerId: Long, item: SimItem) {
         if (item.id <= 0L) return
-        pendingInventoryUpdates.removeAll { (_, row) -> row === item }
-        pendingInventoryUpdates += playerId to item
+        pendingInventoryUpdates[item.id] = InventoryUpdate(playerId, item.id, Durability.clamp(item.durability))
     }
 
     private fun reward(player: SimPlayer, gold: Int, xp: Int, progress: SimPlayer = player) {
@@ -1261,7 +1267,8 @@ class GameWorld(
     /** Купить товар у торговца: золото списывается, предмет кладётся в инвентарь (и в базу). */
     fun buy(playerId: Long, itemId: Long, requestKey: String? = null): Outcome {
         val player = activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
-        if (requestKey != null && PurchaseRequestKey(playerId, requestKey) in memoryPurchases) {
+        val key = requestKey?.let { PurchaseRequestKey(playerId, it) }
+        if (key != null && (key in uncommittedPurchases || key in committedPurchases)) {
             return Outcome.Ok(snapshot(playerId))
         }
         if (player.isDead) return Outcome.Refused("Player is dead")
@@ -1277,9 +1284,8 @@ class GameWorld(
         updateMaxHp(player)
         player.hp += player.maxHp - previousMaxHp
         saveProgress(player)
-        if (requestKey != null) {
-            val key = PurchaseRequestKey(playerId, requestKey)
-            memoryPurchases += key
+        if (key != null) {
+            uncommittedPurchases += key
             pendingPurchases += PurchaseRequest(key, item.id)
         }
         return Outcome.Ok(snapshot(playerId))
@@ -1394,7 +1400,7 @@ class GameWorld(
     /** Пока строки нет в базе, расход снимает отложенную вставку; иначе в очередь удаления идёт текущий id. */
     private fun queueInventoryDelete(playerId: Long, item: SimItem) {
         if (item.id > 0L) {
-            pendingInventoryUpdates.removeAll { (_, row) -> row === item || row.id == item.id }
+            pendingInventoryUpdates.remove(item.id)
             pendingInventoryDeletes += playerId to item.id
             return
         }
@@ -1406,15 +1412,16 @@ class GameWorld(
         pendingInventoryDeletes += playerId to item.id
     }
 
-    private fun remapInventoryDelete(from: Long, to: Long) {
+    private fun remapInventoryDelete(from: Long, to: Long): Boolean {
+        var remapped = false
         for (i in pendingInventoryDeletes.indices) {
             val (owner, id) = pendingInventoryDeletes[i]
-            if (id == from) pendingInventoryDeletes[i] = owner to to
+            if (id == from) {
+                pendingInventoryDeletes[i] = owner to to
+                remapped = true
+            }
         }
-        for (i in pendingInventoryUpdates.indices) {
-            val (owner, item) = pendingInventoryUpdates[i]
-            if (item.id == from) pendingInventoryUpdates[i] = owner to item
-        }
+        return remapped
     }
 
     /** Максимальное здоровье уровня плюс бонусы от предметов игрока. */
@@ -1954,8 +1961,9 @@ class GameWorld(
         pendingInventoryDeletes.clear()
         pendingInventoryUpdates.clear()
         pendingPurchases.clear()
-        memoryPurchases.clear()
-        pendingChestOpen = false
+        uncommittedPurchases.clear()
+        committedPurchases.clear()
+        pendingChestOwner = null
         positionCheckpointDue = false
         logPruneBefore = null
         lastPositionSaveAt = null
@@ -2068,28 +2076,43 @@ class GameWorld(
     }
 
     private fun ownerLock(owner: Long): Any =
-        synchronized(persistOwnerLocks) { persistOwnerLocks.getOrPut(owner) { Any() } }
+        persistOwnerLocks[Math.floorMod(owner.hashCode(), persistOwnerLocks.size)]
 
-    /** Один владелец = один игрок (или [GLOBAL_OWNER] для сундука и уборки лога). */
+    /** Один владелец = один игрок (или [GLOBAL_OWNER] для общих изменений мира). */
     private fun flushOwner(owner: Long) {
         synchronized(ownerLock(owner)) {
-            val job = locked { capturePersistJob(owner) } ?: return
-            try {
-                val write = { writePersistJob(job) }
-                if (transactions == null) write() else transactions.executeWithoutResult { write() }
-            } catch (error: Exception) {
-                locked { restorePersistJob(job) }
-                throw error
-            }
-            if (job.insertedIds.isNotEmpty()) {
-                locked {
-                    for ((item, id) in job.insertedIds) {
+            do {
+                val job = locked { captureOwnerJob(owner) } ?: return
+                try {
+                    val write = { writePersistJob(job) }
+                    if (transactions == null) write() else transactions.executeWithoutResult { write() }
+                } catch (error: Exception) {
+                    locked { restorePersistJob(job) }
+                    throw error
+                }
+                val followUp = locked {
+                    for (purchase in job.purchases) {
+                        uncommittedPurchases.remove(purchase.id)
+                        committedPurchases += purchase.id
+                        if (committedPurchases.size > PURCHASE_CACHE_SIZE) {
+                            committedPurchases.remove(committedPurchases.first())
+                        }
+                    }
+                    var changed = false
+                    for ((insert, id) in job.insertedIds) {
+                        val item = insert.item
                         val tempId = item.id
                         item.id = id
-                        remapInventoryDelete(tempId, id)
+                        if (remapInventoryDelete(tempId, id)) {
+                            changed = true
+                        } else if (item.durability != insert.durability) {
+                            markInventoryUpdate(owner, item)
+                            changed = true
+                        }
                     }
+                    changed
                 }
-            }
+            } while (followUp)
         }
     }
 
@@ -2131,7 +2154,7 @@ class GameWorld(
         dirtyProgress.isNotEmpty() || departed.isNotEmpty() ||
             pendingInventoryInserts.isNotEmpty() || pendingInventoryDeletes.isNotEmpty() ||
             pendingInventoryUpdates.isNotEmpty() ||
-            pendingPurchases.isNotEmpty() || pendingChestOpen || logPruneBefore != null ||
+            pendingPurchases.isNotEmpty() || pendingChestOwner != null || logPruneBefore != null ||
             positionCheckpointDue
 
     private fun pendingOwners(): Set<Long> {
@@ -2141,66 +2164,25 @@ class GameWorld(
         owners += departed.map { it.id }
         owners += pendingInventoryInserts.map { it.first }
         owners += pendingInventoryDeletes.map { it.first }
-        owners += pendingInventoryUpdates.map { it.first }
+        owners += pendingInventoryUpdates.values.map { it.owner }
         owners += pendingPurchases.map { it.id.playerId }
         if (positionCheckpointDue) owners += dirtyPositions
-        if (pendingChestOpen || logPruneBefore != null) owners += GLOBAL_OWNER
+        pendingChestOwner?.let { owners += it }
+        if (logPruneBefore != null) owners += GLOBAL_OWNER
         return owners
     }
 
-    private fun capturePersistJob(owner: Long? = null): PersistJob? {
-        reconcilePendingInventory()
-        if (owner != null) return captureOwnerJob(owner)
-        val progressIds = dirtyProgress.toList()
-        val progress = progressIds.mapNotNull { id ->
-            (players[id] ?: departed.find { it.id == id })?.let(::progressWrite)
-        } + departed.filter { it.id !in progressIds }.map(::progressWrite)
-        val positions = if (!positionCheckpointDue) emptyList() else dirtyPositions.mapNotNull { id ->
-            val player = players[id] ?: return@mapNotNull null
-            if (player.isDead || id in dirtyProgress) null
-            else PositionWrite(player.id, player.x, player.y, player.z, player.yaw)
-        }
-        val inserts = pendingInventoryInserts.toList()
-        val deletes = pendingInventoryDeletes.toList()
-        val updates = pendingInventoryUpdates.toList()
-        val purchases = pendingPurchases.toList()
-        val openChest = pendingChestOpen
-        val pruneBefore = logPruneBefore
-        if (progress.isEmpty() && positions.isEmpty() && inserts.isEmpty() && deletes.isEmpty() && updates.isEmpty() &&
-            purchases.isEmpty() && !openChest && pruneBefore == null
-        ) {
-            if (positionCheckpointDue) {
-                dirtyPositions.clear()
-                positionCheckpointDue = false
-            }
-            return null
-        }
-        dirtyProgress.clear()
-        if (positionCheckpointDue) dirtyPositions.clear()
-        positionCheckpointDue = false
-        val leaving = departed.toList()
-        departed.clear()
-        pendingInventoryInserts.clear()
-        pendingInventoryDeletes.clear()
-        pendingInventoryUpdates.clear()
-        pendingPurchases.clear()
-        pendingChestOpen = false
-        logPruneBefore = null
-        return PersistJob(progress, positions, inserts, deletes, purchases, openChest, pruneBefore, leaving,
-            updates = updates)
-    }
-
     private fun captureOwnerJob(owner: Long): PersistJob? {
+        reconcilePendingInventory()
         if (owner == GLOBAL_OWNER) {
-            val openChest = pendingChestOpen
             val pruneBefore = logPruneBefore
             val states = pendingCreeps.values.filter { it.first == owner }
-            if (!openChest && pruneBefore == null && states.isEmpty()) return null
+            if (pruneBefore == null && states.isEmpty()) return null
             pendingCreeps.entries.removeAll { it.value.first == owner }
-            pendingChestOpen = false
             logPruneBefore = null
-            return PersistJob(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), openChest, pruneBefore, creeps = states)
+            return PersistJob(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), null, pruneBefore, creeps = states)
         }
+        val chestOwner = pendingChestOwner?.takeIf { it == owner }
         val wasDirtyProgress = owner in dirtyProgress
         val departedPlayer = departed.find { it.id == owner }
         val progress = when {
@@ -2208,6 +2190,7 @@ class GameWorld(
             departedPlayer != null -> progressWrite(departedPlayer)
             else -> null
         }
+        check(chestOwner == null || progress != null) { "Missing progress for chest reward owner $owner" }
         val checkpointDue = positionCheckpointDue
         val position = if (checkpointDue && owner in dirtyPositions) {
             val player = players[owner]
@@ -2215,9 +2198,11 @@ class GameWorld(
                 PositionWrite(player.id, player.x, player.y, player.z, player.yaw)
             } else null
         } else null
-        val inserts = pendingInventoryInserts.filter { it.first == owner }
+        val inserts = pendingInventoryInserts.filter { it.first == owner }.map { (_, item) ->
+            InventoryInsert(owner, item, item.itemId, Durability.clamp(item.durability))
+        }
         val deletes = pendingInventoryDeletes.filter { it.first == owner }
-        val updates = pendingInventoryUpdates.filter { it.first == owner }
+        val updates = pendingInventoryUpdates.values.filter { it.owner == owner }
         val purchases = pendingPurchases.filter { it.id.playerId == owner }
         if (checkpointDue && owner in dirtyPositions) {
             dirtyPositions.remove(owner)
@@ -2236,12 +2221,13 @@ class GameWorld(
         } else emptyList()
         if (inserts.isNotEmpty()) pendingInventoryInserts.removeAll { it.first == owner }
         if (deletes.isNotEmpty()) pendingInventoryDeletes.removeAll { it.first == owner }
-        if (updates.isNotEmpty()) pendingInventoryUpdates.removeAll { it.first == owner }
+        for (update in updates) pendingInventoryUpdates.remove(update.id)
         if (purchases.isNotEmpty()) pendingPurchases.removeAll { it.id.playerId == owner }
+        if (chestOwner != null) pendingChestOwner = null
         return PersistJob(
             progress?.let(::listOf) ?: emptyList(),
             position?.let(::listOf) ?: emptyList(),
-            inserts, deletes, purchases, false, null, leaving, creeps = states, updates = updates,
+            inserts, deletes, purchases, chestOwner, null, leaving, creeps = states, updates = updates,
         )
     }
 
@@ -2257,11 +2243,15 @@ class GameWorld(
         for (player in job.departed) {
             if (player.id !in present && player.id !in players) departed += player
         }
-        pendingInventoryInserts += job.inserts
+        pendingInventoryInserts += job.inserts.map { it.owner to it.item }
         pendingInventoryDeletes += job.deletes
-        pendingInventoryUpdates += job.updates
+        for (update in job.updates) {
+            if (pendingInventoryDeletes.none { it.second == update.id }) {
+                pendingInventoryUpdates.putIfAbsent(update.id, update)
+            }
+        }
         pendingPurchases += job.purchases
-        if (job.openChest) pendingChestOpen = true
+        if (job.chestOwner != null) pendingChestOwner = job.chestOwner
         if (job.pruneBefore != null) logPruneBefore = job.pruneBefore
         if (job.positions.isNotEmpty()) positionCheckpointDue = true
     }
@@ -2279,7 +2269,11 @@ class GameWorld(
     private fun writePersistJob(job: PersistJob) {
         for ((_,state) in job.creeps) objectRepo.saveCreep(state)
         for (row in job.progress) {
-            val dbPlayer = playerRepo.findById(row.id).orElse(null) ?: continue
+            val dbPlayer = playerRepo.findById(row.id).orElse(null)
+            if (dbPlayer == null) {
+                check(job.chestOwner != row.id) { "Missing player for chest reward owner ${row.id}" }
+                continue
+            }
             playerRepo.save(dbPlayer.withProgress(row.characterProgress).copy(
                 gold = row.gold,
                 xp = row.xp,
@@ -2308,20 +2302,20 @@ class GameWorld(
         for (row in job.positions) {
             playerRepo.savePosition(row.id, row.x, row.y, row.z, row.yaw)
         }
-        for ((playerId, item) in job.inserts) {
+        for (insert in job.inserts) {
             val saved = inventoryRepo.save(Inventory(
-                playerId = playerId, itemId = item.itemId, durability = Durability.clamp(item.durability),
+                playerId = insert.owner, itemId = insert.itemId, durability = insert.durability,
             ))
-            job.insertedIds += item to saved.id
+            job.insertedIds += insert to saved.id
         }
-        for ((_, item) in job.updates) {
-            if (item.id > 0L) inventoryRepo.updateDurability(item.id, Durability.clamp(item.durability))
+        for (update in job.updates) {
+            inventoryRepo.updateDurability(update.id, update.durability)
         }
         for ((_, id) in job.deletes) {
             if (id > 0L) inventoryRepo.deleteById(id)
         }
         for (purchase in job.purchases) purchaseRepo.save(purchase)
-        if (job.openChest) objectRepo.open(chest.id)
+        if (job.chestOwner != null) check(objectRepo.open(chest.id)) { "Could not persist opening chest ${chest.id}" }
         job.pruneBefore?.let { movementLogRepo.deleteByCreatedAtBefore(it) }
     }
 
@@ -2473,18 +2467,21 @@ class GameWorld(
 
     private data class PositionWrite(val id: Long, val x: Float, val y: Float, val z: Float, val yaw: Float)
 
+    private data class InventoryInsert(val owner: Long, val item: SimItem, val itemId: Long, val durability: Int)
+    private data class InventoryUpdate(val owner: Long, val id: Long, val durability: Int)
+
     private class PersistJob(
         val progress: List<ProgressWrite>,
         val positions: List<PositionWrite>,
-        val inserts: List<Pair<Long, SimItem>>,
+        val inserts: List<InventoryInsert>,
         val deletes: List<Pair<Long, Long>>,
         val purchases: List<PurchaseRequest>,
-        val openChest: Boolean,
+        val chestOwner: Long?,
         val pruneBefore: ZonedDateTime?,
         val departed: List<SimPlayer> = emptyList(),
         val creeps: List<Pair<Long, game.server.repositories.CreepState>> = emptyList(),
-        val updates: List<Pair<Long, SimItem>> = emptyList(),
-        val insertedIds: MutableList<Pair<SimItem, Long>> = mutableListOf(),
+        val updates: List<InventoryUpdate> = emptyList(),
+        val insertedIds: MutableList<Pair<InventoryInsert, Long>> = mutableListOf(),
     )
 
     private class SimItem(
@@ -2626,6 +2623,7 @@ class GameWorld(
     private companion object {
         // Игроки получают id >= 1, поэтому 0 — владелец общих данных (сундук и уборка лога)
         const val GLOBAL_OWNER = 0L
+        private const val PURCHASE_CACHE_SIZE = 1024
         const val TURN_SPEED = 1.5f
         const val MAX_DT = 0.1f
         const val POSITION_SAVE_INTERVAL_NANOS = 5_000_000_000L
