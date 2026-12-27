@@ -16,17 +16,52 @@ internal object Materials {
     }
     val available get() = program != 0 && context === GL.getCapabilities()
     var hdr = false
+    var gpuSkinning = true
     private var context: GLCapabilities? = null
     private var program = 0
     private val locations = mutableMapOf<String,Int>()
+    private val transformArrays = mutableMapOf<Int,FloatArray>()
+    private val normalArrays = mutableMapOf<Int,FloatArray>()
+    private val normalScratch = org.joml.Matrix3f()
+    private var skinAttributes: Pair<Int,Int>? = null
+    private var uploadedSkin: List<Matrix4f>? = null
     private fun loc(name:String) = locations.getOrPut(name) { glGetUniformLocation(program,name) }
+    fun skinLocations(): Pair<Int,Int>? {
+        if (program == 0) return null
+        return skinAttributes ?: (glGetAttribLocation(program,"skinJoints") to glGetAttribLocation(program,"skinWeights"))
+            .also { skinAttributes = it }
+    }
+    fun skin(matrices: List<Matrix4f>?) {
+        if (program == 0) return
+        glUniform1i(loc("skinEnabled"), if (matrices == null) 0 else 1)
+        if (matrices != null && matrices.isNotEmpty() && matrices !== uploadedSkin) {
+            val transforms = transformArrays.getOrPut(matrices.size) { FloatArray(matrices.size * 16) }
+            val normals = normalArrays.getOrPut(matrices.size) { FloatArray(matrices.size * 9) }
+            matrices.forEachIndexed { i, matrix ->
+                matrix.get(transforms,i * 16)
+                normalScratch.set(matrix).invert().transpose().get(normals,i * 9)
+            }
+            glUniformMatrix4fv(loc("jointTransform[0]"),false,transforms)
+            glUniformMatrix3fv(loc("jointNormal[0]"),false,normals)
+            uploadedSkin = matrices
+        }
+    }
     private fun compile(): Int {
         val id = glCreateProgram()
         try {
             for ((type,ext) in listOf(GL_VERTEX_SHADER to "vert", GL_FRAGMENT_SHADER to "frag")) {
                 val shader = glCreateShader(type)
                 try {
-                    val src = checkNotNull(javaClass.getResourceAsStream("/landscape/material.$ext")).bufferedReader().use { it.readText() }
+                    var src = checkNotNull(javaClass.getResourceAsStream("/landscape/material.$ext")).bufferedReader().use { it.readText() }
+                    if (ext == "vert" && glGetInteger(GL_MAX_VERTEX_UNIFORM_COMPONENTS) < 1400) {
+                        gpuSkinning = false
+                        src = src.replace("uniform int skinEnabled;", "uniform int skinEnabled;")
+                            .replace("uniform mat4 jointTransform[48];", "")
+                            .replace("uniform mat3 jointNormal[48];", "")
+                        val start = src.indexOf("    if (skinEnabled != 0) {")
+                        val end = src.indexOf("    vec4 eye =", start)
+                        src = src.removeRange(start,end)
+                    }
                     glShaderSource(shader,if(ext=="frag") src.replace("#version 120","#version 120\n"+SunMap.source+"\n") else src)
                     glCompileShader(shader)
                     check(glGetShaderi(shader,GL_COMPILE_STATUS)!=0) { glGetShaderInfoLog(shader) }
@@ -96,6 +131,12 @@ internal object Materials {
     fun dispose() {
         if (available) glDeleteProgram(program)
         locations.clear()
+        transformArrays.clear()
+        normalArrays.clear()
+        skinAttributes=null
+        uploadedSkin=null
+        program=0
+        gpuSkinning=true
         program = 0
         context = null
     }

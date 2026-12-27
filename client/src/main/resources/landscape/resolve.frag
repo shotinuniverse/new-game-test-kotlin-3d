@@ -1,6 +1,7 @@
 #version 120
 uniform sampler2D scene;
 uniform vec2 pixel;
+uniform vec2 outputPixel;
 uniform float exposure;
 uniform int fxaa;
 const vec3 weights=vec3(0.2126,0.7152,0.0722);
@@ -28,7 +29,7 @@ vec3 filtered(vec2 uv){
     return mix(mid,(y<low || y>high)?a:b,0.86);
 }
 void main(){
-    vec3 x=filtered(gl_FragCoord.xy*pixel);
+    vec3 x=filtered(gl_FragCoord.xy*outputPixel);
     vec3 c=mix(x/12.92,pow((x+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),x))*exposure;
     float y=luma(c);
     c=mix(vec3(y),c,0.96);

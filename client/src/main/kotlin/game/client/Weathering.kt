@@ -49,6 +49,8 @@ internal object Weathering {
     fun end() = glPopAttrib()
 
     fun dispose() {
+        SkeletalModel.disposeClothing()
+        TownRenderer.dispose()
         if (texture != 0 && context === GL.getCapabilities()) glDeleteTextures(texture)
         texture = 0
         context = null

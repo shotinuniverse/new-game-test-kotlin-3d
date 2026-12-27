@@ -5,6 +5,13 @@ import game.shared.WorldCollision
 import org.lwjgl.opengl.GL11.*
 
 internal object TownRenderer {
+    private var context: org.lwjgl.opengl.GLCapabilities? = null
+    private val houseLists = mutableMapOf<Int,Int>()
+    fun dispose() {
+        houseLists.values.forEach { glDeleteLists(it,1) }
+        houseLists.clear()
+        context = null
+    }
     private fun drawBuilding(building: WorldCollision.Building) {
         val shop = building == WorldCollision.Building.SHOP
         val x = building.x
@@ -202,8 +209,12 @@ internal object TownRenderer {
         glPopMatrix()
     }
 
-    fun draw(doorAngle: Float = 0f) {
-        for (building in WorldCollision.Building.entries) drawBuilding(building)
+    fun draw(doorAngle: Float = 0f, view: org.joml.Matrix4f? = null) {
+        val current = org.lwjgl.opengl.GL.getCapabilities()
+        if (context !== current) { houseLists.clear(); context = current }
+        for (building in WorldCollision.Building.entries) {
+            if (view == null || view.testAab(building.x-5f,-1f,38f,building.x+5f,8f,50f)) drawBuilding(building)
+        }
         for (side in listOf(-1f,1f)) {
             val x = side*4.4f
             box(x,0f,40.8f,0.25f,0.48f,0.25f,0x393238)
@@ -214,6 +225,11 @@ internal object TownRenderer {
         }
         Weathering.begin()
         for ((index, house) in WorldCollision.town.withIndex()) {
+            // The church spire extends far above its collision box.
+            val radius = maxOf(house.width,house.depth)*.5f + 3f
+            val top = if (house.name == "Церковь") 19f else house.height + 5f
+            if (view != null && !view.testAab(house.x-radius,-1f,house.z-radius,
+                    house.x+radius,top,house.z+radius)) continue
             val h = house.height
             val w = house.width
             val d = house.depth
@@ -224,6 +240,14 @@ internal object TownRenderer {
                 glPopMatrix()
                 continue
             }
+            val cached = houseLists[index]
+            if (cached != null) {
+                glCallList(cached)
+                glPopMatrix()
+                continue
+            }
+            val list = glGenLists(1)
+            if (list != 0) glNewList(list,GL_COMPILE_AND_EXECUTE)
             val plaster = when (index%3) {
                 0 -> 0x604B44
                 1 -> 0x504F51
@@ -262,6 +286,7 @@ internal object TownRenderer {
             }
             spire(0f,h,0f,w*0.94f,0.2f,2.85f)
             box(w*0.29f,h,0.48f,0.52f,2.35f,0.51f,0x473835)
+            if (list != 0) { glEndList(); houseLists[index] = list }
             glPopMatrix()
         }
         Weathering.end()

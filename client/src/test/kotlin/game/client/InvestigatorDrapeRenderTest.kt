@@ -55,6 +55,8 @@ class InvestigatorDrapeRenderTest {
             SkeletalAnimator.block(hero)
             shot("block",true)
         } finally {
+            GlbModels.dispose()
+            Materials.dispose()
             glfwDestroyWindow(window)
             glfwTerminate()
         }

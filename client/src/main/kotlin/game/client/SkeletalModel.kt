@@ -7,6 +7,30 @@ import org.joml.Vector3f
 
 /** Rigid meshes attached to a hierarchy. The same arm transform carries the sword. */
 class SkeletalModel {
+    companion object {
+        private var clothingContext: org.lwjgl.opengl.GLCapabilities? = null
+        private val clothingLists = mutableMapOf<Pair<Int,String>,Int>()
+        internal fun disposeClothing() {
+            clothingLists.values.forEach { glDeleteLists(it,1) }
+            clothingLists.clear()
+            clothingContext = null
+        }
+        private fun cachedClothing(wardrobe: game.shared.Wardrobe, part: String, draw: () -> Unit) {
+            val current = org.lwjgl.opengl.GL.getCapabilities()
+            if (clothingContext !== current) { clothingLists.clear(); clothingContext=current }
+            val key = wardrobe.code to part
+            val cached = clothingLists[key]
+            if (cached != null) { glCallList(cached); return }
+            // Initialise the texture before recording calls which bind it.
+            Weathering.begin()
+            Weathering.end()
+            val list=glGenLists(1)
+            if (list == 0) { draw(); return }
+            glNewList(list,GL_COMPILE_AND_EXECUTE)
+            try { draw() } finally { glEndList() }
+            clothingLists[key]=list
+        }
+    }
     val root = Bone("root", 0f)
     val spine = Bone("spine", 0.26f)
     val chest = Bone("chest", 0.28f)
@@ -225,7 +249,18 @@ class SkeletalModel {
             leftLeg, rightLeg -> glScalef(0.81f,1f,0.83f)
             else -> glScalef(0.72f,1f,0.77f)
         }
-        when (bone) {
+        val part = when (bone) {
+            head -> "head"
+            spine -> "body"
+            leftArm, rightArm -> "shoulder"
+            leftElbow -> "leftForearm"
+            elbow -> "rightForearm"
+            leftLeg, rightLeg -> "thigh"
+            leftKnee, rightKnee -> "shin"
+            leftFoot, rightFoot -> "foot"
+            else -> null
+        }
+        fun drawPart() { when (bone) {
             head -> {
                 Clothing.head(wardrobe)
             }
@@ -243,7 +278,10 @@ class SkeletalModel {
                 glTranslatef(0f,0.455f,0f)
                 Clothing.foot(wardrobe)
             }
-        }
+        } }
+        if (part != null && !(rightArmFlush > 0f && (bone === rightArm || bone === elbow)))
+            cachedClothing(wardrobe,part,::drawPart)
+        else drawPart()
         glPopMatrix()
         if (bone === blade) drawRightHand?.invoke()
         children[bone]?.forEach { drawBone(it, drawRightHand) }

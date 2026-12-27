@@ -29,6 +29,7 @@ internal object HorseModel {
         val motion=speed.coerceIn(0f,1f)
         val breath=sin(phase+horseId.toFloat())
         val bounce=if(airborne) 0f else .006f*breath+sin(2f*phase)*motion*.036f
+        val steps = Array(4) { index -> step(phase,motion,galloping,airborne,index < 2,index % 2 == 1) }
         GlbModels.pose(path) { name, bone ->
             when(name) {
                 "body" -> bone.translateLocal(0f,bounce,0f)
@@ -41,7 +42,8 @@ internal object HorseModel {
                     .rotateZ(.13f*breath).rotateX(.47f*motion).translate(0f,-1.51f,.85f).mul(bone,bone)
                 else -> {
                     val front=name.startsWith("F")
-                    val (travel,lift)=step(phase,motion,galloping,airborne,front,!name.contains('-'))
+                    val right=!name.contains('-')
+                    val (travel,lift)=steps[(if (front) 0 else 2) + if (right) 1 else 0]
                     val footZ=if(front) .54f else -.69f
                     val kneeZ=if(front) .56f else -.736f
                     val hipZ=if(front) .51f else -.62f

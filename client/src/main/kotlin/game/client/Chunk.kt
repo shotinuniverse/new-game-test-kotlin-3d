@@ -34,6 +34,7 @@ internal class TerrainChunks {
     private val ground = mutableMapOf<Key,Int>()
     private val waterView = Matrix4f()
     private var horizon = 0
+    private var pier = 0
     private val shaders = LandscapeShaders()
 
     fun draw(camera: Vector3f, time: Float, viewProjection: Matrix4f, compileBudget: Int = 2,
@@ -73,6 +74,7 @@ internal class TerrainChunks {
             }
             if (nearest == -1) return@repeat
             val key = pending.removeAt(nearest)
+            ground.remove(key)?.let { glDeleteLists(it,1) }
             loaded[key] = compile(key)
         }
         for ((key,list) in loaded) {
@@ -121,13 +123,26 @@ internal class TerrainChunks {
         // Настил должен быть в буфере глубины до теней и ног персонажей.
         // Раньше он рисовался в drawWater уже после актёров: тень писала глубину
         // над досками и оставляла под героем квадратный «провал» с фоном.
-        drawPier()
+        if (pier == 0) {
+            pier = glGenLists(1)
+            check(pier != 0)
+            glNewList(pier,GL_COMPILE)
+            pierGeometry()
+            glEndList()
+        }
+        glPushAttrib(GL_CURRENT_BIT)
+        Weathering.begin()
+        glCallList(pier)
+        Weathering.end()
+        glPopAttrib()
     }
 
     fun dispose() {
         shaders.dispose()
         if (horizon != 0) glDeleteLists(horizon,1)
         horizon = 0
+        if (pier != 0) glDeleteLists(pier,1)
+        pier = 0
         ground.values.forEach { glDeleteLists(it,1) }
         ground.clear()
         loaded.values.forEach { glDeleteLists(it, 3) }
@@ -210,9 +225,7 @@ internal class TerrainChunks {
 
 }
 
-private fun drawPier() {
-    glPushAttrib(GL_CURRENT_BIT)
-    Weathering.begin()
+private fun pierGeometry() {
     with(SceneGeometry) {
         for (i in 0 until 40) {
             val z = -8.125f-i*0.25f
@@ -232,8 +245,6 @@ private fun drawPier() {
             }
         }
     }
-    Weathering.end()
-    glPopAttrib()
 }
 
 // Continue the outermost terrain vertices into foothills beyond the playable area.
