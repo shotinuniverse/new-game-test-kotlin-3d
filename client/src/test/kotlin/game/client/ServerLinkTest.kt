@@ -2,6 +2,10 @@ package game.client
 
 import com.sun.net.httpserver.HttpServer
 import game.shared.GameProtocol
+import game.shared.InventoryEntry
+import game.shared.PlayerSnapshot
+import game.shared.ShopEntry
+import game.shared.WorldSnapshot
 import game.shared.StaminaRules
 import game.shared.Terrain
 import org.joml.Vector3f
@@ -56,9 +60,17 @@ class ServerLinkTest {
             }
             val response = when {
                 body.startsWith("LEAVE") -> "OK"
-                body.startsWith("BUY") -> "V ${GameProtocol.VERSION}\n1\n1 0 0 10 0 90 100 100 25 0 1\nI 7 1"
-                body.startsWith("SNAPSHOT") -> "V ${GameProtocol.VERSION}\n1\n1 0 0 0 0\n2 1 0 1 0"
-                else -> "V ${GameProtocol.VERSION}\n1\n1 0 0 0 0 100 100 0 0 0 1"
+                body.startsWith("BUY") -> GameProtocol.encodeSnapshot(WorldSnapshot(
+                    1, listOf(PlayerSnapshot(1, 0f, 0f, 10f, 0f, hp = 90, gold = 100, xp = 25)),
+                    inventory = listOf(InventoryEntry(7, 1)),
+                ))
+                body.startsWith("SNAPSHOT") -> GameProtocol.encodeSnapshot(WorldSnapshot(
+                    1, listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f), PlayerSnapshot(2, 1f, 0f, 1f, 0f)),
+                ))
+                else -> GameProtocol.encodeSnapshot(WorldSnapshot(
+                    1, listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f)),
+                    shop = if (body.startsWith("JOIN")) listOf(ShopEntry(1, "armor", "Броня", 100)) else emptyList(),
+                ))
             }
             val bytes = response.toByteArray()
             exchange.responseHeaders.add("X-Game-Session", "stub-token")

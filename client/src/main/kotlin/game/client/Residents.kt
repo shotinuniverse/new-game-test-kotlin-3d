@@ -56,7 +56,7 @@ internal class Residents {
     private var serverGuards = false
     private var serverCivilians = false
     fun applyCivilians(saved: List<EntitySnapshot>) {
-        serverCivilians = saved.isNotEmpty()
+        serverCivilians = true
         saved.forEach { state ->
             people.getOrNull((state.id - 2200L).toInt())?.takeIf { !it.guard }?.let { p ->
                 if (!p.receivedPosition) p.pos.set(state.x,state.y,state.z)
@@ -76,7 +76,7 @@ internal class Residents {
         }
     }
     fun applyGuards(guards: List<EntitySnapshot>, seconds: Double = System.currentTimeMillis()/1000.0) {
-        serverGuards = guards.isNotEmpty()
+        serverGuards = true
         guards.forEach { saved ->
             people.getOrNull(6+(saved.id-2100).toInt())?.takeIf { it.guard }?.let {
                 if (!it.receivedPosition) {

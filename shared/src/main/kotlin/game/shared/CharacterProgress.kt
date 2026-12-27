@@ -113,6 +113,14 @@ data class CharacterProgress private constructor(
     val conscience: Int,
     val righteousness: Int,
 ) {
+    internal fun isValidSnapshot(): Boolean =
+        validValues(attributes, Attribute.entries.size, 1..MAX_ATTRIBUTE) &&
+            validValues(experience, Skill.entries.size, 0..100 * XP_PER_SKILL_LEVEL) &&
+            validValues(reserve, Skill.entries.size, 0..MAX_RESERVE)
+
+    private fun validValues(values: List<*>?, size: Int, bounds: IntRange): Boolean =
+        values?.size == size && values.all { it is Int && it in bounds }
+
     fun attribute(attribute: Attribute) = attributes[attribute.ordinal]
     fun skillLevel(skill: Skill) = experience[skill.ordinal] / XP_PER_SKILL_LEVEL
     fun partialExperience(skill: Skill) = experience[skill.ordinal] % XP_PER_SKILL_LEVEL

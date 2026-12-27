@@ -16,6 +16,7 @@ import game.server.repositories.PurchaseRequestRepository
 import game.server.repositories.WorldObjectRepository
 import org.mockito.Mockito
 import game.shared.GameApi
+import game.shared.Session
 import game.shared.GameProtocol
 import game.shared.KeyValues
 import java.lang.reflect.Proxy
@@ -38,17 +39,82 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
  */
 class AuthTest {
     private val nextPlayerId = AtomicLong()
-    private val dbPlayers = LinkedHashMap<Long, Player>()
+    private val dbPlayers = java.util.concurrent.ConcurrentHashMap<Long, Player>()
+    private var beforeRegistrationLookup: (String) -> Unit = {}
     private val cache = InMemoryGameCache()
 
     private val accounts = Accounts(playerRepo(), cache)
-    private val mvc = MockMvcBuilders.standaloneSetup(
-        AuthController(accounts),
-        GameController(GameWorld(
-            playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(),
-            Mockito.mock(WorldObjectRepository::class.java), cache = cache,
-        )),
-    ).build()
+    private val world = GameWorld(
+        playerRepo(), movementLogRepo(), itemRepo(), inventoryRepo(), purchaseRepo(),
+        Mockito.mock(WorldObjectRepository::class.java), cache = cache, accounts = accounts,
+    )
+    private val mvc = MockMvcBuilders.standaloneSetup(AuthController(accounts, world), GameController(GameService(world))).build()
+
+    @Test
+    fun `game and account routes accept the same password with spaces`() {
+        val response = mvc.perform(gamePost(GameProtocol.registerRequest("alice", "two words", "Alice")))
+            .andExpect(status().isOk).andReturn().response
+        val login = KeyValues.decode(post(GameApi.LOGIN, "username=alice\npassword=two words\n", 200))
+        assertEquals(response.getHeader(GameProtocol.SESSION_HEADER), login["token"])
+        mvc.perform(gamePost(GameProtocol.loginRequest("alice", "two words")))
+            .andExpect(status().isOk)
+        mvc.perform(gamePost(GameProtocol.registerRequest("bad-name", "two words", "Bad")))
+            .andExpect(status().isBadRequest)
+    }
+
+    @Test
+    fun `both account routes reject invalid credentials without changing the password`() {
+        val invalid = listOf("bad-name" to "secret", "valid_name" to "", "valid_name" to "a".repeat(65))
+        for ((name, password) in invalid) {
+            post(GameApi.REGISTER, "username=$name\npassword=$password\n", 400)
+            mvc.perform(gamePost(GameProtocol.registerRequest(name, password, "Hero")))
+                .andExpect(status().isBadRequest)
+        }
+        post(GameApi.REGISTER, "username=duplicate_keys\npassword=first\npassword=second\n", 400)
+        mvc.perform(gamePost("REGISTER\nusername=duplicate_keys\npassword=first\npassword=second\n"))
+            .andExpect(status().isBadRequest)
+    }
+
+    @Test
+    fun `expired token is rejected in account and game routes`() {
+        val nanos = AtomicLong()
+        world.setClockForTest(nanos::get, epochStart = 1_700_000_000_000)
+        val session = accounts.register("expired", "secret")
+        exchangeGame(GameProtocol.joinRequest(), session.token)
+        nanos.set(java.time.Duration.ofHours(24).toNanos())
+        assertFalse(world.locked { world.authorize(session.token, session.playerId) })
+        mvc.perform(get(GameApi.ME).header("Authorization", GameApi.authorization(session.token)))
+            .andExpect(status().isUnauthorized)
+        mvc.perform(gamePost(GameProtocol.joinRequest()).header("Authorization", GameApi.authorization(session.token)))
+            .andExpect(status().isUnauthorized)
+        val renewed = accounts.login("expired", "secret")
+        assertFalse(renewed.token == session.token)
+    }
+
+    @Test
+    fun `a stalled registration does not hold up another account's login`() {
+        val session = accounts.register("active_user", "secret")
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val seconds = java.util.concurrent.TimeUnit.SECONDS
+        beforeRegistrationLookup = { name ->
+            if (name == "blocked_user") {
+                entered.countDown()
+                check(release.await(10, seconds))
+            }
+        }
+        java.util.concurrent.Executors.newFixedThreadPool(2).use { executor ->
+            val registration = executor.submit<Session> { accounts.register("blocked_user", "secret") }
+            try {
+                assertTrue(entered.await(5, seconds))
+                val login = executor.submit<Session> { accounts.login("active_user", "secret") }
+                assertEquals(session, login.get(3, seconds))
+            } finally {
+                release.countDown()
+            }
+            registration.get(5, seconds)
+        }
+    }
 
     @Test
     fun `register creates an account whose token joins the world`() {
@@ -112,10 +178,12 @@ class AuthTest {
     @Test
     fun `logout revokes the token`() {
         val token = KeyValues.decode(post(GameApi.REGISTER, "username=dave\npassword=pass1234\n", 200))["token"]!!
+        val playerId = GameProtocol.parseSnapshot(exchangeGame(GameProtocol.joinRequest(), token)).selfId
         mvc.perform(post(GameApi.LOGOUT).header("Authorization", GameApi.authorization(token)))
             .andExpect(status().isOk)
         mvc.perform(get(GameApi.ME).header("Authorization", GameApi.authorization(token)))
             .andExpect(status().isUnauthorized)
+        assertFalse(world.locked { world.isJoined(playerId) })
         // Отозванный токен не открывает и мир
         mvc.perform(
             gamePost(GameProtocol.joinRequest())
@@ -196,8 +264,26 @@ class AuthTest {
             "findByUsernameIgnoreCase" -> dbPlayers.values.find {
                 it.username.equals(args!![0] as String, ignoreCase = true)
             }
-            "existsByUsernameIgnoreCase" -> dbPlayers.values.any {
-                it.username.equals(args!![0] as String, ignoreCase = true)
+            "existsByUsernameIgnoreCase" -> {
+                val name = args!![0] as String
+                beforeRegistrationLookup(name)
+                dbPlayers.values.any { it.username.equals(name, ignoreCase = true) }
+            }
+            "saveSession" -> {
+                val id = args!![0] as Long
+                dbPlayers[id] = dbPlayers.getValue(id).copy(
+                    sessionToken = args[1] as String,
+                    sessionExpiresAt = args[2] as java.time.Instant,
+                    lastLogin = args[3] as java.time.ZonedDateTime,
+                )
+                1
+            }
+            "clearSession" -> {
+                val row = dbPlayers.values.firstOrNull { it.sessionToken == args!![0] }
+                if (row == null) 0 else {
+                    dbPlayers[row.id] = row.copy(sessionToken = null, sessionExpiresAt = null)
+                    1
+                }
             }
             "savePosition" -> 1
             else -> error("$method is not stubbed")

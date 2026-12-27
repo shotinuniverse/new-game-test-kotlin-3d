@@ -1,5 +1,7 @@
 package game.server.auth
 
+import game.server.GameClock
+import game.server.SystemGameClock
 import game.server.cache.CachedSession
 import game.server.cache.GameCache
 import game.server.entities.Player
@@ -9,7 +11,9 @@ import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
 import java.security.SecureRandom
-import java.time.ZonedDateTime
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.HexFormat
 import java.util.UUID
 
@@ -32,82 +36,127 @@ internal fun newSessionToken(): String {
 class Accounts(
     private val players: PlayerRepository,
     private val cache: GameCache? = null,
+    clock: GameClock = SystemGameClock,
 ) {
     /** Отказ с кодом ответа и причиной. */
     class Rejected(val status: Int, reason: String) : RuntimeException(reason)
+
+    internal final var clock = clock
+        private set
+    private val registrationLocks = Array(64) { Any() }
+    private val sessionLocks = Array(128) { Any() }
+
+    private fun sessionLock(id: Long): Any = sessionLocks[Math.floorMod(id.hashCode(), sessionLocks.size)]
+
+    internal fun setClockForTest(clock: GameClock) {
+        this.clock = clock
+    }
 
     private val usernameRule = Regex("[\\p{L}\\p{Nd}_]{3,20}")
 
     // Хэш несуществующего имени: время ответа не выдаёт, какие логины заняты
     private val unknownHash by lazy { PasswordHash.hash("no-such-account") }
 
-    fun register(username: String, password: String): Session {
+    fun register(username: String, password: String, displayName: String = username.trim()): Session {
         val name = username.trim()
         if (!usernameRule.matches(name)) {
             throw Rejected(HttpStatus.BAD_REQUEST.value(), "Username must be 3-20 letters, digits or underscores")
         }
         requirePassword(password)
-        if (players.existsByUsernameIgnoreCase(name)) {
-            throw Rejected(HttpStatus.CONFLICT.value(), "Username is already taken")
-        }
-        val player = try {
-            players.save(Player(
-                username = name,
-                passwordHash = PasswordHash.hash(password),
-                displayName = name,
-                sessionToken = newSessionToken(),
-            ))
-        } catch (taken: DataIntegrityViolationException) {
-            // Два запроса о регистрации одного имени прошли проверку одновременно
-            throw Rejected(HttpStatus.CONFLICT.value(), "Username is already taken")
+        val passwordHash = PasswordHash.hash(password)
+        val foldedName = name.uppercase(java.util.Locale.ROOT)
+        val player = synchronized(registrationLocks[Math.floorMod(foldedName.hashCode(), registrationLocks.size)]) {
+            if (players.existsByUsernameIgnoreCase(name)) {
+                throw Rejected(HttpStatus.CONFLICT.value(), "Username is already taken")
+            }
+            try {
+                players.save(Player(
+                    username = name,
+                    passwordHash = passwordHash,
+                    displayName = displayName.takeIf { it.isNotBlank() && it.length <= 64 } ?: name,
+                    createdAt = clock.instant().atZone(ZoneOffset.UTC),
+                    sessionToken = newSessionToken(),
+                    sessionExpiresAt = newSessionExpiry(),
+                ))
+            } catch (_: DataIntegrityViolationException) {
+                throw Rejected(HttpStatus.CONFLICT.value(), "Username is already taken")
+            }
         }
         remember(player)
         return signedIn(player)
     }
 
     fun login(username: String, password: String): Session {
+        requirePassword(password)
         val player = players.findByUsernameIgnoreCase(username.trim())
         val matches = PasswordHash.verify(password, player?.passwordHash ?: unknownHash)
         if (player == null || !matches) {
             throw Rejected(HttpStatus.UNAUTHORIZED.value(), "Invalid username or password")
         }
-        // Токен живёт в строке игрока: повторный вход не разрывает сохранённую сессию
-        val token = player.sessionToken ?: newSessionToken()
-        val saved = players.save(player.copy(sessionToken = token, lastLogin = ZonedDateTime.now()))
-        remember(saved)
-        return signedIn(saved)
+        return synchronized(sessionLock(player.id)) {
+            val current = players.findById(player.id).orElse(null)
+            if (current == null || current.passwordHash != player.passwordHash) {
+                throw Rejected(HttpStatus.UNAUTHORIZED.value(), "Invalid username or password")
+            }
+            val now = clock.instant()
+            val valid = current.hasLiveSession(now)
+            val token = if (valid) requireNotNull(current.sessionToken) else newSessionToken()
+            val expiresAt = if (valid) requireNotNull(current.sessionExpiresAt) else newSessionExpiry(now)
+            if (players.saveSession(current.id, token, expiresAt, now.atZone(ZoneOffset.UTC)) == 0) {
+                throw Rejected(HttpStatus.UNAUTHORIZED.value(), "Invalid username or password")
+            }
+            val saved = current.copy(sessionToken = token, sessionExpiresAt = expiresAt)
+            remember(saved)
+            signedIn(saved)
+        }
     }
 
     /** Гость без аккаунта: отдельный игрок, его прогресс ни с кем не связан. */
-    fun guest(): Session {
+    fun guest(displayName: String = "Guest"): Session = signedIn(createGuest(displayName))
+
+    internal fun createGuest(displayName: String): Player {
         val player = players.save(Player(
             username = "player_${UUID.randomUUID()}",
             passwordHash = "",
-            displayName = "Guest",
+            displayName = displayName,
+            createdAt = clock.instant().atZone(ZoneOffset.UTC),
             sessionToken = newSessionToken(),
+            sessionExpiresAt = newSessionExpiry(),
         ))
         remember(player)
-        return signedIn(player)
+        return player
     }
 
-    /** Владелец токена; null, если токен неизвестен или вышел из аккаунта. */
-    fun byToken(token: String): Session? {
-        cache?.sessionByToken(token)?.let {
-            return Session(token, it.displayName, it.playerId)
-        }
-        return players.findBySessionToken(token)?.let { player ->
-            remember(player)
-            Session(token, player.displayName, player.id)
-        }
-    }
+    fun byToken(token: String): Session? = playerByToken(token)?.let(::signedIn)
 
-    /** Выход из аккаунта: токен перестаёт указывать на игрока. */
-    fun revoke(token: String) {
-        players.findBySessionToken(token)?.let {
-            players.save(it.copy(sessionToken = null))
+    internal fun playerByToken(token: String): Player? {
+        val cached = cache?.sessionByToken(token)
+        val player = if (cached != null) players.findById(cached.playerId).orElse(null)
+            else players.findBySessionToken(token)
+        if (player?.sessionToken != token || !player.hasLiveSession(clock.instant())) {
             cache?.removeSession(token)
+            return null
         }
+        remember(player)
+        return player
     }
+
+    internal fun <T> withCurrentSession(id: Long, token: String, action: (Instant?) -> T): T =
+        synchronized(sessionLock(id)) {
+            val row = players.findById(id).orElse(null)
+            val expiresAt = row?.takeIf { it.sessionToken == token && it.hasLiveSession(clock.instant()) }?.sessionExpiresAt
+            action(expiresAt)
+        }
+
+    fun revoke(token: String, onRevoked: () -> Unit = {}) {
+        val owner = players.findBySessionToken(token)
+        if (owner != null) synchronized(sessionLock(owner.id)) {
+            if (players.clearSession(token) != 0) onRevoked()
+        }
+        cache?.removeSession(token)
+    }
+
+    private fun newSessionExpiry(now: Instant = clock.instant()): Instant = now.plus(Duration.ofHours(24))
 
     private fun remember(player: Player) {
         val token = player.sessionToken ?: return
@@ -122,3 +171,6 @@ class Accounts(
 
     private fun signedIn(player: Player) = Session(player.sessionToken!!, player.displayName, player.id)
 }
+
+internal fun Player.hasLiveSession(now: Instant): Boolean =
+    sessionToken != null && sessionExpiresAt?.isAfter(now) == true

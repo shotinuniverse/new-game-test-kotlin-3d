@@ -21,14 +21,14 @@ class GameTicker(private val world: GameWorld) {
 
     private fun loop() {
         while (running.get()) {
-            val started = System.nanoTime()
+            val started = world.tickNanos()
             try {
                 world.locked { world.updateWorld() }
                 world.requestPersistence()
             } catch (error: Exception) {
                 System.err.println("Game tick failed: ${error.message}")
             }
-            val restMs = TICK_MS - (System.nanoTime() - started) / 1_000_000L
+            val restMs = TICK_MS - (world.tickNanos() - started) / 1_000_000L
             if (restMs > 0) {
                 try {
                     Thread.sleep(restMs)
@@ -43,6 +43,7 @@ class GameTicker(private val world: GameWorld) {
     fun stop() {
         running.set(false)
         thread.interrupt()
+        thread.join(5_000)
         world.stopPersistenceWriter()
     }
 

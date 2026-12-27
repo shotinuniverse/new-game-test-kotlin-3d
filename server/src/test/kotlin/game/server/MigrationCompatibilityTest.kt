@@ -24,15 +24,24 @@ class MigrationCompatibilityTest {
             "V7__purchase_requests.sql",
             "V8__adventure_progress.sql",
             "V9__wardrobe.sql",
+            "V10__laboratory.sql",
+            "V11__bell_quest.sql",
+            "V12__world_objects.sql",
             "V13__character_progress.sql",
             "V14__flintlock.sql",
+            "V16__creep_state.sql",
             "V17__wounds.sql",
             "V18__bleeding.sql",
             "V19__weapon_durability.sql",
+            "V20__player_attributes_and_skills.sql",
+            "V21__session_expiry.sql",
         )) {
             assertSameBytes("db/migration/$name", "db/postgresql/$name")
         }
-        assertSameBytes("db/migration/V12__world_objects.sql", "db/postgresql/V12__world_objects.sql")
+        val images = "V15__static_images.sql"
+        val h2Images = bytes("db/migration/$images").toString(Charsets.UTF_8)
+        val postgresImages = bytes("db/postgresql/$images").toString(Charsets.UTF_8)
+        assertEquals(h2Images.replace("BLOB", "BYTEA"), postgresImages)
         val h2 = bytes("db/migration/V2__create_game_tables.sql")
         val postgres = bytes("db/postgresql/V2__create_game_tables.sql")
         assertFalse(h2.contentEquals(postgres))
@@ -52,10 +61,10 @@ class MigrationCompatibilityTest {
             flyway(url, "classpath:db/migration", null).migrate()
             val after = checksums(url)
             assertEquals(applied, after.take(6))
-            assertEquals((7..20).map { it.toString() }, after.drop(6).map { it.first })
+            assertEquals((7..21).map { it.toString() }, after.drop(6).map { it.first })
             DriverManager.getConnection(url, "sa", "").use { conn ->
                 conn.createStatement().executeQuery("SELECT request_key FROM purchase_requests").close()
-                conn.createStatement().executeQuery("SELECT session_token, learned_skills, quest_step, quest_count, laboratory, bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
+                conn.createStatement().executeQuery("SELECT session_token, session_expires_at, learned_skills, quest_step, quest_count, laboratory, bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
                 conn.createStatement().executeQuery("SELECT durability FROM inventory").close()
             }
         }
@@ -71,7 +80,7 @@ class MigrationCompatibilityTest {
                 flyway(h2Url, "classpath:db/migration", "1").migrate()
                 assertEquals(checksums(h2Url).single(), checksums(postgresUrl).single())
                 flyway(postgresUrl, "classpath:db/postgresql", null).migrate()
-                assertEquals((1..20).map { it.toString() }, checksums(postgresUrl).map { it.first })
+                assertEquals((1..21).map { it.toString() }, checksums(postgresUrl).map { it.first })
                 DriverManager.getConnection(postgresUrl, "sa", "").use { conn ->
                     conn.createStatement().executeQuery("SELECT bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
                     conn.createStatement().executeQuery("SELECT durability FROM inventory").close()

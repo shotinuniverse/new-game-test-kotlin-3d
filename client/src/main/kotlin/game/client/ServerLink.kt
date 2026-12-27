@@ -3,6 +3,7 @@ package game.client
 import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.WorldSnapshot
+import game.shared.ShopEntry
 import game.shared.Wardrobe
 import java.net.URI
 import java.net.http.HttpClient
@@ -39,7 +40,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     private fun flushWardrobe() {
         val request = clothing.get() ?: return
         try {
-            snapshot = GameProtocol.parseSnapshot(post("DRESS $selfId ${request.value.code}"))
+            snapshot = readFrame(post("DRESS $selfId ${request.value.code}"))
         } catch (error: GameResponseException) {
             if (error.status != 400) throw error
             notice.set("Сервер отклонил смену одежды")
@@ -67,6 +68,16 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         sessionToken = null
     }
 
+    private data class CombatAck(val stream: String, val eventId: Long)
+    @Volatile private var acknowledgedCombat: CombatAck? = null
+    private var shopCatalog = emptyList<ShopEntry>()
+
+    fun acknowledgeCombat(stream: String?, eventId: Long) {
+        if (stream != null && snapshot.combatStream == stream) acknowledgedCombat = CombatAck(stream, eventId)
+    }
+
+    private fun readFrame(body: String): WorldSnapshot = GameProtocol.parseSnapshot(body).copy(shop = shopCatalog)
+
     @Volatile
     lateinit var snapshot: WorldSnapshot
 
@@ -74,13 +85,14 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun join(playerId: Long = 0): WorldSnapshot {
         val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest(playerId)))
         selfId = joined.selfId
+        shopCatalog = joined.shop
         snapshot = joined
         return joined
     }
 
     fun move(forward: Int, strafe: Int, turn: Int): WorldSnapshot {
         val body = post(GameProtocol.moveRequest(selfId, forward, strafe, turn))
-        return GameProtocol.parseSnapshot(body).also { snapshot = it }
+        return readFrame(body).also { snapshot = it }
     }
 
     fun reportPose(
@@ -91,7 +103,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         val body = post(GameProtocol.poseRequest(
             selfId, x, y, z, yaw, respawnCount, blocking, sprinting, crouching, galloping,
         ))
-        return GameProtocol.parseSnapshot(body).also { snapshot = it }
+        return readFrame(body).also { snapshot = it }
     }
 
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
@@ -188,7 +200,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     private inline fun trade(what: String, request: () -> String): Boolean = synchronized(exchangeLock) {
         try {
             flushPose()
-            snapshot = GameProtocol.parseSnapshot(post(request()))
+            snapshot = readFrame(post(request()))
             true
         } catch (e: Exception) {
             System.err.println("$what failed: ${e.message}")
@@ -281,7 +293,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             }
             if (action.retryable) inflight = action
             try {
-                snapshot = GameProtocol.parseSnapshot(post(action.request))
+                snapshot = readFrame(post(action.request))
                 inflight = null
                 if (action.successNote != null) notice.set(action.successNote)
             } catch (error: GameResponseException) {
@@ -293,7 +305,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     private fun refreshSnapshot() {
-        snapshot = GameProtocol.parseSnapshot(post(GameProtocol.snapshotRequest(selfId)))
+        snapshot = readFrame(post(GameProtocol.snapshotRequest(selfId)))
     }
 
     private fun leave() {
@@ -329,6 +341,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             .header("Authorization", GameApi.authorization(token))
             .header("Content-Type", "text/plain; charset=UTF-8")
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
+        if (!message.startsWith("JOIN")) acknowledgedCombat?.let {
+            builder.header(GameProtocol.COMBAT_ACK_HEADER, it.eventId.toString())
+            builder.header(GameProtocol.COMBAT_STREAM_HEADER, it.stream)
+        }
         sessionToken?.let { builder.header(GameProtocol.SESSION_HEADER, it) }
         val request = builder.POST(HttpRequest.BodyPublishers.ofString(message)).build()
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())

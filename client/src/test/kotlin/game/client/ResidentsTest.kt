@@ -5,6 +5,18 @@ import org.joml.Vector3f
 import kotlin.test.*
 
 class ResidentsTest {
+    @Test fun onlineGuardReactsToNearbyShot() {
+        val city = Residents()
+        city.applyGuards(listOf(game.shared.EntitySnapshot(
+            2100, -4f, 0f, 30f, 0f, game.shared.WorldRules.CITY_GUARD_TYPE, 0, 3,
+        )), seconds = 100.0)
+        city.reactToShot(100.0, -4f, 0f, 29f)
+        city.update(100.1)
+        assertEquals("Выстрел! Прекратить стрельбу!", city.people.first { it.guard }.speaking)
+        city.update(105.1)
+        assertNull(city.people.first { it.guard }.speaking)
+    }
+
     @Test fun dailyRound() {
         val city = Residents()
         for (tick in 0..1440) {
