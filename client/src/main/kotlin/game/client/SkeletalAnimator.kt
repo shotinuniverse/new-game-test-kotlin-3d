@@ -95,7 +95,7 @@ object SkeletalAnimator {
         val motion = speed.coerceIn(0f, 1f)
         val bounce = if (airborne) 0f else
             sin(phase * if (galloping) 2f else 1f) * (if (galloping) 0.045f else 0.018f) * motion
-        m.root.animPos.y = -0.10f + bounce - (if (airborne) 0.035f else 0f)
+        m.root.animPos.y = bounce * .32f + (if (airborne) .035f else 0f)
         m.root.animPos.z = if (galloping) 0.035f * motion else 0f
         m.spine.animRot.x = 0.11f + (if (galloping) 0.22f else 0.025f) * motion +
             (if (airborne) -0.07f else bounce * 0.35f)
@@ -115,14 +115,14 @@ object SkeletalAnimator {
         // Бёдра вынесены вперёд, голени согнуты и охватывают бока лошади.
         m.leftLeg.animPos.x = -0.16f
         m.rightLeg.animPos.x = 0.16f
-        m.leftLeg.animRot.x = -0.84f + bounce * 0.5f
+        m.leftLeg.animRot.x = -0.73f + bounce * 0.5f
         m.leftLeg.animRot.z = -0.80f
-        m.leftKnee.animRot.x = 0.86f
-        m.leftFoot.animRot.x = -0.04f
-        m.rightLeg.animRot.x = -0.84f + bounce * 0.5f
+        m.leftKnee.animRot.x = 0.94f
+        m.leftFoot.animRot.x = -0.21f
+        m.rightLeg.animRot.x = -0.73f + bounce * 0.5f
         m.rightLeg.animRot.z = 0.80f
-        m.rightKnee.animRot.x = 0.86f
-        m.rightFoot.animRot.x = -0.04f
+        m.rightKnee.animRot.x = 0.94f
+        m.rightFoot.animRot.x = -0.21f
     }
 
     fun animate(m: SkeletalModel, state: State, phase: Float, crouch: Float, landing: Float = 0f,

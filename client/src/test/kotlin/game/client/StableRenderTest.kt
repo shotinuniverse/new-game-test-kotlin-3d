@@ -156,6 +156,10 @@ class StableRenderTest {
                 updateAnimations(0.1f)
             }
             horses.syncOwnRider(2L, hero)
+            val seatedEye = Vector3f(hero.position).add(3.1f, 1.9f, 2.5f)
+            begin(seatedEye, Vector3f(hero.position).add(0f, 1.33f, .18f))
+            hero.drawBody()
+            capture("horse-mounted-idle", seatedEye)
             repeat(102) { hero.update(1f / 60f, PlayerInput(forward = true, sprint = true), emptyList()) }
             horses.syncOwnRider(2L, hero)
             assertTrue(hero.gallopingNow)
