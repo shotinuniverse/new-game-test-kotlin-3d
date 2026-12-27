@@ -61,7 +61,7 @@ spring:
     baseline-on-migrate: true
   h2:
     console:
-      enabled: true
+      enabled: ${GAME_H2_CONSOLE:false}
       path: /h2-console
 
 management:

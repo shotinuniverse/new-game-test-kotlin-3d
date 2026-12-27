@@ -83,7 +83,7 @@ class InventoryRenderTest {
             buttons[3]()
             assertEquals(Outfit.STEALTH,player.wardrobe.outfit)
             assertNotEquals(armor,render("stealth"))
-            bagSnapshot = game.shared.WorldSnapshot(1,emptyList(),
+            bagSnapshot = game.shared.WorldSnapshot(1, listOf(game.shared.PlayerSnapshot(1, 0f, 0f, 0f, 0f)),
                 shop = listOf(game.shared.ShopEntry(1,"sword","Меч",150),
                     game.shared.ShopEntry(2,"pistol_ammo","Пуля для пистолета",5),
                     game.shared.ShopEntry(3,"book_locks","Трактат о замках",60)),

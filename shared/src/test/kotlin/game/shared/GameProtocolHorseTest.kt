@@ -50,27 +50,25 @@ class GameProtocolHorseTest {
         val encoded = GameProtocol.encodeSnapshot(
             WorldSnapshot(1L, listOf(hero, idle), horses = listOf(savior, ridden)),
         )
-        assertTrue(encoded.contains("\nH 1 8.1000 0.0000 18.3000 0.3500 0 0"))
-        assertTrue(encoded.contains("\nH 2 11.5000 0.0000 18.0000 1.2500 1 1"))
-        assertTrue(encoded.contains("\nR 1 2 1"))
-        assertTrue(encoded.contains("\nR 2 0 0"))
         val parsed = GameProtocol.parseSnapshot(encoded)
         val back = parsed.players.first { it.id == 1L }
         assertEquals(2L, back.ridingHorseId)
         assertTrue(back.galloping)
         assertEquals(0L, parsed.players.first { it.id == 2L }.ridingHorseId)
         assertEquals(listOf(savior, ridden), parsed.horses)
-        assertEquals(GameProtocol.VERSION, 10)
+        assertEquals(11, GameProtocol.VERSION)
     }
 
     @Test
     fun `malformed horse lines are rejected instead of invented`() {
-        for (line in listOf(
-            "H 1 0 0 0 0 0", "H 1 0 0 0 0 0 2", "R 1 2", "R 1 -2 0", "R 1 2 maybe",
+        val valid = GameProtocol.encodeSnapshot(WorldSnapshot(1L, listOf(
+            PlayerSnapshot(1L, 0f, 0f, 0f, 0f, ridingHorseId = 2L),
+        ), horses = listOf(HorseSnapshot(2L, 0f, 0f, 0f, 0f, riderId = 1L))))
+        for (body in listOf(
+            valid.replace("\"ridingHorseId\":2", "\"ridingHorseId\":-2"),
+            valid.replace("\"riderId\":1", "\"riderId\":\"unknown\""),
         )) {
-            kotlin.runCatching {
-                GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n1 0 0 0 0\n$line")
-            }.onSuccess { error("Accepted malformed line: $line") }
+            kotlin.test.assertFailsWith<IllegalArgumentException> { GameProtocol.parseSnapshot(body) }
         }
     }
 }

@@ -1,5 +1,6 @@
 package game.server
 
+import game.server.auth.Accounts
 import game.server.entities.Player
 import game.server.entities.withProgress
 import game.server.repositories.PlayerRepository
@@ -22,6 +23,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.util.concurrent.CountDownLatch
@@ -37,6 +39,7 @@ import org.junit.jupiter.api.Assertions.assertInstanceOf
 @Transactional
 class CharacterProgressPersistenceTest {
     @Autowired private lateinit var players: PlayerRepository
+    @Autowired private lateinit var accounts: Accounts
     @Autowired private lateinit var entityManager: EntityManager
     @Autowired private lateinit var movements: MovementLogRepository
     @Autowired private lateinit var items: ItemRepository
@@ -126,6 +129,38 @@ class CharacterProgressPersistenceTest {
         }
     }
 
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    fun `a login racing a stale progress write preserves both changes`() {
+        val original = accounts.register("progress_race", "secret")
+        val loaded = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        Executors.newSingleThreadExecutor().use { writer ->
+            val save = writer.submit {
+                TransactionTemplate(transactions).executeWithoutResult {
+                    val stale = players.findById(original.playerId).orElseThrow()
+                    loaded.countDown()
+                    check(proceed.await(10, TimeUnit.SECONDS))
+                    players.save(stale.copy(gold = 123))
+                }
+            }
+            try {
+                org.junit.jupiter.api.Assertions.assertTrue(loaded.await(5, TimeUnit.SECONDS))
+                accounts.revoke(original.token)
+                val renewed = accounts.login("progress_race", "secret")
+                proceed.countDown()
+                save.get(10, TimeUnit.SECONDS)
+                val stored = players.findById(original.playerId).orElseThrow()
+                assertEquals(123, stored.gold)
+                assertEquals(renewed.token, stored.sessionToken)
+                assertEquals(renewed, accounts.byToken(renewed.token))
+                assertEquals(null, accounts.byToken(original.token))
+            } finally {
+                proceed.countDown()
+            }
+        }
+    }
+
     private fun newWorld() = GameWorld(
         players, movements, items, inventory, purchases, objects, transactionManager = transactions,
     )
@@ -134,6 +169,7 @@ class CharacterProgressPersistenceTest {
         val chest = WorldCollision.CHEST
         val player = players.saveAndFlush(Player(
             username = name, passwordHash = "", displayName = name, sessionToken = name,
+            sessionExpiresAt = java.time.Instant.now().plusSeconds(3600),
             x = chest.x, y = chest.y, z = chest.z + 1f,
         ))
         assertInstanceOf(GameWorld.JoinResult.Ok::class.java, world.join(player.id, player.sessionToken))

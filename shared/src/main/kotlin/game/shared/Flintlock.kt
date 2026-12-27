@@ -47,7 +47,8 @@ object Flintlock {
     fun bladeClear(attacker: ShotPoint, target: ShotPoint) =
         clearLine(muzzle(attacker), target.copy(y = target.y + 1.05f))
 
-    val bandit = CreepCamp.Spawn(1005L, -23f, -6f)
+    // Тело не должно перекрывать ствол ближайшего дерева, иначе разбойник застревает в коллизии.
+    val bandit = CreepCamp.Spawn(1005L, -23f, -5.8f)
     const val BANDIT_HP = 90
     const val BANDIT_RANGE = 9f
     private const val SPEED = 28f

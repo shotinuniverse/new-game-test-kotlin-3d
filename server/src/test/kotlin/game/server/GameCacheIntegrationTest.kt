@@ -34,6 +34,14 @@ class GameCacheIntegrationTest {
                     players[saved.id] = saved
                     saved
                 }
+                "findById" -> java.util.Optional.ofNullable(players[args!![0] as Long])
+                "clearSession" -> {
+                    val row = players.values.firstOrNull { it.sessionToken == args!![0] }
+                    if (row == null) 0 else {
+                        players[row.id] = row.copy(sessionToken = null, sessionExpiresAt = null)
+                        1
+                    }
+                }
                 "findBySessionToken" -> players.values.find { it.sessionToken == args!![0] }
                 "findByUsernameIgnoreCase" -> players.values.find {
                     it.username.equals(args!![0] as String, ignoreCase = true)
@@ -48,9 +56,9 @@ class GameCacheIntegrationTest {
         val registered = accounts.register("bob", "pass1234")
         assertEquals(registered.playerId, cache.sessions[registered.token]?.playerId)
 
-        // Даже без строки в БД владелец токена находится в кэше.
+        // Устаревшая запись кэша не подтверждает сессию.
         players.clear()
-        assertEquals("bob", accounts.byToken(registered.token)?.username)
+        assertNull(accounts.byToken(registered.token))
 
         val second = accounts.register("carol", "pass1234")
         accounts.revoke(second.token)
@@ -109,6 +117,38 @@ class GameCacheIntegrationTest {
             cache = cache,
         )
         second.preloadPersistent()
+    }
+
+    @Test
+    fun `concurrent catalog warmups share one repository read`() {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val seconds = java.util.concurrent.TimeUnit.SECONDS
+        val catalog = game.server.world.ShopCatalog(stub(ItemRepository::class.java) { method, _ ->
+            check(method == "findAll")
+            reads.incrementAndGet()
+            entered.countDown()
+            check(release.await(5, seconds))
+            listOf(Item(id = 1, name = "Меч", type = "sword", price = 150))
+        }, null)
+        java.util.concurrent.Executors.newFixedThreadPool(2).use { workers ->
+            val first = workers.submit<List<game.server.world.entities.SimShopItem>> { catalog.shopItems() }
+            try {
+                assertTrue(entered.await(5, seconds))
+                val second = workers.submit<List<game.server.world.entities.SimShopItem>> {
+                    started.countDown()
+                    catalog.shopItems()
+                }
+                assertTrue(started.await(5, seconds))
+                release.countDown()
+                assertTrue(first.get(5, seconds) === second.get(5, seconds))
+                assertEquals(1, reads.get())
+            } finally {
+                release.countDown()
+            }
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

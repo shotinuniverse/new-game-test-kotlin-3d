@@ -3,6 +3,7 @@ package game.server.entities
 import game.shared.Leveling
 import game.shared.Durability
 import jakarta.persistence.*
+import java.time.Instant
 import java.time.ZonedDateTime
 import org.hibernate.annotations.JdbcTypeCode
 import org.hibernate.type.SqlTypes
@@ -46,6 +47,7 @@ data class Player(
     @Column(nullable = false) val yaw: Float = 0f,
     // Секрет, без которого JOIN по id не доказывает, что это тот же игрок
     @Column(name = "session_token", length = 64) val sessionToken: String? = null,
+    @Column(name = "session_expires_at") val sessionExpiresAt: Instant? = null,
     @Column(name = "leg_wound", nullable = false) val legWound: Float = 0f,
     @Column(name = "arm_wound", nullable = false) val armWound: Float = 0f,
     @Column(name = "leg_bleed", nullable = false) val legBleed: Float = 0f,

@@ -36,7 +36,7 @@ class GameProtocolTest {
 
         val parsed = GameProtocol.parseSnapshot(body)
 
-        assertTrue(body.startsWith("V ${GameProtocol.VERSION}\n"))
+        assertTrue(body.startsWith("{\"version\":${GameProtocol.VERSION},"))
         assertEquals(listOf(alive, dead), parsed.players)
         assertEquals(listOf(chest), parsed.chests)
     }
@@ -55,12 +55,36 @@ class GameProtocolTest {
     }
 
     @Test
-    fun `snapshot without level is read as level one`() {
-        // Формат до появления уровня: живой игрок и мёртвый с таймером возрождения
-        val parsed = GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n7 1 2 3 0.5 80 100 15 125 0\n8 1 2 3 0.5 0 100 0 0 1 4.25")
+    fun `invalid json and incomplete snapshots are rejected`() {
+        for (body in listOf("{", "[]", "null", """{"version":11,"snapshot":{"selfId":1}}""",
+            """{"version":10,"snapshot":{}}""")) {
+            assertFailsWith<IllegalArgumentException> { GameProtocol.parseSnapshot(body) }
+        }
+    }
 
-        assertEquals(listOf(1, 1), parsed.players.map { it.level })
-        assertEquals(4.25f, parsed.players[1].respawnTimer, 1e-6f)
+    @Test
+    fun `snapshot requires a unique local player and finite coordinates`() {
+        val self = PlayerSnapshot(1, 0f, 0f, 0f, 0f)
+        val missing = WorldSnapshot(1, listOf(self.copy(id = 2)))
+        val duplicate = WorldSnapshot(1, listOf(self, self))
+        val overflow = GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(self))).replace("\"x\":0.0", "\"x\":1e40")
+        for (body in listOf(GameProtocol.encodeSnapshot(missing), GameProtocol.encodeSnapshot(duplicate), overflow)) {
+            assertFailsWith<IllegalArgumentException> { GameProtocol.parseSnapshot(body) }
+        }
+    }
+
+    @Test
+    fun `malformed nested snapshots are rejected before use`() {
+        val body = GameProtocol.encodeSnapshot(WorldSnapshot(
+            1, listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f)), progress = CharacterProgress.START,
+        ))
+        for (invalid in listOf(
+            body.replace("\"wardrobe\":0", "\"wardrobe\":3"),
+            body.replace(Regex("\"attributes\":\\[[^]]*]"), "\"attributes\":[null]"),
+            body.replace(Regex("\"experience\":\\[[^]]*],"), ""),
+        )) {
+            assertFailsWith<IllegalArgumentException> { GameProtocol.parseSnapshot(invalid) }
+        }
     }
 
     @Test
@@ -88,12 +112,12 @@ class GameProtocolTest {
 
     @Test
     fun `shop and inventory travel in snapshot lines`() {
-        val body = "V ${GameProtocol.VERSION}\n1\n" +
-            "1 0 0 0 0 100 100 50 25 0 1\n" +
-            "E 1000 5 0 5 0 creep 80 80 0\n" +
-            "S 1 100 armor Броня\n" +
-            "S 3 50 potion Зелье здоровья\n" +
-            "I 7 3\n"
+        val body = GameProtocol.encodeSnapshot(WorldSnapshot(
+            1,
+            listOf(PlayerSnapshot(1, 0f, 0f, 0f, 0f, gold = 50)),
+            shop = listOf(ShopEntry(1, "armor", "Броня", 100), ShopEntry(3, "potion", "Зелье здоровья", 50)),
+            inventory = listOf(InventoryEntry(7, 3)),
+        ))
 
         val parsed = GameProtocol.parseSnapshot(body)
 
@@ -149,14 +173,6 @@ class GameProtocolTest {
         val parsed = GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(alive, dead))))
         assertEquals(alive, parsed.players[0])
         assertEquals(dead, parsed.players[1])
-        // Старый снимок без строки M читается как полный запас без манёвра.
-        val legacy = GameProtocol.parseSnapshot(
-            "V ${GameProtocol.VERSION}\n1\n1 0 0 0 0 100 100 0 0 0 1",
-        ).players.single()
-        assertEquals(StaminaRules.MAX, legacy.stamina)
-        assertEquals(false, legacy.exhausted)
-        assertEquals(0, legacy.dodgeSerial)
-        assertEquals(-1f, legacy.dodgeAge)
     }
 
     @Test
@@ -177,10 +193,6 @@ class GameProtocolTest {
         val neutral = PlayerSnapshot(3, 0f, 0f, 0f, 0f)
         val parsed = GameProtocol.parseSnapshot(GameProtocol.encodeSnapshot(WorldSnapshot(1, listOf(aggressive, defensive, neutral))))
         assertEquals(listOf(CombatStance.AGGRESSIVE, CombatStance.DEFENSIVE, CombatStance.NEUTRAL), parsed.players.map { it.stance })
-        // Снимок без строки G читается как нейтральная стойка.
-        val legacy = GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n1 0 0 0 0").players.single()
-        assertEquals(CombatStance.NEUTRAL, legacy.stance)
-
         assertEquals(
             ClientCommand.Stance(7, 2, CombatStance.DEFENSIVE),
             GameProtocol.parseRequest(GameProtocol.stanceRequest(7, 2, CombatStance.DEFENSIVE)),
@@ -211,10 +223,6 @@ class GameProtocolTest {
         assertEquals(0f, parsed.players[1].legWound)
         assertEquals(0f, parsed.players[1].armWound)
         assertEquals(0f, parsed.players[1].legBleed)
-        val legacy = GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n1 0 0 0 0").players.single()
-        assertEquals(0f, legacy.legWound)
-        assertEquals(0f, legacy.armWound)
-        assertEquals(0f, legacy.legBleed)
     }
 
     @Test
@@ -259,14 +267,6 @@ class GameProtocolTest {
         assertEquals(0, parsed.players.single().pistolDurability)
         assertEquals(listOf(sword), parsed.inventory)
 
-        // Старый снимок без прочности читается как целое оружие.
-        val legacy = GameProtocol.parseSnapshot(
-            "V ${GameProtocol.VERSION}\n1\n1 0 0 0 0\nI 7 2\nW 1 SWORD 1 0.0000",
-        )
-        assertEquals(listOf(InventoryEntry(7, 2, Durability.MAX)), legacy.inventory)
-        assertEquals(Durability.MAX, legacy.players.single().swordDurability)
-        assertEquals(Durability.MAX, legacy.players.single().pistolDurability)
-
         assertEquals(ClientCommand.Repair(7, invId = 5), GameProtocol.parseRequest("REPAIR 7 5"))
         assertEquals(ClientCommand.Repair(7, weapon = Weapon.SWORD),
             GameProtocol.parseRequest(GameProtocol.repairGearRequest(7, Weapon.SWORD)))
@@ -300,17 +300,12 @@ class GameProtocolTest {
     }
 
     @Test
-    fun `crouch travels in snapshot as a separate player line`() {
+    fun `crouch travels in snapshot`() {
         val crouching = PlayerSnapshot(7, 1f, 2f, 3f, 0.5f, crouching = true)
         val standing = PlayerSnapshot(8, 1f, 2f, 3f, 0.5f)
         val body = GameProtocol.encodeSnapshot(WorldSnapshot(7, listOf(crouching, standing)))
-        assertTrue(body.lines().contains("K 7 1"))
-        assertTrue(body.lines().contains("K 8 0"))
         val parsed = GameProtocol.parseSnapshot(body)
         assertTrue(parsed.players.single { it.id == 7L }.crouching)
         assertFalse(parsed.players.single { it.id == 8L }.crouching)
-        // Снимок без строки K читается как обычный стоящий герой.
-        val legacy = GameProtocol.parseSnapshot("V ${GameProtocol.VERSION}\n1\n1 0 0 0 0").players.single()
-        assertFalse(legacy.crouching)
     }
 }

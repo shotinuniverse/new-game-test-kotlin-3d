@@ -1,6 +1,8 @@
 package game.server.repositories
 
 import game.server.entities.Player
+import java.time.Instant
+import java.time.ZonedDateTime
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
@@ -20,4 +22,14 @@ interface PlayerRepository : JpaRepository<Player, Long> {
 
     // Токен сессии однозначно указывает на строку игрока: так мир узнаёт владельца запроса
     fun findBySessionToken(sessionToken: String): Player?
+
+    @Transactional
+    @Modifying
+    @Query("update Player p set p.sessionToken = :token, p.sessionExpiresAt = :expiresAt, p.lastLogin = :lastLogin where p.id = :id")
+    fun saveSession(id: Long, token: String, expiresAt: Instant, lastLogin: ZonedDateTime): Int
+
+    @Transactional
+    @Modifying
+    @Query("update Player p set p.sessionToken = null, p.sessionExpiresAt = null where p.sessionToken = :token")
+    fun clearSession(token: String): Int
 }

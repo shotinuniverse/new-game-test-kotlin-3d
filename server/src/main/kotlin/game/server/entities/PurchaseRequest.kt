@@ -7,7 +7,7 @@ import jakarta.persistence.Entity
 import jakarta.persistence.Table
 import java.io.Serializable
 
-/** Уже применённая покупка. Повтор с тем же ключом не списывает золото снова. */
+/** Журнал применённых сделок. Для операций помимо BUY ключ содержит тип сделки, itemId равен нулю. */
 @Entity
 @Table(name = "purchase_requests")
 data class PurchaseRequest(

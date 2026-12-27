@@ -49,6 +49,9 @@ class Player {
         private const val LEVEL_TEXT_PIXEL = 0.05f
         /** Наибольший перенос за одну проверку столкновений: тонкие стены не проскакиваются. */
         private const val MAX_COLLISION_STEP = 0.12f
+        // Maximum terrain drop followed per horizontal metre, capped for long frames.
+        private const val MAX_GROUND_SLOPE = 1.5f
+        private const val MAX_GROUND_SNAP = 0.35f
         private const val PREDICTION_GRACE_SECONDS = 0.4f
         private const val DODGE_ACK_TIMEOUT_SECONDS = 0.9f
         private const val STAMINA_SYNC_EPSILON = 0.35f
@@ -805,7 +808,7 @@ class Player {
         // Прыжок по удержанию (input.jump) или по запомненному короткому нажатию
         val wantsJump = input.jump || jumpQueued
         jumpQueued = false
-        updateVertical(dt, wantsJump, allSolids, modelBB, JUMP_FORCE, allowJump = !dodging)
+        updateVertical(dt, wantsJump, allSolids, modelBB, JUMP_FORCE, allowJump = !dodging, startX, startZ)
 
         animTime += dt * when {
             groundSpeed < 0.05f -> 1f
@@ -903,7 +906,7 @@ class Player {
 
         val wantsJump = input.jump || jumpQueued
         jumpQueued = false
-        updateVertical(dt, wantsJump, allSolids, modelBB, HorseRules.JUMP_FORCE, allowJump = true)
+        updateVertical(dt, wantsJump, allSolids, modelBB, HorseRules.JUMP_FORCE, allowJump = true, startX, startZ)
         animTime += dt * if (kotlin.math.abs(horseSpeed) < 0.05f) 1f else 3f
         crouchAmount += (0f - crouchAmount).coerceIn(-6f * dt, 6f * dt)
         landing = if (wasAirborne && onGround) 1f else (landing - dt * 6f).coerceAtLeast(0f)
@@ -912,13 +915,15 @@ class Player {
     /** Вертикальная часть движения: общая для пешего героя и всадника. */
     private fun updateVertical(
         dt: Float, wantsJump: Boolean, allSolids: List<CollisionBox>, modelBB: CollisionBox,
-        jumpForce: Float, allowJump: Boolean,
+        jumpForce: Float, allowJump: Boolean, startX: Float, startZ: Float,
     ) {
         val modelBBMinY = modelBB.minY
         val modelBBMaxY = modelBB.maxY
         val prevPosY = position.y
         val prevMinY = position.y + modelBBMinY
         val prevMaxY = position.y + modelBBMaxY
+        val startedOnTerrain = onGround && velocity.y <= 0f &&
+            kotlin.math.abs(prevMinY - Terrain.walkingHeight(startX, startZ)) < 0.001f
 
         velocity.y += GRAVITY * dt
         if (wantsJump && onGround && allowJump) {
@@ -933,6 +938,17 @@ class Player {
         if (velocity.y <= 0f) {
             val ground = Terrain.walkingHeight(position.x, position.z)
             var landY: Float? = ground.takeIf { newMinY <= it }
+            // Follow a continuous downhill terrain surface. Stepping off an object or
+            // the pier still falls normally, as does an intentional jump.
+            val horizontalDistance = kotlin.math.hypot(position.x - startX, position.z - startZ)
+            val drop = prevMinY - ground
+            val snapDistance = (horizontalDistance * MAX_GROUND_SLOPE).coerceAtMost(MAX_GROUND_SNAP)
+            if (landY == null && startedOnTerrain && velocity.y <= 0f &&
+                Terrain.onPier(startX, startZ) == Terrain.onPier(position.x, position.z) &&
+                drop >= 0f && drop <= snapDistance &&
+                allSolids.none { bbCollides3D(position.x, ground - modelBBMinY, position.z, modelBB, it) }) {
+                landY = ground
+            }
             for (solid in allSolids) {
                 if (!bbXZOverlaps(position.x, position.z, solid, modelBB)) continue
                 val topY = solid.maxY

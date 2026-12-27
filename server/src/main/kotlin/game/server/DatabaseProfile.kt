@@ -12,13 +12,12 @@ object DatabaseProfile {
 
     private const val DEFAULT_URL = "jdbc:postgresql://127.0.0.1:5432/game"
     private const val DEFAULT_USER = "postgres"
-    private const val DEFAULT_PASSWORD = "postgres"
     private const val PROBE_TIMEOUT_SECONDS = 2
 
     fun isPostgresAvailable(env: (String) -> String? = System::getenv): Boolean {
         val url = env("GAME_DB_URL")?.takeIf { it.isNotBlank() } ?: DEFAULT_URL
         val user = env("GAME_DB_USER")?.takeIf { it.isNotBlank() } ?: DEFAULT_USER
-        val password = env("GAME_DB_PASSWORD") ?: DEFAULT_PASSWORD
+        val password = env("GAME_DB_PASSWORD") ?: return false
         return try {
             Class.forName("org.postgresql.Driver")
             DriverManager.setLoginTimeout(PROBE_TIMEOUT_SECONDS)

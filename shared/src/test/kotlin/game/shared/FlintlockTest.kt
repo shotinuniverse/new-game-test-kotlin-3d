@@ -91,7 +91,7 @@ class FlintlockTest {
             fromX = 1f, fromY = 1.95f, fromZ = -2f, attackerId = 42)
         val snapshot = WorldSnapshot(42, listOf(PlayerSnapshot(42, 1f, 0f, -2f, 0f)), combat = listOf(event))
         val encoded = GameProtocol.encodeSnapshot(snapshot).also {
-            assertTrue(it.contains("\nB 7 MISFIRE::42 0 "))
+            assertTrue(it.contains("\"attackerId\":42"))
         }
         assertEquals(snapshot, GameProtocol.parseSnapshot(encoded))
     }

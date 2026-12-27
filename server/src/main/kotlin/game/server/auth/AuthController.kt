@@ -1,6 +1,6 @@
 package game.server.auth
 
-import game.server.repositories.PlayerRepository
+import game.server.GameWorld
 import game.shared.GameApi
 import game.shared.KeyValues
 import game.shared.Session
@@ -19,17 +19,21 @@ import java.nio.charset.StandardCharsets
  * ответ об успехе — `token=…`, `username=…`, `playerId=…`; отказ — код и причина.
  */
 @RestController
-class AuthController(private val accounts: Accounts) {
+class AuthController(private val accounts: Accounts, private val world: GameWorld) {
     @PostMapping(path = [GameApi.REGISTER], consumes = [MediaType.TEXT_PLAIN_VALUE], produces = [MediaType.TEXT_PLAIN_VALUE])
     fun register(@RequestBody body: String): ResponseEntity<String> {
-        val (username, password) = credentials(body)
-        return answer { accounts.register(username, password) }
+        return answer {
+            val (username, password) = credentials(body)
+            accounts.register(username, password)
+        }
     }
 
     @PostMapping(path = [GameApi.LOGIN], consumes = [MediaType.TEXT_PLAIN_VALUE], produces = [MediaType.TEXT_PLAIN_VALUE])
     fun login(@RequestBody body: String): ResponseEntity<String> {
-        val (username, password) = credentials(body)
-        return answer { accounts.login(username, password) }
+        return answer {
+            val (username, password) = credentials(body)
+            accounts.login(username, password)
+        }
     }
 
     /** Гостевой вход для клиентов без аккаунта — например, запущенных из Gradle. */
@@ -46,12 +50,15 @@ class AuthController(private val accounts: Accounts) {
 
     @PostMapping(path = [GameApi.LOGOUT])
     fun logout(@RequestHeader(name = "Authorization", required = false) authorization: String?): ResponseEntity<String> {
-        GameApi.bearerToken(authorization)?.let(accounts::revoke)
+        GameApi.bearerToken(authorization)?.let { token ->
+            accounts.revoke(token) { world.evictSession(token) }
+        }
         return ResponseEntity.ok().contentType(TEXT).body("OK")
     }
 
     private fun credentials(body: String): Pair<String, String> {
-        val values = KeyValues.decode(body)
+        val values = KeyValues.decodeCredentials(body)
+            ?: throw Accounts.Rejected(HttpStatus.BAD_REQUEST.value(), "Invalid credentials body")
         val username = values["username"] ?: throw Accounts.Rejected(HttpStatus.BAD_REQUEST.value(), "Username is required")
         val password = values["password"] ?: throw Accounts.Rejected(HttpStatus.BAD_REQUEST.value(), "Password is required")
         return username to password

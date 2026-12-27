@@ -3,6 +3,7 @@ package game.client
 import game.shared.GameApi
 import game.shared.GameProtocol
 import game.shared.WorldSnapshot
+import game.shared.ShopEntry
 import game.shared.Wardrobe
 import java.net.URI
 import java.net.http.HttpClient
@@ -39,7 +40,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     private fun flushWardrobe() {
         val request = clothing.get() ?: return
         try {
-            snapshot = GameProtocol.parseSnapshot(post("DRESS $selfId ${request.value.code}"))
+            snapshot = readFrame(post("DRESS $selfId ${request.value.code}"))
         } catch (error: GameResponseException) {
             if (error.status != 400) throw error
             notice.set("Сервер отклонил смену одежды")
@@ -67,6 +68,16 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         sessionToken = null
     }
 
+    private data class CombatAck(val stream: String, val eventId: Long)
+    @Volatile private var acknowledgedCombat: CombatAck? = null
+    private var shopCatalog = emptyList<ShopEntry>()
+
+    fun acknowledgeCombat(stream: String?, eventId: Long) {
+        if (stream != null && snapshot.combatStream == stream) acknowledgedCombat = CombatAck(stream, eventId)
+    }
+
+    private fun readFrame(body: String): WorldSnapshot = GameProtocol.parseSnapshot(body).copy(shop = shopCatalog)
+
     @Volatile
     lateinit var snapshot: WorldSnapshot
 
@@ -74,13 +85,14 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun join(playerId: Long = 0): WorldSnapshot {
         val joined = GameProtocol.parseSnapshot(post(GameProtocol.joinRequest(playerId)))
         selfId = joined.selfId
+        shopCatalog = joined.shop
         snapshot = joined
         return joined
     }
 
     fun move(forward: Int, strafe: Int, turn: Int): WorldSnapshot {
         val body = post(GameProtocol.moveRequest(selfId, forward, strafe, turn))
-        return GameProtocol.parseSnapshot(body).also { snapshot = it }
+        return readFrame(body).also { snapshot = it }
     }
 
     fun reportPose(
@@ -91,7 +103,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         val body = post(GameProtocol.poseRequest(
             selfId, x, y, z, yaw, respawnCount, blocking, sprinting, crouching, galloping,
         ))
-        return GameProtocol.parseSnapshot(body).also { snapshot = it }
+        return readFrame(body).also { snapshot = it }
     }
 
     /** Запоминает положение для следующей отправки; сам вызов сети не трогает. */
@@ -183,12 +195,15 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun offer(request: String, successNote: String, failureNote: String, retryable: Boolean = false): Boolean =
         actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable))
 
+    fun offerInventoryTrade(request: String, successNote: String, failureNote: String): Boolean =
+        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable = true, tradeKey = newRequestKey()))
+
     fun pollNotice(): String? = notice.getAndSet(null)
 
     private inline fun trade(what: String, request: () -> String): Boolean = synchronized(exchangeLock) {
         try {
             flushPose()
-            snapshot = GameProtocol.parseSnapshot(post(request()))
+            snapshot = readFrame(post(request()))
             true
         } catch (e: Exception) {
             System.err.println("$what failed: ${e.message}")
@@ -275,16 +290,20 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         while (true) {
             val action = inflight ?: actions.poll() ?: return
             val own = snapshot.players.first { it.id == selfId }
-            if (own.isDead || action.respawnCount != own.respawnCount) {
+            if (inflight == null && (own.isDead || action.respawnCount != own.respawnCount)) {
                 inflight = null
                 continue
             }
             if (action.retryable) inflight = action
             try {
-                snapshot = GameProtocol.parseSnapshot(post(action.request))
+                snapshot = readFrame(post(action.request, action.tradeKey))
                 inflight = null
                 if (action.successNote != null) notice.set(action.successNote)
             } catch (error: GameResponseException) {
+                if (error.status == 503 && action.retryable) {
+                    notice.set("Сделка ещё обрабатывается")
+                    return
+                }
                 if (error.status != 400) throw error
                 inflight = null
                 action.failureNote?.let(notice::set)
@@ -293,7 +312,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     private fun refreshSnapshot() {
-        snapshot = GameProtocol.parseSnapshot(post(GameProtocol.snapshotRequest(selfId)))
+        snapshot = readFrame(post(GameProtocol.snapshotRequest(selfId)))
     }
 
     private fun leave() {
@@ -323,12 +342,17 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         }
     }
 
-    private fun post(message: String): String {
+    private fun post(message: String, tradeKey: String? = null): String {
         val builder = HttpRequest.newBuilder(endpoint)
-            .timeout(Duration.ofSeconds(5))
+            .timeout(Duration.ofSeconds(if (tradeKey == null) 5 else 8))
             .header("Authorization", GameApi.authorization(token))
             .header("Content-Type", "text/plain; charset=UTF-8")
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
+        if (!message.startsWith("JOIN")) acknowledgedCombat?.let {
+            builder.header(GameProtocol.COMBAT_ACK_HEADER, it.eventId.toString())
+            builder.header(GameProtocol.COMBAT_STREAM_HEADER, it.stream)
+        }
+        tradeKey?.let { builder.header(GameProtocol.TRADE_KEY_HEADER, it) }
         sessionToken?.let { builder.header(GameProtocol.SESSION_HEADER, it) }
         val request = builder.POST(HttpRequest.BodyPublishers.ofString(message)).build()
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
@@ -370,5 +394,6 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         val successNote: String? = null,
         val failureNote: String? = null,
         val retryable: Boolean = false,
+        val tradeKey: String? = null,
     )
 }

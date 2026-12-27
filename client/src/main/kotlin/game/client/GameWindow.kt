@@ -1,6 +1,6 @@
 package game.client
 
-import game.shared.ChestSnapshot
+import game.shared.CreepCamp
 import game.shared.HorseRules
 import game.shared.HorseSpawn
 import game.shared.GameItems
@@ -9,12 +9,8 @@ import game.shared.Leveling
 import game.shared.Weapon
 import game.shared.Flintlock
 import game.shared.ShotPoint
-import game.shared.ShotTarget
-import game.shared.BanditArms
 import game.shared.ShopEntry
 import game.shared.AdventureSnapshot
-import game.shared.AdventureState
-import game.shared.CombatEvent
 import game.shared.CombatKind
 import game.shared.FirstQuest
 import game.shared.BellQuest
@@ -23,11 +19,8 @@ import game.shared.Laboratory
 import game.shared.Attribute
 import game.shared.CharacterProgress
 import game.shared.SkillBook
-import game.shared.SwordGuard
 import game.shared.Skill
-import game.shared.Terrain
 import game.shared.Stable
-import game.shared.CreepCamp
 import game.shared.WorldCollision
 import game.shared.WorldSnapshot
 import game.shared.WorldRules
@@ -35,10 +28,7 @@ import game.shared.CombatRules
 import game.shared.CombatStance
 import game.shared.StanceRules
 import game.shared.WoundRules
-import game.shared.Wounds
 import game.shared.Durability
-import game.shared.StealthRules
-import game.shared.AdventureRules
 import game.shared.SkyCycle
 import game.shared.SkyState
 import game.shared.WeatherCycle
@@ -53,7 +43,6 @@ import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.GL11.*
 import org.lwjgl.system.MemoryStack
 import java.net.URI
-import kotlin.math.cos
 import kotlin.math.sin
 
 internal fun drawActors(
@@ -75,7 +64,7 @@ internal fun drawActors(
 }
 
 class GameWindow(
-    private val link: ServerLink?,
+    link: ServerLink?,
     private val mainMenu: Boolean = false,
     private val graphics: GraphicsOptions = GraphicsOptions(),
     private val imageServer: URI = URI.create("http://127.0.0.1:8080/game"),
@@ -86,7 +75,6 @@ class GameWindow(
     private companion object {
         const val OFFLINE_NOTICE = "Без сервера: прогресс не сохраняется"
         const val OFFLINE_NOTICE_SECONDS = 8f
-        const val MISFIRE_NOTICE = "Осечка! Пистолет разряжен — нажми R, чтобы перезарядить."
         val FIELD_OF_VIEW = Math.toRadians(65.0).toFloat()
         init { AtmosphereDebug.configureFromProperties() }
     }
@@ -96,92 +84,50 @@ class GameWindow(
     private var input = PlayerInput()
     private val interactables = mutableListOf<InteractableObject>()
     private val horses = StableHorses()
-    private val entities = mutableListOf<CombatEntity>()
+    private val entities get() = offline.entities
     private var displayMessage: String? = null
     private var messageTimer = 0f
     private var detentionFade = 0f
     private var detentionFine = 0
     private var surrenderGold: Int? = null
     private var isCrouching = false
-    private var lastServerSnapshot: WorldSnapshot? = null
-    private val remotePlayers = mutableMapOf<Long, Player>()
-    private val serverCreeps = mutableMapOf<Long, CombatEntity>()
-    private val serverChests = mutableMapOf<Long, ChestView>()
-
-    private class ChestView(saved: ChestSnapshot) :
-        InteractableObject(
-            Vector3f(saved.x, saved.y, saved.z),
-            WorldCollision.CHEST.width,
-            WorldCollision.CHEST.height,
-            WorldCollision.CHEST.depth,
-            WorldCollision.CHEST.name,
-        ) {
-        val id = saved.id
-
-        override fun draw(playerPos: Vector3f) {
-            glPushMatrix()
-            glTranslatef(position.x, position.y, position.z)
-            ObjModels.draw(ObjModels.Asset.CHEST)
-            glTranslatef(0f, 0.44f, -0.38f)
-            if (interacted) glRotatef(-66f, 1f, 0f, 0f)
-            ObjModels.draw(ObjModels.Asset.CHEST_LID)
-            glPopMatrix()
-        }
-    }
+    private val lastServerSnapshot get() = worldView.frame
+    private val remotePlayers get() = worldView.remotePlayers
+    private val serverCreeps get() = worldView.creeps
+    private val serverChests get() = worldView.chests
 
     // Лавка и монеты в одиночной игре
     private val merchant = Merchant()
-    private val goldDrops = mutableListOf<GoldDrop>()
+    private val goldDrops get() = offline.goldDrops
     private var windowHandle = 0L
     private val scenePass = ScenePass()
     private val terrain = TerrainChunks()
     private val worldMap = WorldMap()
-    private val offlineAdventure = AdventureState()
     private val battleFeedback = BattleFeedback()
     private val stepCadence = StepCadence()
     private var latestCombat = 0L
-    private var offlineRespawn = 0
-    private val offlineGuard = SwordGuard()
-    private var combatNanos = 0L
-    private var counterTime = 0f
-    private data class LocalShot(
-        val projectile: Flintlock.Projectile, val hostile: Boolean, val damageFactor: Float = 1f,
-    )
-    private val localShots = mutableListOf<LocalShot>()
-    private var localLoaded = true
-    private var localAmmo = 0
-    private var localReload = 0f
-    private var offlineSwordDurability = Durability.MAX
-    private var offlinePistolDurability = Durability.MAX
     private val offlineShop = listOf(ShopEntry(0, GameItems.PISTOL_AMMO, "Пуля для пистолета", Flintlock.AMMO_PRICE))
     private val shopCatalog get() = link?.snapshot?.shop ?: offlineShop
-    private val loaded get() = selfSnapshot?.pistolLoaded ?: localLoaded
-    private val reloadLeft get() = selfSnapshot?.reloadSeconds ?: localReload
+    private val loaded get() = selfSnapshot?.pistolLoaded ?: offline.localLoaded
+    private val reloadLeft get() = selfSnapshot?.reloadSeconds ?: offline.localReload
     private val spareRounds: Int
         get() {
-            val frame = lastServerSnapshot ?: return localAmmo
+            val frame = lastServerSnapshot ?: return offline.localAmmo
             val ammoId = frame.shop.firstOrNull { it.type == GameItems.PISTOL_AMMO }?.itemId
             return frame.inventory.count { it.itemId == ammoId }
         }
-    private var offlineProgress = CharacterProgress.START
-    private var offlineWounds = Wounds.NONE
-    private var offlineBleedCarry = 0f
     private var awaitingBandage = false
     private val characterProgress
-        get() = if (link == null) offlineProgress else lastServerSnapshot?.progress
+        get() = session.route({ lastServerSnapshot?.progress }, { offlineProgress })
     private val progressSounds = ProgressSoundTracker()
     private val adventure: AdventureSnapshot?
-        get() = if (link == null) offlineAdventure.snapshot() else lastServerSnapshot?.adventure
+        get() = session.route({ lastServerSnapshot?.adventure }, { offlineAdventure.snapshot() })
     private val churchDoors = ChurchDoors()
-    private var localBell = 0
-    private var localLaboratory = Laboratory.UNSTARTED
-    private val selfSnapshot get() = lastServerSnapshot?.let { frame ->
-        frame.players.firstOrNull { it.id == frame.selfId }
-    }
-    private val swordDurability get() = selfSnapshot?.swordDurability ?: offlineSwordDurability
-    private val pistolDurability get() = selfSnapshot?.pistolDurability ?: offlinePistolDurability
-    private val bellStage get() = selfSnapshot?.bellQuest ?: localBell
-    private val labStage get() = selfSnapshot?.laboratory ?: localLaboratory
+    private val selfSnapshot get() = worldView.self
+    private val swordDurability get() = selfSnapshot?.swordDurability ?: offline.offlineSwordDurability
+    private val pistolDurability get() = selfSnapshot?.pistolDurability ?: offline.offlinePistolDurability
+    private val bellStage get() = selfSnapshot?.bellQuest ?: offline.localBell
+    private val labStage get() = selfSnapshot?.laboratory ?: offline.localLaboratory
 
     private fun QuestInteraction.inReach() = near(player.position.x, player.position.y, player.position.z)
 
@@ -204,20 +150,13 @@ class GameWindow(
         }
         val guardianDefeated = target == Laboratory.Station.SAMPLE && entities.any { it.guardian && it.isDead }
         val change = target.advance(stage, guardianDefeated)
-        if (link != null) {
-            if (target is Laboratory.Station || change != null) link.interact(target.id, player.respawnCount)
-            if (target is BellQuest.Target && change != null) return
-        } else if (change != null) {
-            player.gold += if (target is Laboratory.Station) target.payout(change, offlineProgress) else change.gold
-            when (target) {
-                is BellQuest.Target -> localBell = change.stage
-                is Laboratory.Station -> {
-                    localLaboratory = change.stage
-                    offlineProgress = target.practice(offlineProgress, change.stage)
-                }
-            }
-            if (change.xp > 0) player.gainXp(change.xp)
-        }
+        session.route<Unit>(
+            online = {
+                if (target is Laboratory.Station || change != null) interact(target.id, player.respawnCount)
+                if (target is BellQuest.Target && change != null) return
+            },
+            local = { if (change != null) applyQuest(target, change) },
+        )
         val message = when (target) {
             is BellQuest.Target -> if (stage == BellQuest.DONE) "Матвей — Не всякий звон зовёт к молитве."
                 else BellQuest.message(bellStage)
@@ -229,6 +168,14 @@ class GameWindow(
     }
 
     private val residents = Residents()
+    private val worldView = WorldView(player, residents, horses)
+    private val session = ClientSession(link) {
+        OfflineSimulation(player, horses, battleFeedback, ::showNotice, onShot = { shot ->
+            residents.reactToShot(System.currentTimeMillis() / 1000.0, shot.x, shot.y, shot.z)
+        })
+    }
+    private val offline get() = session.offline
+    private val link = session.connection
     private fun nearbyCitizen() = if (nearbyStation() == null &&
         !GameItems.isNearMerchant(player.position.x,player.position.z))
         residents.nearest(player.position) else null
@@ -324,7 +271,7 @@ class GameWindow(
             )
 
             if (link == null) {
-                spawnCreeps()
+                offline.spawnCreeps()
                 // Без сервера прогресс не сохраняется — игрок должен узнать это сразу, а не по заголовку
                 displayMessage = OFFLINE_NOTICE
                 messageTimer = OFFLINE_NOTICE_SECONDS
@@ -341,7 +288,7 @@ class GameWindow(
 
             val controls = overlayMenu.controls
             val bindings = controls.bindings
-            fun attack(action: Int) {
+            fun attackInput(action: Int) {
                 if (action == GLFW_RELEASE) attacking = false
                 if (action == GLFW_PRESS && !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
                     attackPressed = true
@@ -358,7 +305,7 @@ class GameWindow(
                 val key = if (physical == GLFW_KEY_ESCAPE) physical else bindings.action(physical)
                     ?: return@glfwSetKeyCallback
                 if (key == ATTACK) {
-                    attack(action)
+                    attackInput(action)
                     return@glfwSetKeyCallback
                 }
                 if (key == GLFW_KEY_F6 && action == GLFW_PRESS) {
@@ -421,15 +368,7 @@ class GameWindow(
                                 openUi(UiMode.SHOP)
                             }
                             nearbyCitizen() != null -> nearbyCitizen()?.let { showNotice(it.reply()) }
-                            link != null -> nearbyChest()?.let { link.interact(it.id, player.respawnCount) }
-                            else -> {
-                                val nearby = player.getNearbyInteractable(interactables)
-                                if (nearby != null) {
-                                    nearby.interact()
-                                    displayMessage = "Взаимодействие с: ${nearby.name}"
-                                    messageTimer = 3f
-                                }
-                            }
+                            else -> interactWithNearbyObject()
                         }
                         GLFW_KEY_I -> when {
                             action != GLFW_PRESS || player.isDead -> Unit
@@ -504,7 +443,7 @@ class GameWindow(
                 if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && uiMode == UiMode.INVENTORY) {
                     if (isOverlayOpen) dressing.cancel() else dressing.release(cursorX,cursorY)
                 }
-                if (bindings.action(physical) == ATTACK) attack(action)
+                if (bindings.action(physical) == ATTACK) attackInput(action)
                 if (mapOpen) {
                     if (button == GLFW_MOUSE_BUTTON_LEFT) mapDragging = action == GLFW_PRESS
                     return@glfwSetMouseButtonCallback
@@ -602,7 +541,7 @@ class GameWindow(
                         player.spendAttackStamina(characterProgress?.skillLevel(Skill.ONE_HANDED) ?: 0)
                     }
                     if (player.combo.advance(dt, held, paySwing)) {
-                        if (link == null) attackOffline() else link.attack(player.respawnCount)
+                        session.route({ this.attack(player.respawnCount) }, { attack() })
                     }
                     if (player.combo.consumeSwingSound()) GameAudio.play("swing_sword.wav", 0.55f)
                     if (attackPressed || (held && player.attackCooldown == 0f)) player.combo.press(paySwing)
@@ -667,12 +606,11 @@ class GameWindow(
                     }
                 }
                 if (!mainMenu) {
-                    val armed = (remotePlayers.values + player)
-                        .filter { !it.isDead && it.weapon != Weapon.HOLSTERED }
-                        .map { it.position }
+                    val armed = if (!session.isOnline && !player.isDead && player.weapon != Weapon.HOLSTERED)
+                        listOf(player.position) else emptyList()
                     residents.update(System.currentTimeMillis()/1000.0, player.position.takeIf { soundActive }, armed)
                 }
-                if (soundActive && link == null) residents.reactToWeapon(System.currentTimeMillis()/1000.0,player.position,player.weapon != Weapon.HOLSTERED)
+                if (soundActive && !session.isOnline) residents.reactToWeapon(System.currentTimeMillis()/1000.0,player.position,player.weapon != Weapon.HOLSTERED)
                 GameAudio.setMix(GameAudio.Mix(active = soundActive,
                     walking = recordedWalking, quiet = player.isCrouching, exhausted = player.exhausted,
                     night = 1f-daylight(), leaves = if (nearTrees) 1f else 0f,
@@ -691,34 +629,7 @@ class GameWindow(
                     )
                 }
 
-                if (link == null && !isOverlayOpen) {
-                    if (offlineRespawn != player.respawnCount) {
-                        counterTime = 0f
-                        localReload = 0f
-                        player.pistolReloading = false
-                        player.equip(Weapon.SWORD)
-                        player.resetStance()
-                        offlineRespawn = player.respawnCount
-                    }
-                    player.wounds = offlineWounds
-                    updateOfflineCombat(dt)
-                    if (player.isDead && player.ridingHorseId != 0L)
-                        horses.dismountLocal(player, placeAtSide = false)
-                    val bleedingBefore = offlineWounds
-                    offlineWounds = WoundRules.tick(offlineWounds, dt, offlineProgress)
-                    player.wounds = offlineWounds
-                    if (!player.isDead) {
-                        WoundRules.notice(bleedingBefore, offlineWounds)?.let { showNotice(it, 4f) }
-                    }
-                    if (!player.isDead && bleedingBefore.bleeding) {
-                        val drained = WoundRules.drain(bleedingBefore, dt, offlineBleedCarry)
-                        offlineBleedCarry = drained.second
-                        if (drained.first > 0) {
-                            player.hp = maxOf(0, player.hp - drained.first)
-                            hurtOfflinePlayer(0)
-                        }
-                    }
-                }
+                if (!isOverlayOpen) session.advanceOffline(dt)
                 if (!isOverlayOpen) battleFeedback.update(dt)
 
                 // FPS в заголовке
@@ -753,7 +664,7 @@ class GameWindow(
                     glfwGetFramebufferSize(window, width, height)
                     if (width[0] > 0 && height[0] > 0) {
                         glViewport(0, 0, width[0], height[0])
-                        if (!mapOpen) scenePass.begin(width[0], height[0], skyState().daylight, AtmosphereDebug.weather(worldMillis()).rainAmount, RenderQuality.current.sceneScale)
+                        if (!mapOpen) scenePass.begin(width[0], height[0], skyState().daylight, AtmosphereDebug.weather(worldView.worldMillis()).rainAmount, RenderQuality.current.sceneScale)
                         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
 
                         val matrix = stack.mallocFloat(16)
@@ -834,51 +745,19 @@ class GameWindow(
 
     private fun raiseAttribute(attribute: Attribute, target: Int) {
         if (player.isDead) return
-        if (link != null) {
-            val queued = link.offer(GameProtocol.raiseAttributeRequest(link.selfId, attribute, target),
-                "${attribute.title} • $target / ${CharacterProgress.MAX_ATTRIBUTE}",
-                "Повышение атрибута недоступно", retryable = true)
-            if (!queued) showNotice("Не удалось отправить запрос")
-        } else {
-            offlineProgress.raise(attribute, player.level, target)?.let { offlineProgress = it }
-        }
+        session.route<Unit>(
+            online = {
+                val queued = offer(GameProtocol.raiseAttributeRequest(selfId, attribute, target),
+                    "${attribute.title} • $target / ${CharacterProgress.MAX_ATTRIBUTE}",
+                    "Повышение атрибута недоступно", retryable = true)
+                if (!queued) showNotice("Не удалось отправить запрос")
+            },
+            local = { raiseAttribute(attribute, target) },
+        )
     }
 
     private fun talkToMerchant() {
-        if (link != null) {
-            link.interact(GameItems.MERCHANT_ID, player.respawnCount)
-            return
-        }
-        val talk = AdventureRules.talkToMerchant(offlineAdventure, offlineProgress)
-        offlineProgress = talk.progress
-        if (talk.completed) {
-            player.gold += talk.gold
-            player.gainXp(talk.xp)
-            showNotice("Задание выполнено: ${FirstQuest.title}")
-            GameAudio.play(SynthSfx.QUEST_COMPLETED, 0.7f)
-        } else if (talk.accepted) {
-            showNotice("Получено задание: ${FirstQuest.title}")
-            GameAudio.play(SynthSfx.QUEST_ACCEPTED, 0.65f)
-        }
-    }
-
-    private fun onOfflineKill(entity: CombatEntity, skill: Skill = Skill.ONE_HANDED) {
-        val kill = AdventureRules.afterCreepKill(
-            offlineAdventure, offlineProgress, localLaboratory, entity.bandit, entity.guardian, skill,
-        )
-        offlineProgress = kill.progress
-        localLaboratory = kill.laboratory
-        if (kill.unlockedCabinet) showNotice(Laboratory.journal(localLaboratory))
-        entity.lootGold = kill.gold
-        entity.looted = false
-    }
-
-    private fun recordLocal(
-        kind: CombatKind, amount: Int, x: Float = player.position.x, y: Float = player.position.y + 1.5f,
-        z: Float = player.position.z,
-    ) {
-        battleFeedback.record(CombatEvent(++latestCombat, kind, amount, x, y, z,
-            player.position.x, player.position.y + 0.95f, player.position.z), player.position)
+        session.route({ interact(GameItems.MERCHANT_ID, player.respawnCount) }, { talkToMerchant() })
     }
 
     private fun surrenderToGuard(): Boolean {
@@ -896,24 +775,29 @@ class GameWindow(
         return true
     }
 
-    private fun lootNearbyCorpse(): Boolean {
-        val range = WorldRules.INTERACTION_RANGE
-        if (link != null) {
-            val corpse = link.snapshot.entities.filter { it.isDead &&
+    private fun lootNearbyCorpse(): Boolean = session.route(
+        online = {
+            val range = WorldRules.INTERACTION_RANGE
+            val corpse = snapshot.entities.filter { it.isDead &&
                 it.type in listOf(WorldRules.CREEP_TYPE, Flintlock.BANDIT_TYPE) }
-                .minByOrNull { player.position.distanceSquared(it.x,it.y,it.z) } ?: return false
-            if (player.position.distanceSquared(corpse.x,corpse.y,corpse.z) > range*range) return false
-            link.interact(corpse.id,player.respawnCount)
-        } else {
-            val corpse = entities.filter { it.isDead && !it.looted }
-                .minByOrNull { player.position.distanceSquared(it.position) } ?: return false
-            if (player.position.distanceSquared(corpse.position) > range*range) return false
-            player.gold += corpse.lootGold
-            if (corpse.bandit) localAmmo++
-            corpse.looted = true
-            showNotice("Найдено золото — ${corpse.lootGold}" + if (corpse.bandit) " · пуля" else "")
-        }
-        return true
+                .minByOrNull { player.position.distanceSquared(it.x, it.y, it.z) } ?: return false
+            if (player.position.distanceSquared(corpse.x, corpse.y, corpse.z) > range * range) return false
+            interact(corpse.id, player.respawnCount)
+            true
+        },
+        local = { lootNearbyCorpse() },
+    )
+
+    private fun interactWithNearbyObject() {
+        session.route<Unit>(
+            online = { nearbyChest()?.let { interact(it.id, player.respawnCount) } },
+            local = {
+                player.getNearbyInteractable(interactables)?.let {
+                    it.interact()
+                    showNotice("Взаимодействие с: ${it.name}")
+                }
+            },
+        )
     }
 
     private fun showNotice(text: String, duration: Float = 3f) {
@@ -925,79 +809,22 @@ class GameWindow(
         if (player.isDead || player.ridingHorseId != 0L) null else horses.nearestMountable(player.position)
 
     private fun mountRider(horse: StableHorses.View) {
-        if (link != null) {
-            link.ride(horse.id)
-            return
-        }
-        horses.mountLocal(horse, player)
-        isCrouching = false
-        player.isCrouching = false
-        showNotice("Вы в седле: ${horse.name}. W — вперёд, A/D — поворот, Shift — галоп, Пробел — прыжок.", 4.5f)
+        session.route<Unit>(
+            online = { ride(horse.id) },
+            local = {
+                horses.mountLocal(horse, player)
+                isCrouching = false
+                player.isCrouching = false
+                showNotice("Вы в седле: ${horse.name}. W — вперёд, A/D — поворот, Shift — галоп, Пробел — прыжок.", 4.5f)
+            },
+        )
     }
 
     private fun dismountRider() {
-        if (link != null) {
-            link.ride(0L)
-            return
-        }
-        val horse = horses.dismountLocal(player)
-        if (horse != null) showNotice("Вы спешились: ${horse.name}", 2f)
-    }
-
-    /**
-     * Множитель скрытой атаки для цели в одиночной игре или null, если удар
-     * не скрытый. Условия те же, что на сервере: враг ещё не заметил героя,
-     * герой за его спиной, смотрит на него и между ними нет стены.
-     */
-    private fun offlineBackstabMultiplier(entity: CombatEntity): Float? {
-        if (entity.isDead || !entity.isUnaware()) return null
-        val dx = player.position.x - entity.position.x
-        val dz = player.position.z - entity.position.z
-        // Логическое направление взгляда крипа в одиночной игре — (sin yaw, cos yaw).
-        if (!StealthRules.inBackArc(sin(entity.yaw), cos(entity.yaw), dx, dz)) return null
-        if (!WorldRules.facingAttack(player.yaw, -dx, -dz)) return null
-        if (!Flintlock.bladeClear(player.feet(), entity.feet())) return null
-        return StealthRules.backstabMultiplier(
-            offlineProgress.attribute(Attribute.DEXTERITY), offlineProgress.skillLevel(Skill.STEALTH),
+        session.route<Unit>(
+            online = { ride(0L) },
+            local = { horses.dismountLocal(player)?.let { showNotice("Вы спешились: ${it.name}", 2f) } },
         )
-    }
-
-    private fun attackOffline() {
-        if (Durability.isBroken(offlineSwordDurability)) {
-            showNotice("Клинок сломан — нужен ремонт у мастера")
-            return
-        }
-        if (!WoundRules.swordHits(player.wounds, kotlin.random.Random.nextFloat())) {
-            // Замах рядом с врагом выдаёт героя, даже если раненый клинок сорвался.
-            for (entity in entities) {
-                if (entity.isDead) continue
-                val dx = entity.position.x - player.position.x
-                val dz = entity.position.z - player.position.z
-                if (dx * dx + dz * dz <= Player.ATTACK_RANGE * Player.ATTACK_RANGE) entity.alert(player.position)
-            }
-            player.pulseWoundedArm()
-            showNotice("Удар сорвался: раненая рука не слушается")
-            return
-        }
-        val kind = CombatRules.swordHit(offlineProgress, counterTime > 0f)
-        val surprised = entities.filter { !it.isDead && offlineBackstabMultiplier(it) != null }.toSet()
-        val hits = player.attack(
-            entities, kind, offlineProgress.meleeDamageBonus(),
-            backstab = ::offlineBackstabMultiplier,
-            weaponFactor = Durability.factor(offlineSwordDurability),
-        )
-        if (hits.isNotEmpty()) {
-            counterTime = 0f
-            offlineSwordDurability = Durability.wear(offlineSwordDurability, Durability.SWORD_HIT_WEAR)
-        }
-        for ((entity, damage) in hits) {
-            val hitKind = if (entity in surprised) CombatKind.BACKSTAB else kind
-            val target = entity.position
-            recordLocal(hitKind, damage, target.x, target.y + 0.85f, target.z)
-            // Жертва реагирует сразу: разворачивается к обидчику и запоминает его.
-            entity.alert(player.position)
-            if (entity.isDead) onOfflineKill(entity)
-        }
     }
 
     private fun selectWeapon(weapon: Weapon) {
@@ -1005,19 +832,12 @@ class GameWindow(
             showNotice("В седле оружие остаётся в ножнах", 1.8f)
             return
         }
-        if (link != null && !link.snapshot.supportsWeapons) {
+        if (link?.snapshot?.supportsWeapons == false) {
             showNotice("Сервер не поддерживает смену оружия. Обновите сервер.")
             return
         }
         if (player.weapon == weapon) showNotice(if (weapon == Weapon.SWORD) "Меч уже в руке" else "Пистолет уже в руке")
-        if (link != null) link.equipWeapon(weapon)
-        else if (player.weapon != weapon) {
-            GameAudio.weaponChange(player.weapon,weapon)
-            player.equip(weapon)
-            localReload = 0f
-            player.pistolReloading = false
-            counterTime = 0f
-        }
+        session.route({ equipWeapon(weapon) }, { equip(weapon) })
     }
 
     /**
@@ -1034,12 +854,13 @@ class GameWindow(
             showNotice("Стойка уже: ${stance.title}", 1.5f)
             return
         }
-        if (link != null) {
-            link.stance(player.respawnCount, stance)
-            return
-        }
-        if (player.switchStance(stance)) showNotice("Стойка: ${stance.title}", 1.8f)
-        else showNotice("На смену стойки пока не хватает сил", 1.8f)
+        session.route<Unit>(
+            online = { stance(player.respawnCount, stance) },
+            local = {
+                if (player.switchStance(stance)) showNotice("Стойка: ${stance.title}", 1.8f)
+                else showNotice("На смену стойки пока не хватает сил", 1.8f)
+            },
+        )
     }
 
     /**
@@ -1062,11 +883,7 @@ class GameWindow(
             return
         }
         GameAudio.play("reload_pistol.wav", 0.8f)
-        if (link != null) link.reloadPistol()
-        else {
-            localReload = Flintlock.reloadSeconds(offlineProgress.skillLevel(Skill.PISTOLS))
-            player.pistolReloading = true
-        }
+        session.route({ reloadPistol() }, { reloadPistol() })
     }
 
     private fun firePistol() {
@@ -1081,157 +898,14 @@ class GameWindow(
         }
         val target = Vector3f(player.position.x, player.eyeHeight() - 0.27f * player.crouchAmount, player.position.z)
         val pitch = camera.pistolPitch(player.feet(), target, player.yaw)
-        if (link != null) link.firePistol(pitch)
-        else {
-            localLoaded = false
-            val factor = Durability.factor(offlinePistolDurability)
-            val spreadFactor = Durability.spreadMultiplier(offlinePistolDurability)
-            offlinePistolDurability = Durability.wear(offlinePistolDurability, Durability.PISTOL_SHOT_WEAR)
-            val skill = offlineProgress.skillLevel(Skill.PISTOLS)
-            if (Flintlock.misfires(skill, kotlin.random.Random.nextFloat())) {
-                val origin = Flintlock.muzzle(player.feet())
-                recordLocal(CombatKind.MISFIRE, 0, origin.x, origin.y, origin.z)
-                player.misfireAnimation()
-                showNotice(MISFIRE_NOTICE, 3.5f)
-            } else {
-                val spread = WoundRules.pistolSpread(
-                    Flintlock.spread(offlineProgress.attribute(Attribute.DEXTERITY), skill),
-                    player.wounds,
-                ) * spreadFactor
-                makeLocalShot(player.feet(), player.yaw, pitch, spread, hostile = false, damageFactor = factor)
-                player.shotAnimation()
-            }
-        }
-    }
-
-    private fun makeLocalShot(
-        feet: ShotPoint, yaw: Float, pitch: Float, spread: Float, hostile: Boolean, damageFactor: Float = 1f,
-    ) {
-        val origin = Flintlock.muzzle(feet)
-        localShots += LocalShot(Flintlock.fire(origin, yaw, pitch, spread), hostile, damageFactor)
-        recordLocal(CombatKind.SHOT, 0, origin.x, origin.y, origin.z)
-        residents.reactToShot(System.currentTimeMillis()/1000.0,origin.x,origin.y,origin.z)
-    }
-
-    private fun advanceLocalShots(dt: Float) {
-        if (localShots.isEmpty()) return
-        val targets = entities.mapIndexedNotNull { index, entity ->
-            if (entity.isDead) null else ShotTarget(index.toLong(), entity.feet(),
-                if (entity.bandit) 0.31f else 0.35f, if (entity.bandit) 1.55f else 1.4f)
-        }
-        val playerTarget = if (player.isDead) emptyList() else listOf(ShotTarget(0, player.feet(), 0.31f, 1.5f))
-        val shots = localShots.iterator()
-        while (shots.hasNext()) {
-            val shot = shots.next()
-            val impact = shot.projectile.advance(dt, if (shot.hostile) playerTarget else targets) ?: continue
-            shots.remove()
-            val id = impact.targetId ?: continue
-            val damage = maxOf(1, (Flintlock.damage(impact.elapsed, shot.hostile) * shot.damageFactor).toInt())
-            if (shot.hostile) {
-                if (!player.isDead) hurtOfflinePlayer(player.takeDamage(damage))
-            } else {
-                val target = entities[id.toInt()]
-                if (target.isDead) continue
-                val dealt = minOf(StanceRules.outgoingDamage(damage, player.stance), target.hp)
-                target.hp -= dealt
-                recordLocal(CombatKind.SHOT_HIT, dealt, impact.point.x, impact.point.y, impact.point.z)
-                if (target.hp == 0) {
-                    target.isDead = true
-                    target.deathTime = 0f
-                    player.gainXp(CombatRules.CREEP_XP_REWARD)
-                    onOfflineKill(target, Skill.PISTOLS)
-                }
-            }
-        }
-    }
-
-    private fun hurtOfflinePlayer(taken: Int) {
-        if (taken > 0) recordLocal(CombatKind.HURT, taken)
-        if (taken > 0) {
-            val before = offlineWounds
-            offlineWounds = WoundRules.consider(
-                taken, offlineWounds, offlineProgress,
-                kotlin.random.Random.nextFloat(), kotlin.random.Random.nextFloat(),
-                kotlin.random.Random.nextFloat(), kotlin.random.Random.nextFloat(),
-                kotlin.random.Random.nextFloat(),
-            )
-            player.wounds = offlineWounds
-            WoundRules.notice(before, offlineWounds)?.let { showNotice(it, 4f) }
-        }
-        if (player.hp != 0) return
-        player.isDead = true
-        offlineWounds = Wounds.NONE
-        offlineBleedCarry = 0f
-        player.wounds = Wounds.NONE
-        counterTime = 0f
-        player.respawnTimer = Player.RESPAWN_TIME
-        localReload = 0f
-        player.pistolReloading = false
-    }
-
-    private fun updateOfflineCombat(dt: Float) {
-        combatNanos += (dt * 1e9).toLong()
-        val now = combatNanos
-        offlineGuard.update(player.blocking, now)
-        advanceLocalShots(dt)
-        if (localReload > 0f) {
-            localReload = (localReload - dt).coerceAtLeast(0f)
-            if (localReload == 0f) {
-                localAmmo--
-                localLoaded = true
-                player.pistolReloading = false
-            }
-        }
-        counterTime = (counterTime - dt).coerceAtLeast(0f)
-        for (entity in entities) {
-            entity.update(dt, player.position,
-                offlineProgress.detectionRange(player.wardrobe.detectionRange), player.isCrouching)
-            entity.position.x = entity.position.x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-            entity.position.z = entity.position.z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-            entity.position.y = Terrain.height(entity.position.x, entity.position.z)
-            if (entity.isDead) continue
-            val damage = if (entity.bandit) {
-                val action = entity.actArmed(
-                    dt, player, offlineProgress.detectionRange(player.wardrobe.detectionRange + CombatRules.BANDIT_DETECTION_BONUS), now,
-                    player.isCrouching,
-                )
-                if (action == BanditArms.Action.FIRE) {
-                    val origin = Flintlock.muzzle(entity.feet())
-                    val target = player.feet().let { it.copy(y = it.y + 1.05f) }
-                    makeLocalShot(
-                        entity.feet(), entity.yaw, Flintlock.pitch(origin, target), CombatRules.BANDIT_SHOT_SPREAD, hostile = true,
-                    )
-                }
-                if (action == BanditArms.Action.SWING) entity.tryAttack(player, now) else 0
-            } else if (!player.isDead) entity.tryAttack(player, now) else 0
-            if (damage > 0) {
-                val taken = player.takeDamage(damage) { reduced ->
-                    val blocked = if (player.blocking && !entity.guardian) offlineGuard.absorb(reduced, player.yaw,
-                        entity.position.x-player.position.x, entity.position.z-player.position.z, now, entity.windupAt,
-                        offlineProgress, player.stance) else 0
-                    if (blocked > 0) {
-                        offlineSwordDurability = Durability.wear(offlineSwordDurability, Durability.PARRY_WEAR)
-                        if (blocked == reduced) {
-                            if (CombatRules.canCounter(offlineProgress)) counterTime = CombatRules.COUNTER_SECONDS
-                            player.parryAnimation()
-                            entity.stagger()
-                            recordLocal(CombatKind.PARRY, reduced, y = player.position.y + 1.75f)
-                            return@takeDamage reduced
-                        }
-                        recordLocal(CombatKind.ABSORBED, blocked, y = player.position.y + 1.75f)
-                    }
-                    blocked
-                }
-                hurtOfflinePlayer(taken)
-            }
-        }
-        player.pickUpGold(goldDrops)
+        session.route({ firePistol(pitch) }, { firePistol(pitch) })
     }
 
     private fun applySnapshot(frame: WorldSnapshot) {
         if (frame === lastServerSnapshot) return
         if (frame.inventory != lastServerSnapshot?.inventory || frame.shop != lastServerSnapshot?.shop) belt.refresh(frame)
         if (lastServerSnapshot == null) latestCombat = frame.combat.lastOrNull()?.id ?: 0L
+        else if (lastServerSnapshot?.combatStream != frame.combatStream) latestCombat = 0L
         val previousStep = lastServerSnapshot?.adventure?.questStep
         val nextStep = frame.adventure?.questStep
         if (previousStep != null && nextStep != null && nextStep > previousStep) {
@@ -1253,7 +927,7 @@ class GameWindow(
                 if (previous != null && !previous.isDead && saved.isDead && saved.gold < previous.gold)
                     showNotice("Штраф стражи: ${previous.gold - saved.gold} золота", 5f)
                 if (lastServerSnapshot != null) GameAudio.weaponChange(player.weapon,saved.weapon)
-                if (lastServerSnapshot == null) player.initializeLocal(saved) else player.applyServerState(saved)
+                worldView.applyLocal(saved)
                 if (previous != null && previous.ridingHorseId != saved.ridingHorseId) {
                     if (saved.ridingHorseId != 0L) {
                         val horseName = HorseRules.spawn(saved.ridingHorseId)?.name ?: "лошадь"
@@ -1273,17 +947,9 @@ class GameWindow(
                 }
                 link?.pendingWardrobe?.let { player.wardrobe = it }
                 if (player.isDead && uiMode != UiMode.NONE) closeUi()
-            } else {
-                remotePlayers.getOrPut(saved.id, ::Player).adopt(saved)
             }
         }
-        remotePlayers.keys.retainAll(frame.players.map { it.id }.toSet())
-        residents.applyGuards(frame.entities.filter { it.type == WorldRules.CITY_GUARD_TYPE })
-        residents.applyCivilians(frame.entities.filter { it.type == WorldRules.TOWN_RESIDENT_TYPE })
-
-        val creeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE || it.type == Flintlock.BANDIT_TYPE }
-        for (saved in creeps) serverCreeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)
-        serverCreeps.keys.retainAll(creeps.map { it.id }.toSet())
+        worldView.applyActors(frame)
 
         for (event in frame.combat) {
             if (event.id > latestCombat) {
@@ -1296,7 +962,7 @@ class GameWindow(
                     serverCreeps[event.attackerId]?.stagger()
                 }
                 if (event.kind == CombatKind.SHOT) {
-                    residents.reactToShot(System.currentTimeMillis()/1000.0,event.x,event.y,event.z)
+                    residents.reactToShot(System.currentTimeMillis() / 1000.0, event.x, event.y, event.z)
                     val at = ShotPoint(event.x, event.y, event.z)
                     (remotePlayers.values + player).minByOrNull { Flintlock.muzzle(it.feet()).distanceSquared(at) }
                         ?.takeIf { it.weapon == Weapon.PISTOL && Flintlock.muzzle(it.feet()).distanceSquared(at) < 0.35f * 0.35f }
@@ -1322,17 +988,11 @@ class GameWindow(
                 latestCombat = event.id
             }
         }
-        for (saved in frame.chests) {
-            val chest = serverChests.getOrPut(saved.id) { ChestView(saved) }
-            if (saved.isOpen && !chest.interacted) chest.interact()
-        }
-        serverChests.keys.retainAll(frame.chests.map { it.id }.toSet())
+        link?.acknowledgeCombat(frame.combatStream, latestCombat)
         val beforeLab = labStage
         val beforeBell = bellStage
         val joined = lastServerSnapshot != null
-        frame.worldTimeMillis?.let { worldTime = it; worldTimeReceived = System.nanoTime() }
-        horses.applySnapshot(frame.horses, frame.selfId)
-        lastServerSnapshot = frame
+        worldView.finishFrame(frame)
         if (joined && beforeBell != bellStage) showNotice(BellQuest.message(bellStage))
         if (beforeLab != labStage) showNotice(Laboratory.journal(labStage))
     }
@@ -1348,19 +1008,15 @@ class GameWindow(
         }
     }
 
-    private var worldTime = System.currentTimeMillis()
-    private var worldTimeReceived = System.nanoTime()
-    private fun worldMillis(): Long = AtmosphereDebug.time(
-        worldTime + (System.nanoTime() - worldTimeReceived) / 1_000_000)
-    private fun skyState(): SkyState = SkyCycle.state(worldMillis())
+    private fun skyState(): SkyState = SkyCycle.state(worldView.worldMillis())
     private fun daylight(): Float = skyState().daylight
 
     private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f) {
         val time = glfwGetTime().toFloat()
         val sky = skyState()
-        val weather = AtmosphereDebug.weather(worldMillis())
-        val wind = WindCycle.state(worldMillis(), weather)
-        val wetness = WetnessCycle.state(worldMillis())
+        val weather = AtmosphereDebug.weather(worldView.worldMillis())
+        val wind = WindCycle.state(worldView.worldMillis(), weather)
+        val wetness = WetnessCycle.state(worldView.worldMillis())
         val shadowCharacters = ArrayList<DynamicShadows.Character>()
         fun addShadow(x: Float, y: Float, z: Float, radius: Float, height: Float) {
             shadowCharacters += DynamicShadows.Character(x, y, z, radius, height)
@@ -1406,7 +1062,7 @@ class GameWindow(
         horses.drawFree(viewProjection)
         drawActors(terrain, time, cameraPos, player, remotePlayers.values, entities, serverCreeps.values,
             sky = sky, weather = weather, wind = wind)
-        val shots = lastServerSnapshot?.projectiles ?: localShots.map { it.projectile.view() }
+        val shots = lastServerSnapshot?.projectiles ?: offline.projectiles()
         glColor3f(0.91f, 0.72f, 0.39f)
         glBegin(GL_LINES)
         for ((previous, point) in shots) {
@@ -1751,22 +1407,23 @@ class GameWindow(
             showNotice("Не хватает золота", 2f)
             return
         }
-        val server = link
-        if (server == null) {
-            player.gold -= entry.price
-            localAmmo++
-            showNotice("Куплена пуля")
-            return
-        }
-        val queued = server.offerBuy(entry.itemId, "Куплено: ${entry.name}", "Покупка не удалась")
-        if (!queued) showNotice("Покупка не удалась", 2f)
+        session.route<Unit>(
+            online = {
+                val queued = offerBuy(entry.itemId, "Куплено: ${entry.name}", "Покупка не удалась")
+                if (!queued) showNotice("Покупка не удалась", 2f)
+            },
+            local = {
+                buyAmmo(entry.price)
+                showNotice("Куплена пуля")
+            },
+        )
     }
 
     private fun inventoryAction(
         invId: Long, request: (Long, Long) -> String, success: String, failure: String,
     ): Boolean {
         val server = link ?: return false
-        val queued = server.offer(request(server.selfId, invId), success, failure)
+        val queued = server.offerInventoryTrade(request(server.selfId, invId), success, failure)
         if (!queued) showNotice(failure, 2f)
         menu = null
         return queued
@@ -1825,15 +1482,16 @@ class GameWindow(
             return
         }
         val done = if (weapon == Weapon.SWORD) "Меч починен" else "Пистолет починен"
-        if (link != null) {
-            val queued = link.offer(GameProtocol.repairGearRequest(link.selfId, weapon), done, "Ремонт недоступен")
-            if (!queued) showNotice("Не удалось отправить запрос", 2f)
-        } else {
-            player.gold -= cost
-            if (weapon == Weapon.SWORD) offlineSwordDurability = Durability.MAX
-            else offlinePistolDurability = Durability.MAX
-            showNotice(done)
-        }
+        session.route<Unit>(
+            online = {
+                val queued = offerInventoryTrade(GameProtocol.repairGearRequest(selfId, weapon), done, "Ремонт недоступен")
+                if (!queued) showNotice("Не удалось отправить запрос", 2f)
+            },
+            local = {
+                repairGear(weapon, cost)
+                showNotice(done)
+            },
+        )
     }
 
     /** Левый клик: пункт меню или панель; клик мимо меню закрывает его. */
@@ -1916,10 +1574,6 @@ class GameWindow(
         if (messageTimer > 0f && displayMessage != OFFLINE_NOTICE) {
             displayMessage?.let { uiCentered(w, it, h - 25f, 17f, 1f, 0.82f, 0.55f) }
         }
-    }
-
-    private fun spawnCreeps() {
-        for (slot in CreepCamp.slots + Flintlock.bandit) entities.add(CombatEntity().apply { spawn(slot) })
     }
 
     private fun targetResolution(monitor: Long): GraphicsOptions.Resolution {
