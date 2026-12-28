@@ -8,6 +8,7 @@ import kotlin.math.sin
 object SkeletalAnimator {
 
     fun block(model: SkeletalModel) {
+        model.nativeLocomotionClip = null
         model.spine.animRot.y = -0.18f
         model.head.animRot.y = 0.18f
         model.rightArm.animRot.set(-0.78f,0f,0.12f)
@@ -24,6 +25,7 @@ object SkeletalAnimator {
      * перезарядка или парирование; корпус и ноги читаются всегда.
      */
     fun stance(model: SkeletalModel, stance: CombatStance, freeArms: Boolean) {
+        if (stance != CombatStance.NEUTRAL) model.nativeLocomotionClip = null
         when (stance) {
             CombatStance.NEUTRAL -> Unit
             CombatStance.AGGRESSIVE -> {
@@ -128,6 +130,18 @@ object SkeletalAnimator {
     fun animate(m: SkeletalModel, state: State, phase: Float, crouch: Float, landing: Float = 0f,
                 rise: Float = if (state == State.JUMP) 1f else 0f, legWounded: Boolean = false) {
         m.reset()
+        m.nativeLocomotionPhase = phase
+        val limpWalk = legWounded && (state == State.WALK || state == State.SPRINT)
+        m.nativeLocomotionClip = if (!limpWalk) {
+            when (state) {
+                is State.IDLE -> "Idle"
+                is State.WALK -> "Walk"
+                is State.SPRINT -> "Sprint"
+                is State.CROUCH, is State.CROUCH_WALK -> "Squat"
+                is State.JUMP, is State.FALL -> "Jump"
+                else -> null
+            }
+        } else null
         val run = state == State.SPRINT
         val moving = run || state == State.WALK || state == State.CROUCH_WALK
         val stride = if (moving) sin(phase) else 0f
@@ -198,6 +212,7 @@ object SkeletalAnimator {
      * подаётся вперёд и в сторону рывка, ноги в выпаде, свободная рука — для равновесия.
      */
     fun dodge(model: SkeletalModel, progress: Float, forward: Float, strafe: Float) {
+        model.nativeLocomotionClip = null
         val arc = sin(progress.coerceIn(0f, 1f) * kotlin.math.PI.toFloat())
         if (arc <= 0f) return
         model.root.animPos.y -= 0.17f * arc
@@ -254,6 +269,7 @@ object SkeletalAnimator {
 
     fun attack(model: SkeletalModel, progress: Float, stage: Int = 1,
                linkedFromPrevious: Boolean = false, linking: Boolean = false) {
+        model.nativeLocomotionClip = null
         val frames = cuts[(stage - 1).coerceIn(0,2)]
         val i = when {
             progress < WorldRules.SWORD_WINDUP_FRACTION -> 0
@@ -372,6 +388,7 @@ object SkeletalAnimator {
         model: SkeletalModel, weapon: Weapon, drawProgress: Float, reload: Boolean, recoil: Float,
         misfire: Float = 0f,
     ) {
+        model.nativeLocomotionClip = null
         val t = drawProgress * drawProgress * (3f - 2f * drawProgress)
         if (weapon == Weapon.SWORD) {
             model.rightArm.animRot.x = 0.38f * (1f - t) + model.rightArm.animRot.x * t
