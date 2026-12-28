@@ -137,7 +137,8 @@ object SkeletalAnimator {
                 is State.IDLE -> "Idle"
                 is State.WALK -> "Walk"
                 is State.SPRINT -> "Sprint"
-                is State.CROUCH, is State.CROUCH_WALK -> "Squat"
+                is State.CROUCH -> "Squat"
+                is State.CROUCH_WALK -> "CrouchWalk"
                 is State.JUMP, is State.FALL -> "Jump"
                 else -> null
             }
