@@ -61,9 +61,9 @@ class SkeletalModel {
     internal var nativeLocomotionClip: String? = null
     internal var nativeLocomotionPhase: Float = 0f
     internal var investigatorResource = when {
-        java.lang.Boolean.getBoolean("game.hero.nobleman.underwear") -> "/meshes/hero-nobleman-underwear-preview.glb"
+        java.lang.Boolean.getBoolean("game.hero.investigator") -> "/meshes/hero_investigator.glb"
         java.lang.Boolean.getBoolean("game.hero.nobleman") -> "/meshes/hero-nobleman-preview.glb"
-        else -> "/meshes/hero_investigator.glb"
+        else -> "/meshes/hero-nobleman-underwear-preview.glb"
     }
 
     init {
