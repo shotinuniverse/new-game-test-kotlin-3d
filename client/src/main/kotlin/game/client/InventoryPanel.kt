@@ -159,7 +159,7 @@ internal class InventoryPanel(
                 if (type == null) choosing = if (choosing == i) null else i
                 else { choosing = null; drag = Drag(type,i) }
             }
-            art.slot(belt,i,x,440f,64f,keyLabel(i),choosing == i || hover == i,swordDurability,pistolDurability)
+            art.slot(belt,i,x,440f,64f,keyLabel(i),choosing == i || hover == i,swordDurability,pistolDurability,snapshot=snapshot)
         }
         val hint = when {
             drag != null -> "Отпустите над ячейкой пояса"

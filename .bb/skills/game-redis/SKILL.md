@@ -15,7 +15,7 @@ description: Диагностика и изменение необязатель
 
 ```powershell
 redis-cli -h 127.0.0.1 -p 6379 -n 0 PING
-redis-cli -h 127.0.0.1 -p 6379 -n 0 TTL game:shop:catalog
+redis-cli -h 127.0.0.1 -p 6379 -n 0 TTL game:shop:catalog:v23
 redis-cli -h 127.0.0.1 -p 6379 -n 0 TTL game:updates:manifest
 ```
 
@@ -26,7 +26,7 @@ redis-cli -h 127.0.0.1 -p 6379 -n 0 TTL game:updates:manifest
 | Ключ | TTL и переменная | Где проверять |
 |---|---|---|
 | game:session:<token> | 1h, GAME_REDIS_SESSION_TTL | auth/Accounts.kt сверяет токен и срок с БД даже при попадании. TTL не определяет срок авторизации. Проверь отзыв и истечение сессии. |
-| game:shop:catalog | 24h, GAME_REDIS_CATALOG_TTL | world/ShopCatalog.kt сначала читает shopCache в памяти процесса. Удаление ключа Redis само по себе не обновляет этот список. Проверь оба слоя и загрузку через ItemRepository. |
+| `game:shop:catalog:v23` (версия обновлена после V23; прежний ключ `game:shop:catalog` не читается и истекает по TTL) | 24h, GAME_REDIS_CATALOG_TTL | world/ShopCatalog.kt сначала читает shopCache в памяти процесса. Удаление ключа Redis само по себе не обновляет этот список. Проверь оба слоя и загрузку через ItemRepository. |
 | game:static-image:<key> | 24h, GAME_REDIS_STATIC_IMAGE_TTL | StaticImages.kt загружает байты и MIME из static_images. При замене проверь removeStaticImage для нужного ключа, HTTP ETag и кэш клиента. |
 | game:updates:manifest | 30s, GAME_REDIS_MANIFEST_TTL | update/UpdateController.kt читает манифест с диска. Сверь версию файла с ответом после истечения TTL. |
 

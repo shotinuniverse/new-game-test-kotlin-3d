@@ -94,7 +94,7 @@ class RedisGameCache(
 
     private companion object {
         const val SESSION_PREFIX = "game:session:"
-        const val CATALOG_KEY = "game:shop:catalog"
+        const val CATALOG_KEY = "game:shop:catalog:v23"
         const val IMAGE_PREFIX = "game:static-image:"
         const val MANIFEST_KEY = "game:updates:manifest"
         const val OUTAGE_COOLDOWN_NANOS = 10_000_000_000L

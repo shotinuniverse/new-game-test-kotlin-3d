@@ -6,8 +6,8 @@ internal enum class BagCategory(val title: String) {
     ALL("Всё"), WEAPONS("Оружие"), GEAR("Снаряжение"), SUPPLIES("Припасы"), BOOKS("Книги");
     fun includes(type: String): Boolean = when (this) {
         ALL -> true
-        WEAPONS -> type == GameItems.SWORD
-        GEAR -> type == GameItems.ARMOR || type == GameItems.RING
+        WEAPONS -> GameItems.isMeleeWeapon(type) || type == GameItems.PISTOL
+        GEAR -> type == GameItems.VEST || type == GameItems.RING
         SUPPLIES -> type == GameItems.PISTOL_AMMO || GameItems.isConsumable(type)
         BOOKS -> SkillBook.forItem(type) != null
     }

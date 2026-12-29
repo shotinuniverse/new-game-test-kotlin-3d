@@ -70,19 +70,19 @@ class InventoryRenderTest {
         try {
             render("daily")
             buttons[2]()
-            assertEquals(Outfit.ARMOR,player.wardrobe.outfit)
-            val armor = render("armor")
-            for (slot in WearSlot.entries) {
-                buttons[5+slot.ordinal]()
-                assertFalse(player.wardrobe.wearing(slot))
-                assertNotEquals(armor,render(""),slot.name)
-                buttons[5+slot.ordinal]()
-                assertTrue(player.wardrobe.wearing(slot))
-                assertEquals(armor,render(""))
-            }
-            buttons[3]()
             assertEquals(Outfit.STEALTH,player.wardrobe.outfit)
-            assertNotEquals(armor,render("stealth"))
+            val shadow = render("shadow")
+            for (slot in WearSlot.entries) {
+                buttons[4+slot.ordinal]()
+                assertFalse(player.wardrobe.wearing(slot))
+                assertNotEquals(shadow,render(""),slot.name)
+                buttons[4+slot.ordinal]()
+                assertTrue(player.wardrobe.wearing(slot))
+                assertEquals(shadow,render(""))
+            }
+            buttons[1]()
+            assertEquals(Outfit.DAILY,player.wardrobe.outfit)
+            assertNotEquals(shadow,render("daily-back"))
             bagSnapshot = game.shared.WorldSnapshot(1, listOf(game.shared.PlayerSnapshot(1, 0f, 0f, 0f, 0f)),
                 shop = listOf(game.shared.ShopEntry(1,"sword","Меч",150),
                     game.shared.ShopEntry(2,"pistol_ammo","Пуля для пистолета",5),

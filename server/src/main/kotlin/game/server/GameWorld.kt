@@ -54,6 +54,7 @@ class GameWorld(
     transactionManager: PlatformTransactionManager? = null,
     cache: GameCache? = null,
     internal val accounts: Accounts = Accounts(playerRepo, cache),
+    weaponCatalog: game.server.world.WeaponCatalog? = null,
 ) {
     private val clock get() = accounts.clock
 
@@ -108,6 +109,7 @@ class GameWorld(
         presence = presence,
         currentClock = { clock },
         snapshot = ::snapshot,
+        canBlockWeapon = { p -> game.shared.WeaponRules.canBlockWith(currentWeaponDef(p), p.progress) },
         sites = sites,
     )
 
@@ -182,6 +184,17 @@ class GameWorld(
         creeps = state.creeps,
         watch = state.watch,
         snapshot = ::snapshot,
+        weaponDefFor = ::currentWeaponDef,
+        hasEquippedMelee = { p -> inventory.equippedMeleeItem(p.id) != null },
+    )
+
+    private val weaponCatalogRef = weaponCatalog
+    private val equipmentSystem = game.server.world.EquipmentSystem(
+        presence = presence,
+        inventories = state.inventories,
+        persistence = persistence,
+        snapshot = ::snapshot,
+        currentClock = { clock },
     )
 
     private val ranged = RangedCombatSystem(
@@ -251,6 +264,7 @@ class GameWorld(
     fun preloadPersistent() {
         val storedCreeps = if (!state.creepsLoaded) objectRepo.creeps().orEmpty() else emptyList()
         catalog.shopItems()
+        weaponCatalogRef?.all()
         val storedChest = state.chest.open ?: objectRepo.isOpen(state.chest.location.id)
         synchronized(lock) {
             if (!state.creepsLoaded) {
@@ -386,9 +400,16 @@ class GameWorld(
 
     internal fun setGearDurabilityForTest(playerId: Long, sword: Int? = null, pistol: Int? = null) {
         val player = state.players[playerId] ?: return
-        if (sword != null) player.swordDurability = Durability.clamp(sword)
-        if (pistol != null) player.pistolDurability = Durability.clamp(pistol)
-        progressSystem.saveProgress(player)
+        if (sword != null) {
+            val item = inventory.equippedMeleeItem(playerId)
+            player.swordDurability = Durability.clamp(sword)
+            if (item != null) { item.durability = player.swordDurability; persistence.markInventoryUpdate(playerId, item) }
+        }
+        if (pistol != null) {
+            val item = inventory.equippedPistolItem(playerId)
+            player.pistolDurability = Durability.clamp(pistol)
+            if (item != null) { item.durability = player.pistolDurability; persistence.markInventoryUpdate(playerId, item) }
+        }
     }
 
     internal fun setItemDurabilityForTest(playerId: Long, invId: Long, durability: Int) {
@@ -419,11 +440,20 @@ class GameWorld(
     fun awaitPersistence(playerId: Long? = null) = persistence.await(playerId)
     fun flushPersistence() = persistence.flushPersistence()
 
+    internal fun pendingDirtyProgressCountForTest(): Int = persistence.pendingDirtyProgressCountForTest()
+
+    private fun currentWeaponDef(player: game.server.world.entities.SimPlayer): game.shared.WeaponDefinition {
+        val defs = weaponCatalogRef?.peek() ?: game.server.world.WeaponCatalog.DEFAULT_WEAPONS
+        return defs.firstOrNull { it.kind == player.meleeType } ?: defs.first { it.kind == "sword" }
+    }
+
     internal fun snapshot(selfId: Long): WorldSnapshot = WorldSnapshotFactory.create(
         selfId, clock.nanoTime(), clock.epochMillis(), state.players, state.creeps, state.watch,
         if (sites == game.shared.SiteProfile.CITY) state.townResidents.snapshots()
         else state.townResidents.snapshots() + state.animals.snapshots(), state.chest.snapshot(), state.inventories,
         events.combatStream, state.bullets, state.horses.values,
+        weapons = weaponCatalogRef?.peek() ?: game.server.world.WeaponCatalog.DEFAULT_WEAPONS,
+        weaponsVersion = weaponCatalogRef?.version ?: game.server.world.WeaponCatalog.CATALOG_VERSION,
     ).let { frame ->
         if (sites != game.shared.SiteProfile.CITY) frame.copy(siteProfile = sites)
         else {
@@ -472,7 +502,15 @@ class GameWorld(
 
     fun swordLink(playerId: Long, respawnCount: Int): Boolean = locked { melee.swordLink(playerId, respawnCount) }
 
-    fun equip(id: Long, weapon: Weapon): Outcome = locked { ranged.equip(id, weapon) }
+    fun equip(id: Long, weapon: Weapon): Outcome {
+        weaponCatalogRef?.all()
+        return locked { equipmentSystem.equipHand(id, weapon) }
+    }
+
+    fun equipItem(id: Long, invId: Long): Outcome {
+        weaponCatalogRef?.all()
+        return locked { equipmentSystem.equipItem(id, invId) }
+    }
 
     fun reload(id: Long): Outcome = locked { ranged.reload(id) }
 
@@ -494,8 +532,8 @@ class GameWorld(
 
     fun drop(playerId: Long, invId: Long): Outcome = locked { inventory.drop(playerId, invId) }
 
-    fun repair(playerId: Long, invId: Long? = null, weapon: Weapon? = null): Outcome =
-        locked { trade.repair(playerId, invId, weapon) }
+    fun repair(playerId: Long, invId: Long): Outcome =
+        locked { trade.repair(playerId, invId) }
 
     fun leave(playerId: Long): Boolean = locked { sessions.leave(playerId) }
 

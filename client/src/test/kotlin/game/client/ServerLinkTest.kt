@@ -200,7 +200,7 @@ class ServerLinkTest {
         try {
             link().use { link ->
                 link.join()
-                val first = Wardrobe().select(Outfit.ARMOR)
+                val first = Wardrobe().select(Outfit.DAILY).all(false)
                 val second = Wardrobe().select(Outfit.STEALTH)
                 link.dress(first)
                 link.startSync()

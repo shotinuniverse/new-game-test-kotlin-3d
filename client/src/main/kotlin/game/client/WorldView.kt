@@ -18,8 +18,15 @@ internal class WorldView(private val player: Player, private val residents: Resi
     }
 
     fun applyActors(frame: WorldSnapshot) {
+        frame.players.firstOrNull { it.id == frame.selfId }?.let { saved ->
+            syncMeleeStats(player, saved.meleeModelKey, frame)
+        }
         for (saved in frame.players) {
-            if (saved.id != frame.selfId) remotePlayers.getOrPut(saved.id, ::Player).adopt(saved)
+            if (saved.id != frame.selfId) {
+                val target = remotePlayers.getOrPut(saved.id, ::Player)
+                target.adopt(saved)
+                syncMeleeStats(target, saved.meleeModelKey, frame)
+            }
         }
         remotePlayers.keys.retainAll(frame.players.map { it.id }.toSet())
         residents.applyGuards(frame.entities.filter { it.type == WorldRules.CITY_GUARD_TYPE })
@@ -29,6 +36,14 @@ internal class WorldView(private val player: Player, private val residents: Resi
         val savedCreeps = frame.entities.filter { it.type == WorldRules.CREEP_TYPE || it.type == Flintlock.BANDIT_TYPE }
         for (saved in savedCreeps) creeps.getOrPut(saved.id, ::CombatEntity).applyServerState(saved)
         creeps.keys.retainAll(savedCreeps.map { it.id }.toSet())
+    }
+
+    private fun syncMeleeStats(target: Player, modelKey: String, frame: WorldSnapshot) {
+        val def = frame.weapons.firstOrNull { it.modelKey == modelKey }
+        target.meleeModelKey = modelKey
+        target.meleeWeaponBaseDamage = def?.damage ?: 25
+        target.meleeWeaponWeightG = def?.weightG ?: 1200
+        target.meleeWeaponCanBlock = def?.canBlock ?: true
     }
 
     fun finishFrame(frame: WorldSnapshot) {

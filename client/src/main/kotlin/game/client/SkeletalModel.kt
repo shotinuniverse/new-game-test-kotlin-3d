@@ -8,6 +8,8 @@ import org.joml.Vector3f
 /** Rigid meshes attached to a hierarchy. The same arm transform carries the sword. */
 class SkeletalModel {
     companion object {
+        private const val JUMP_CLIP_DURATION = 20f / 24f
+        private const val NATIVE_BLEND_SEC = 0.24f
         private var clothingContext: org.lwjgl.opengl.GLCapabilities? = null
         private val clothingLists = mutableMapOf<Pair<Int,String>,Int>()
         internal fun disposeClothing() {
@@ -58,12 +60,19 @@ class SkeletalModel {
     var investigatorEnabled = true
     /** Keep skinned hip joints at the pelvis when previewing a continuous body. */
     internal var pinSkinnedHipJoints = false
+    private var lastNativeClip: String? = null
+    private var lastNativePhaseNorm = 0f
+    private var jumpElapsedSec = 0f
+    private var nativeBlendElapsedSec = 1f
+    private var nativeBlendFromClip: String? = null
+    private var nativeBlendFromPhase = 0f
+    private var lastNativeDrawNs = 0L
     internal var nativeLocomotionClip: String? = null
     internal var nativeLocomotionPhase: Float = 0f
     internal var investigatorResource = when {
-        java.lang.Boolean.getBoolean("game.hero.nobleman.underwear") -> "/meshes/hero-nobleman-underwear-preview.glb"
+        java.lang.Boolean.getBoolean("game.hero.investigator") -> "/meshes/hero_investigator.glb"
         java.lang.Boolean.getBoolean("game.hero.nobleman") -> "/meshes/hero-nobleman-preview.glb"
-        else -> "/meshes/hero_investigator.glb"
+        else -> "/meshes/hero-nobleman-underwear-preview.glb"
     }
 
     init {
@@ -170,16 +179,46 @@ class SkeletalModel {
         val nativeClip = nativeLocomotionClip
         if (resource == "/meshes/hero-nobleman-underwear-preview.glb" && nativeClip != null &&
             drawRightHand == null && !swordGrip && !pistolGrip) {
-            val phaseNorm = ((nativeLocomotionPhase / (2f * Math.PI.toFloat())) % 1f + 1f) % 1f
+            val nowNs = System.nanoTime()
+            val dt = if (lastNativeDrawNs == 0L) 0.016f else ((nowNs - lastNativeDrawNs) / 1e9).toFloat().coerceIn(0.005f, 0.1f)
+            lastNativeDrawNs = nowNs
+            if (nativeClip != lastNativeClip) {
+                val from = lastNativeClip
+                if (from != null && from != nativeClip) {
+                    nativeBlendFromClip = from
+                    nativeBlendFromPhase = lastNativePhaseNorm
+                    nativeBlendElapsedSec = 0f
+                } else {
+                    nativeBlendFromClip = null
+                    nativeBlendElapsedSec = NATIVE_BLEND_SEC
+                }
+                if (nativeClip == "Jump") jumpElapsedSec = 0f
+                lastNativeClip = nativeClip
+            }
+            nativeBlendElapsedSec += dt
+            val phaseNorm = if (nativeClip == "Jump") {
+                jumpElapsedSec += dt
+                (jumpElapsedSec / JUMP_CLIP_DURATION).coerceIn(0f, 1f)
+            } else {
+                ((nativeLocomotionPhase / (2f * Math.PI.toFloat())) % 1f + 1f) % 1f
+            }
+            lastNativePhaseNorm = phaseNorm
             glPushMatrix()
             try {
                 glScalef(scale, scale, scale)
-                GlbModels.drawCycle(resource, nativeClip, phaseNorm, "root", null, 0f, 0f) { _, _ -> }
+                val from = nativeBlendFromClip
+                if (from != null && nativeBlendElapsedSec < NATIVE_BLEND_SEC) {
+                    val w = (1f - nativeBlendElapsedSec / NATIVE_BLEND_SEC).coerceIn(0f, 1f)
+                    GlbModels.drawCycle(resource, nativeClip, phaseNorm, "root", from, nativeBlendFromPhase, w) { _, _ -> }
+                } else {
+                    GlbModels.drawCycle(resource, nativeClip, phaseNorm, "root", null, 0f, 0f) { _, _ -> }
+                }
             } finally {
                 glPopMatrix()
             }
             return
         }
+        lastNativeDrawNs = 0L
         glPushMatrix()
         try {
             glScalef(scale,scale,scale)

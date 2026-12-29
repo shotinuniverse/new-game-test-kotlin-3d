@@ -216,7 +216,36 @@ abstract class GameExchangeFixture {
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
 
     // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
-    protected fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
+    private val provisionedPersonalGear = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
+    /** Зеркалит контракт реальной БД: у каждого игрока есть личные строки в inventory и ссылки в player_equipment. */
+    private fun withPersonalGear(row: Player): Player {
+        if (row.id == 0L) return row
+        if (!provisionedPersonalGear.add(row.id)) return dbPlayers[row.id] ?: row
+        val swordInvId = nextInvId.incrementAndGet()
+        val pistolInvId = nextInvId.incrementAndGet()
+        dbInventory[swordInvId] = Inventory(id = swordInvId, playerId = row.id, itemId = 2, durability = Durability.clamp(row.swordDurability))
+        dbInventory[pistolInvId] = Inventory(id = pistolInvId, playerId = row.id, itemId = 8, durability = Durability.clamp(row.pistolDurability), loaded = row.pistolLoaded)
+        val updated = row.copy(equipment = game.shared.PlayerEquipment(meleeId = swordInvId, pistolId = pistolInvId))
+        dbPlayers[row.id] = updated
+        return updated
+    }
+
+    /** Видимый рюкзак: строки inventory, не занимающие слоты player_equipment. */
+    protected fun bagInventoryOf(playerId: Long? = null): List<Inventory> {
+        val equippedIds = dbPlayers.values.flatMap { listOfNotNull(it.equipment.meleeId, it.equipment.pistolId) }.toSet()
+        return dbInventory.values.filter { it.id !in equippedIds && (playerId == null || it.playerId == playerId) }
+    }
+
+    protected fun playerRepo(): PlayerRepository {
+        val writeHook: (Long) -> Unit = { id ->
+            if (failPlayerSave) error("db down")
+            if (blockedPlayerSaveId == null || id == blockedPlayerSaveId) {
+                playerSaveEntered?.countDown()
+                blockPlayerSave?.await(15, TimeUnit.SECONDS)
+            }
+        }
+        return stub(PlayerRepository::class.java) { method, args ->
         when (method) {
             "save" -> {
                 if (failPlayerSave) error("db down")
@@ -227,24 +256,84 @@ abstract class GameExchangeFixture {
                 }
                 val saved = if (player.id == 0L) player.copy(id = nextPlayerId.incrementAndGet()) else player
                 dbPlayers[saved.id] = saved
-                saved
+                withPersonalGear(saved)
             }
             "savePosition" -> {
                 val id = args!![0] as Long
-                dbPlayers[id] = dbPlayers.getValue(id).copy(
-                    x = args[1] as Float, y = args[2] as Float, z = args[3] as Float, yaw = args[4] as Float,
-                )
+                writeHook(id)
+                dbPlayers.getValue(id).let { row ->
+                    dbPlayers[id] = row.copy(
+                        x = args[1] as Float, y = args[2] as Float, z = args[3] as Float, yaw = args[4] as Float,
+                    )
+                }
                 1
+            }
+            "updateWallet" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(gold = args[1] as Int); 1 }
+            }
+            "updateVitals" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(hp = args[1] as Int); 1 }
+            }
+            "updateWounds" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { row ->
+                    dbPlayers[id] = row.copy(
+                        legWound = args[1] as Float, armWound = args[2] as Float,
+                        legBleed = args[3] as Float, armBleed = args[4] as Float,
+                        legBleedRate = args[5] as Float, armBleedRate = args[6] as Float,
+                    ); 1
+                }
+            }
+            "updateProgressValues" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(xp = args[1] as Int, level = args[2] as Int); 1 }
+            }
+            "updateQuestState" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { row ->
+                    dbPlayers[id] = row.copy(
+                        questStep = args[1] as Int, questCount = args[2] as Int,
+                        bellQuest = args[3] as Int, laboratory = args[4] as Int,
+                    ); 1
+                }
+            }
+            "saveOutfitPresets" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(wardrobe = (args[1] as Int)); 1 }
+            }
+            "updateAttributes" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(attributes = args[1] as game.server.entities.PlayerAttributes); 1 }
+            }
+            "saveEquipment" -> {
+                val id = args!![0] as Long
+                val eq = args[1] as game.shared.PlayerEquipment
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(equipment = eq); 1 }
             }
             "saveCityPosition" -> {
                 val id = args!![0] as Long
-                dbPlayers[id] = dbPlayers.getValue(id).copy(
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(
                     cityX = args[1] as Float, cityY = args[2] as Float,
                     cityZ = args[3] as Float, cityYaw = args[4] as Float,
-                )
-                1
+                ); 1 }
             }
-            "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
+            "updateSkills" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(skills = args[1] as game.server.entities.PlayerSkills); 1 }
+            }
+            "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long]?.let(::withPersonalGear))
+            "findSessionState" -> dbPlayers[args!![0] as Long]?.let(::playerSessionState)
+            "findSessionByToken" -> dbPlayers.values.firstOrNull { it.sessionToken == args!![0] }?.let(::playerSessionState)
             "saveSession" -> {
                 val id = args!![0] as Long
                 dbPlayers[id] = dbPlayers.getValue(id).copy(
@@ -254,14 +343,15 @@ abstract class GameExchangeFixture {
                 )
                 1
             }
-            "findBySessionToken" -> dbPlayers.values.find { it.sessionToken == args!![0] }
+            "findBySessionToken" -> dbPlayers.values.find { it.sessionToken == args!![0] }?.let(::withPersonalGear)
             "findByUsernameIgnoreCase" -> dbPlayers.values.find {
                 it.username.equals(args!![0] as String, ignoreCase = true)
-            }
+            }?.let(::withPersonalGear)
             "existsByUsernameIgnoreCase" -> dbPlayers.values.any {
                 it.username.equals(args!![0] as String, ignoreCase = true)
             }
             else -> error("$method is not stubbed")
+        }
         }
     }
 
@@ -280,13 +370,17 @@ abstract class GameExchangeFixture {
     protected fun itemRepo(): ItemRepository = stub(ItemRepository::class.java) { method, args ->
         when (method) {
             "findAll" -> listOf(
-                Item(id = 1, name = "Броня", type = "armor", price = 100),
+                Item(id = 1, name = "Кожаный жилет", type = "leather_vest", price = 100),
                 Item(id = 2, name = "Меч", type = "sword", price = 150),
                 Item(id = 3, name = "Зелье здоровья", type = "potion", price = 50),
                 Item(id = 4, name = "Кольцо", type = "ring", price = 200),
                 Item(id = 5, name = "Наставление о строении замков", type = "book_locks", price = 60),
                 Item(id = 6, name = "Пуля для пистолета", type = GameItems.PISTOL_AMMO, price = 5),
                 Item(id = 7, name = "Бинт", type = GameItems.BANDAGE, price = 20),
+                Item(id = 8, name = "Кремнёвый пистолет", type = GameItems.PISTOL, price = 250),
+                Item(id = 10, name = "Кухонный нож Н2", type = GameItems.KNIFE, price = 40),
+                Item(id = 11, name = "Одноручный топор Т1", type = GameItems.AXE, price = 90),
+                Item(id = 12, name = "Кинжал К3", type = GameItems.DAGGER, price = 120),
             )
             else -> error("$method is not stubbed: ${args?.contentToString()}")
         }
@@ -303,14 +397,21 @@ abstract class GameExchangeFixture {
                 saved
             }
             "deleteById" -> {
-                dbInventory.remove(args!![0] as Long)
+                val id = args!![0] as Long
+                val row = dbInventory.values.firstOrNull { it.id == id }
+                if (row != null && (blockedPlayerSaveId == null || row.playerId == blockedPlayerSaveId)) {
+                    playerSaveEntered?.countDown()
+                    blockPlayerSave?.await(15, TimeUnit.SECONDS)
+                }
+                dbInventory.remove(id)
                 Unit
             }
-            "updateDurability" -> {
+            "updateWeaponState" -> {
                 val id = args!![0] as Long
                 val durability = args[1] as Int
+                val loaded = args[2] as Boolean?
                 val row = dbInventory[id] ?: return@stub 0
-                dbInventory[id] = row.copy(durability = durability)
+                dbInventory[id] = row.copy(durability = durability, loaded = loaded)
                 1
             }
             "findByPlayerId" -> dbInventory.values.filter { it.playerId == args!![0] as Long }
@@ -449,7 +550,8 @@ abstract class GameExchangeFixture {
             val scale = minOf(1f, 2.2f / distance)
             val x = here.x + dx * scale
             val z = here.z + dz * scale
-            exchange(GameProtocol.poseRequest(id, x, Terrain.walkingHeight(x,z), z, 0f))
+            val faceYaw = kotlin.math.atan2(creep.x - x, -(creep.z - z)).toFloat()
+            exchange(GameProtocol.poseRequest(id, x, Terrain.walkingHeight(x,z), z, faceYaw))
         }
         assertTrue(false) { "player did not enter creep attack range" }
     }
@@ -533,3 +635,8 @@ abstract class GameExchangeFixture {
 
     private fun sq(value: Float) = value * value
 }
+
+internal fun playerSessionState(p: Player) = game.server.repositories.SessionState(
+    playerId = p.id, sessionToken = p.sessionToken, sessionExpiresAt = p.sessionExpiresAt,
+    lastLogin = p.lastLogin, displayName = p.displayName, passwordHash = p.passwordHash,
+)

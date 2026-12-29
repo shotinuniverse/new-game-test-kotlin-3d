@@ -15,6 +15,9 @@ import kotlin.math.sin
 internal object MerchantPanel {
     private data class RepairChoice(val name: String, val durability: Int, val price: Int, val art: String, val action: () -> Unit)
 
+    private fun weaponHotbarIcon(type: String, durability: Int): String =
+        hotbarWeaponIcon(type, durability) ?: "item-sword"
+
     fun draw(w: Float, h: Float, gold: Int, pageIndex: Int, selection: Int, offset: Int, bagOffset: Int,
              catalog: List<ShopEntry>, inventory: List<InventoryEntry>, sword: Int, pistol: Int, objective: String?,
              control: (Float, Float, Float, Float, () -> Unit) -> Unit,
@@ -22,7 +25,8 @@ internal object MerchantPanel {
              bagOffsetChange: (Int) -> Unit, buy: (Int) -> Unit, sell: (Long) -> Unit,
              repairItem: (Long) -> Unit, repairGear: (Weapon) -> Unit, close: () -> Unit,
              cursorX: Float = -1f, cursorY: Float = -1f,
-             image: (String) -> BufferedImage? = { null }) {
+             image: (String) -> BufferedImage? = { null },
+             meleePrice: Int = Durability.BASE_SWORD_PRICE) {
         if (w < 100f || h < 100f) return
         val scale = minOf((w - 24f) / 1100f, (h - 24f) / 700f, 1.35f)
         val ox = (w - 1100f * scale) / 2f
@@ -156,14 +160,14 @@ internal object MerchantPanel {
             }
             2 -> {
                 val choices = mutableListOf(
-                    RepairChoice("Свой меч", sword, Durability.BASE_SWORD_PRICE, "hotbar-saber") { repairGear(Weapon.SWORD) },
-                    RepairChoice("Свой пистолет", pistol, Durability.BASE_PISTOL_PRICE, "hotbar-pistol") { repairGear(Weapon.PISTOL) },
+                    RepairChoice("Свой клинок", sword, meleePrice, weaponHotbarIcon(GameItems.SWORD, sword)) { repairGear(Weapon.SWORD) },
+                    RepairChoice("Свой пистолет", pistol, Durability.BASE_PISTOL_PRICE, weaponHotbarIcon(GameItems.PISTOL, pistol)) { repairGear(Weapon.PISTOL) },
                 )
                 inventory.forEach { item ->
                     val entry = catalog.find { it.itemId == item.itemId }
                     if (entry != null && GameItems.isWeapon(entry.type)) choices +=
                         RepairChoice("${entry.name} из рюкзака", item.durability, entry.price,
-                            if (entry.type == GameItems.SWORD) "hotbar-saber" else "hotbar-pistol") { repairItem(item.invId) }
+                            weaponHotbarIcon(entry.type, item.durability)) { repairItem(item.invId) }
                 }
                 val selectedIndex = selection.coerceIn(0, choices.lastIndex)
                 val selected = choices[selectedIndex]

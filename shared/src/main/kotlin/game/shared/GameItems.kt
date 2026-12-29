@@ -20,36 +20,43 @@ object GameItems {
         }
     }
 
-    const val ARMOR = "armor"
+    const val VEST = "leather_vest"
     const val SWORD = "sword"
+    const val KNIFE = "knife"
+    const val AXE = "axe"
+    const val DAGGER = "dagger"
     const val PISTOL = "pistol"
     const val POTION = "potion"
     const val BANDAGE = "bandage"
     const val PISTOL_AMMO = "pistol_ammo"
     const val RING = "ring"
 
+    private val MELEE_TYPES = setOf(SWORD, KNIFE, AXE, DAGGER)
+
+    // Оружие и защитные вещи в рюкзаке бонусов не дают; независимый эффект сохраняется у колец.
     private val STATS = mapOf(
-        ARMOR to Stats(defense = 5),
-        SWORD to Stats(damage = 10),
         POTION to Stats(heal = 50),
         RING to Stats(defense = 2, damage = 3, hp = 20),
     )
 
     fun statsOf(type: String): Stats = STATS[type] ?: Stats.NONE
 
-    fun isWeapon(type: String): Boolean = type == SWORD || type == PISTOL
-
-    /** Бонус оружия слабеет вместе с прочностью этого экземпляра. */
-    fun statsOf(type: String, durability: Int): Stats {
-        val base = statsOf(type)
-        if (!isWeapon(type)) return base
-        return base.copy(damage = (base.damage * Durability.factor(durability)).toInt())
+    fun isMeleeWeapon(type: String): Boolean = type in MELEE_TYPES
+    fun isWeapon(type: String): Boolean = isMeleeWeapon(type) || type == PISTOL
+    fun wearSlotOf(type: String): WearSlot? = when (type) {
+        VEST -> WearSlot.CHEST
+        else -> null
     }
+
+    fun statsOf(type: String, durability: Int): Stats = statsOf(type)
 
     /** Короткое описание для подсказки в интерфейсе. */
     fun descriptionOf(type: String): String = when (type) {
-        ARMOR -> "защита +5"
-        SWORD -> "урон +10"
+        VEST -> "кожаный жилет эпохи"
+        SWORD -> "меч 1.2 кг • базовый урон 25"
+        KNIFE -> "нож Н2 • вес 200 г • блок невозможен"
+        AXE -> "топор Т1 • вес 900 г"
+        DAGGER -> "кинжал К3 • вес 400 г"
         POTION -> "лечит +50"
         BANDAGE -> "снимает рану, а кровь останавливает и оставляет перевязанную рану"
         PISTOL_AMMO -> "Один выстрел из кремневого пистолета"

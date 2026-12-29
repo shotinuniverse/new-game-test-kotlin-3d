@@ -35,6 +35,8 @@ class GameCacheIntegrationTest {
                     saved
                 }
                 "findById" -> java.util.Optional.ofNullable(players[args!![0] as Long])
+                "findSessionState" -> players[args!![0] as Long]?.let(::playerSessionState)
+                "findSessionByToken" -> players.values.firstOrNull { it.sessionToken == args!![0] }?.let(::playerSessionState)
                 "clearSession" -> {
                     val row = players.values.firstOrNull { it.sessionToken == args!![0] }
                     if (row == null) 0 else {

@@ -7,4 +7,5 @@ internal class SimItem(
     val itemId: Long,
     val type: String,
     var durability: Int = Durability.MAX,
+    var loaded: Boolean = true,
 )

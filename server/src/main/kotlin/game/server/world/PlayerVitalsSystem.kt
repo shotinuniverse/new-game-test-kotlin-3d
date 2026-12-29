@@ -99,11 +99,8 @@ internal class PlayerVitalsSystem(
         )
     }
 
-    private fun meleeStaminaCost(player: SimPlayer): Float =
-        CombatRules.meleeStaminaCost(player.progress.skillLevel(Skill.ONE_HANDED))
-
-    fun spendMeleeStamina(player: SimPlayer, now: Long): Boolean {
-        val cost = meleeStaminaCost(player)
+    fun spendMeleeStamina(player: SimPlayer, now: Long, weightG: Int = 1200): Boolean {
+        val cost = game.shared.WeaponRules.staminaCost(weightG, player.progress.skillLevel(Skill.ONE_HANDED))
         if (!StaminaRules.canPay(player.stamina, player.exhausted, cost)) return false
         player.stamina = (player.stamina - cost).coerceAtLeast(0f)
         player.exhausted = StaminaRules.exhaustionState(player.stamina, player.exhausted)
@@ -161,6 +158,7 @@ internal class PlayerVitalsSystem(
                 player.x = x
                 player.y = y
                 player.z = z
+                progressSystem.markPositionDirty(player)
                 player.updatedAt = now
                 player.poseBudget = WorldCollision.PoseBudget()
                 player.lastAttackAt = null

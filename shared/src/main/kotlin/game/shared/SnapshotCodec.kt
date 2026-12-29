@@ -38,6 +38,7 @@ internal object SnapshotCodec {
         require(snapshot.entities != null && snapshot.entities.none { it == null || it.type == null || it.weapon == null || !finite(it.x, it.y, it.z, it.yaw, it.attackProgress) })
         require(snapshot.shop != null && snapshot.shop.none { it == null || it.type == null || it.name == null })
         require(snapshot.inventory != null && snapshot.inventory.none { it == null })
+        require(snapshot.equippedInventory?.none { it == null } != false)
         require(snapshot.chests != null && snapshot.chests.none { it == null || !finite(it.x, it.y, it.z) })
         require(snapshot.combat != null && snapshot.combat.none { it == null || it.kind == null })
         require(snapshot.projectiles != null && snapshot.projectiles.none {
@@ -46,6 +47,10 @@ internal object SnapshotCodec {
         })
         require(snapshot.horses != null && snapshot.horses.none { it == null || it.id <= 0 || it.riderId < 0 || !finite(it.x, it.y, it.z, it.yaw) })
         require(snapshot.progress?.isValidSnapshot() != false) { "Invalid character progress" }
+        require(snapshot.weapons != null && snapshot.weapons.none { it == null || it.modelKey.isBlank() || it.weightG <= 0 })
+        require(snapshot.equipment?.let { eq ->
+            listOfNotNull(eq.meleeId, eq.pistolId, eq.headId, eq.shouldersId, eq.paddingId, eq.chestId, eq.wristsId, eq.handsId, eq.legsId, eq.shinsId, eq.feetId).any { id -> id <= 0L }
+        } != true)
     }
 
     private fun finite(vararg values: Float): Boolean = values.all { it.isFinite() }

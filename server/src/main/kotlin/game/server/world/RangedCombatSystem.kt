@@ -44,27 +44,15 @@ internal class RangedCombatSystem(
 ) {
     private val clock get() = currentClock()
 
-    fun equip(id: Long, weapon: Weapon): Outcome {
-        val player = presence.activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
-        if (player.isDead) return Outcome.Refused("Дождитесь возрождения")
-        if (player.weapon != weapon) {
-            player.resetSwordSwing()
-            player.weapon = weapon
-            player.weaponReadyAt = clock.nanoTime() + (Flintlock.DRAW_SECONDS * 1_000_000_000L).toLong()
-            player.reloadAt = null
-            player.guardAt = null
-            player.counterAt = null
-        }
-        return Outcome.Ok(snapshot(id))
-    }
-
     fun reload(id: Long): Outcome {
         val player = presence.activePlayer(id) ?: return Outcome.Refused("Игрок не найден")
         val now = clock.nanoTime()
         if (player.isDead || player.ridingHorseId != 0L || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
             return Outcome.Refused("Пистолет ещё не готов")
+        val pistolItem = inventory.equippedPistolItem(id) ?: return Outcome.Refused("Пистолет не надет")
         if (player.pistolLoaded || player.reloadAt != null) return Outcome.Ok(snapshot(id))
         if (inventory.ammo(id) == null) return Outcome.Refused("Нет пуль")
+        player.reloadPistolInvId = pistolItem.id
         player.reloadAt = now + (Flintlock.reloadSeconds(player.progress.skillLevel(Skill.PISTOLS)) * 1_000_000_000L).toLong()
         return Outcome.Ok(snapshot(id))
     }
@@ -74,6 +62,7 @@ internal class RangedCombatSystem(
         val now = clock.nanoTime()
         if (player.isDead || player.ridingHorseId != 0L || player.weapon != Weapon.PISTOL || now < player.weaponReadyAt)
             return Outcome.Refused("Пистолет ещё не готов")
+        val pistolItem = inventory.equippedPistolItem(id) ?: return Outcome.Refused("Пистолет не надет")
         if (!player.pistolLoaded) return Outcome.Refused("Пистолет не заряжен")
         if (Durability.isBroken(player.pistolDurability)) return Outcome.Refused("Пистолет сломан")
         watch.filter { it.target == id && it.warnings >= 3 }.forEach { it.hostile = true }
@@ -81,7 +70,7 @@ internal class RangedCombatSystem(
         val spreadFactor = Durability.spreadMultiplier(player.pistolDurability)
         player.pistolLoaded = false
         player.pistolDurability = Durability.wear(player.pistolDurability, Durability.PISTOL_SHOT_WEAR)
-        progressSystem.saveProgress(player)
+        persistPistolState(player, pistolItem)
         // Заряд расходуется в любом случае. Осечка не создаёт пулю, дым и выстрел;
         // повторный FIRE до перезарядки отклоняется до броска, поэтому не переигрывает исход.
         if (Flintlock.misfires(player.progress.skillLevel(Skill.PISTOLS), rolls.fireRoll())) {
@@ -101,15 +90,26 @@ internal class RangedCombatSystem(
         for (player in players.values) {
             val deadline = player.reloadAt ?: continue
             if (now < deadline) continue
+            val reloadInvId = player.reloadPistolInvId
+            player.reloadAt = null
+            player.reloadPistolInvId = null
+            if (reloadInvId == null || player.equipment.pistolId != reloadInvId) continue
+            val item = inventories[player.id].orEmpty().firstOrNull { it.id == reloadInvId && it.type == game.shared.GameItems.PISTOL }
+                ?: continue
             val round = inventory.ammo(player.id)
             if (!player.isDead && round != null) {
-                progressSystem.saveProgress(player.copy(pistolLoaded = true))
                 persistence.queueInventoryDelete(player.id, round)
                 inventories[player.id]?.remove(round)
                 player.pistolLoaded = true
+                persistPistolState(player, item)
             }
-            player.reloadAt = null
         }
+    }
+
+    private fun persistPistolState(player: SimPlayer, item: SimItem) {
+        item.durability = player.pistolDurability
+        item.loaded = player.pistolLoaded
+        persistence.markInventoryUpdate(player.id, item)
     }
 
     fun startShot(

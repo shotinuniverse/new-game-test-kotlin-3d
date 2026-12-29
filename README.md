@@ -250,7 +250,7 @@ Set-Location D:\git\new-game-test-kotlin-3d\prometheus
 `JOIN <id>` с тем же заголовком возвращает персонажа после обрыва. Чужой id или неверный
 пароль персонажа не открывают. Остальные команды: `MOVE <id> <forward> <strafe> <turn>`,
 `POSE <id> <x> <y> <z> <yaw> [<respawnCount> [BLOCK|SPRINT|CROUCH|GALLOP]]`, `DODGE <id> <respawnCount> <forward> <strafe>`,
-`STANCE <id> <respawnCount> <NEUTRAL|AGGRESSIVE|DEFENSIVE>`, `REPAIR <id> <invId|SWORD|PISTOL>`,
+`STANCE <id> <respawnCount> <NEUTRAL|AGGRESSIVE|DEFENSIVE>`, `REPAIR <id> <invId>`,
 `RIDE <id> <horseId|0>`, `SNAPSHOT <id>`, `ATTACK <id> [<mobId>]`, `INTERACT <id> <chestId>`, `LEAVE <id>`.
 Оси команд — `-1`, `0` или `1`. Флаг `GALLOP` в `POSE` разрешает лошадиный шаг и передаёт
 галопирующего всадника остальным; сервер сам проверяет занятость лошади, дальность посадки

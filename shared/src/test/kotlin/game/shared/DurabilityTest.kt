@@ -33,9 +33,9 @@ class DurabilityTest {
         assertEquals(1f, Durability.spreadMultiplier(100), 0.0001f)
         assertEquals(1.225f, Durability.spreadMultiplier(50), 0.0001f)
         assertEquals(2.5f, Durability.spreadMultiplier(0), 0.0001f)
-        assertEquals(8, GameItems.statsOf(GameItems.SWORD, 50).damage)
-        assertEquals(0, GameItems.statsOf(GameItems.SWORD, 0).damage)
-        assertEquals(5, GameItems.statsOf(GameItems.ARMOR, 0).defense)
+        assertEquals(0, GameItems.statsOf(GameItems.SWORD, 50).damage)
+        assertEquals(0, GameItems.statsOf(GameItems.VEST, 0).defense)
+        assertTrue(GameItems.isMeleeWeapon(GameItems.KNIFE) && GameItems.isMeleeWeapon(GameItems.AXE) && GameItems.isMeleeWeapon(GameItems.DAGGER))
     }
 
     @Test

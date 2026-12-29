@@ -185,6 +185,8 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             retryable = true,
         )
 
+    fun equipItem(invId: Long): Boolean = offerInventoryTrade(GameProtocol.equipItemRequest(selfId, invId), "Оружие в руках", "Не удалось экипировать предмет")
+
     fun use(invId: Long): Boolean = trade("Use") { GameProtocol.useRequest(selfId, invId) }
 
     fun sell(invId: Long): Boolean = trade("Sell") { GameProtocol.sellRequest(selfId, invId) }

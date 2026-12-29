@@ -1565,7 +1565,8 @@ class GameWindow(
 
     private fun drawHotbar(w: Float, windowHeight: Float) {
         HudBelt.draw(w,windowHeight,player,belt,inventoryArt,
-            overlayMenu.controls.bindings::slotLabel,swordDurability,pistolDurability,staticImages::image)
+            overlayMenu.controls.bindings::slotLabel,swordDurability,pistolDurability,staticImages::image,
+            snapshot = lastServerSnapshot)
         if (player.weapon == Weapon.PISTOL) {
             val status = when {
                 reloadLeft > 0f -> "Заряжание ${kotlin.math.ceil(reloadLeft).toInt()} с"
@@ -1764,16 +1765,26 @@ class GameWindow(
             showNotice("Оружие уже исправно", 2f)
             return
         }
-        val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
+        val meleeItemId = link?.snapshot?.weapons?.firstOrNull { it.modelKey == player.meleeModelKey }?.itemId
+        val basePrice = when (weapon) {
+            Weapon.SWORD -> shopCatalog.firstOrNull { it.itemId == meleeItemId }?.price ?: Durability.BASE_SWORD_PRICE
+            else -> shopCatalog.firstOrNull { it.type == GameItems.PISTOL }?.price ?: Durability.BASE_PISTOL_PRICE
+        }
         val cost = Durability.repairCost(current, basePrice)
         if (player.gold < cost) {
             showNotice("Не хватает золота", 2f)
             return
         }
-        val done = if (weapon == Weapon.SWORD) "Меч починен" else "Пистолет починен"
+        val done = if (weapon == Weapon.SWORD) "Оружие починено" else "Пистолет починен"
         session.route<Unit>(
             online = {
-                val queued = offerInventoryTrade(GameProtocol.repairGearRequest(selfId, weapon), done, "Ремонт недоступен")
+                val invId = when (weapon) {
+                    Weapon.SWORD -> link?.snapshot?.equipment?.meleeId
+                    Weapon.PISTOL -> link?.snapshot?.equipment?.pistolId
+                    Weapon.HOLSTERED -> null
+                }
+                val queued = invId != null &&
+                    offerInventoryTrade(GameProtocol.repairRequest(selfId, invId), done, "Ремонт недоступен")
                 if (!queued) showNotice("Не удалось отправить запрос", 2f)
             },
             local = {
@@ -1819,6 +1830,9 @@ class GameWindow(
             val cost = Durability.repairCost(durability, entry?.price ?: 0)
             options += MenuOption("Починить (-$cost золота)") { repairItem(invId) }
         }
+        if (GameItems.isWeapon(type)) {
+            options += MenuOption("Взять в руку") { link?.equipItem(invId); menu = null }
+        }
         val sellPrice = entry?.let { Durability.sellPrice(it.price, if (GameItems.isWeapon(type)) durability else Durability.MAX) } ?: 0
         options += MenuOption("Продать (+$sellPrice золота)") { sellItem(invId) }
         options += MenuOption("Удалить") { dropItem(invId) }
@@ -1859,6 +1873,9 @@ class GameWindow(
             page = { merchantPage = MerchantPage.entries[it]; merchantSelection = 0; merchantOffset = 0; merchantBagOffset = 0 },
             select = { merchantSelection = it }, offsetChange = { merchantOffset = it }, bagOffsetChange = { merchantBagOffset = it },
             buy = ::buyByIndex, sell = ::sellItem, repairItem = ::repairItem, repairGear = ::repairGear, close = ::closeUi,
+            meleePrice = shopCatalog.firstOrNull {
+                it.itemId == link?.snapshot?.weapons?.firstOrNull { w -> w.modelKey == player.meleeModelKey }?.itemId
+            }?.price ?: Durability.BASE_SWORD_PRICE,
             cursorX = cursorX, cursorY = cursorY, image = staticImages::image)
         if (messageTimer > 0f && displayMessage != OFFLINE_NOTICE) {
             displayMessage?.let { uiCentered(w, it, h - 25f, 17f, 1f, 0.82f, 0.55f) }

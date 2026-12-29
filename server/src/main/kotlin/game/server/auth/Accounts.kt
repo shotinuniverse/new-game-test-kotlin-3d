@@ -94,7 +94,7 @@ class Accounts(
             throw Rejected(HttpStatus.UNAUTHORIZED.value(), "Invalid username or password")
         }
         return synchronized(sessionLock(player.id)) {
-            val current = players.findById(player.id).orElse(null)
+            val current = players.findSessionState(player.id)
             if (current == null || current.passwordHash != player.passwordHash) {
                 throw Rejected(HttpStatus.UNAUTHORIZED.value(), "Invalid username or password")
             }
@@ -102,10 +102,10 @@ class Accounts(
             val valid = current.hasLiveSession(now)
             val token = if (valid) requireNotNull(current.sessionToken) else newSessionToken()
             val expiresAt = if (valid) requireNotNull(current.sessionExpiresAt) else newSessionExpiry(now)
-            if (players.saveSession(current.id, token, expiresAt, now.atZone(ZoneOffset.UTC)) == 0) {
+            if (players.saveSession(current.playerId, token, expiresAt, now.atZone(ZoneOffset.UTC)) == 0) {
                 throw Rejected(HttpStatus.UNAUTHORIZED.value(), "Invalid username or password")
             }
-            val saved = current.copy(sessionToken = token, sessionExpiresAt = expiresAt)
+            val saved = player.copy(sessionToken = token, sessionExpiresAt = expiresAt)
             remember(saved)
             signedIn(saved)
         }
@@ -143,14 +143,14 @@ class Accounts(
 
     internal fun <T> withCurrentSession(id: Long, token: String, action: (Instant?) -> T): T =
         synchronized(sessionLock(id)) {
-            val row = players.findById(id).orElse(null)
+            val row = players.findSessionState(id)
             val expiresAt = row?.takeIf { it.sessionToken == token && it.hasLiveSession(clock.instant()) }?.sessionExpiresAt
             action(expiresAt)
         }
 
     fun revoke(token: String, onRevoked: () -> Unit = {}) {
-        val owner = players.findBySessionToken(token)
-        if (owner != null) synchronized(sessionLock(owner.id)) {
+        val owner = players.findSessionByToken(token)
+        if (owner != null) synchronized(sessionLock(owner.playerId)) {
             if (players.clearSession(token) != 0) onRevoked()
         }
         cache?.removeSession(token)
