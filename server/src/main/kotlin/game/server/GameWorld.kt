@@ -311,7 +311,8 @@ class GameWorld(
         val dt = lastTickAt?.let { ((now - it) / 1_000_000_000.0).toFloat().coerceIn(0f, MAX_DT) } ?: 0f
         lastTickAt = now
         state.townResidents.update(now, clock.epochMillis() / 1000.0, dt,
-            state.players.values.filter { !it.isDead && presence.sessionIsActive(it,now) && it.weapon != Weapon.HOLSTERED }.map { it.feet() })
+            state.players.values.filter { !it.isDead && presence.sessionIsActive(it,now) && it.weapon != Weapon.HOLSTERED }.map { it.feet() },
+            state.players.values.filter { !it.isDead && presence.sessionIsActive(it,now) }.map { game.shared.CityPoint(it.x,it.z) })
         if (sites == game.shared.SiteProfile.LEGACY) {
             state.animals.update(dt)
         }
@@ -421,7 +422,8 @@ class GameWorld(
 
     internal fun snapshot(selfId: Long): WorldSnapshot = WorldSnapshotFactory.create(
         selfId, clock.nanoTime(), clock.epochMillis(), state.players, state.creeps, state.watch,
-        if (sites == game.shared.SiteProfile.CITY) state.townResidents.snapshots()
+        if (sites == game.shared.SiteProfile.CITY) state.townResidents.snapshots(
+            state.players[selfId]?.let { game.shared.CityPoint(it.x,it.z) })
         else state.townResidents.snapshots() + state.animals.snapshots(), state.chest.snapshot(), state.inventories,
         events.combatStream, state.bullets, state.horses.values,
     ).let { frame ->
@@ -429,9 +431,19 @@ class GameWorld(
         else {
             val observer = state.players[selfId]
             frame.copy(siteProfile = sites, chests = emptyList(), entities = frame.entities.filter {
-                observer != null && kotlin.math.hypot(it.x-observer.x,it.z-observer.z) <= 180f
+                observer != null && kotlin.math.hypot(it.x-observer.x,it.z-observer.z) <= game.shared.CityInterest.SNAPSHOT
             })
         }
+    }
+
+    internal fun cityOverview() = locked {
+        if (sites == game.shared.SiteProfile.CITY) {
+            (state.townResidents.snapshots().filter { it.type==game.shared.WorldRules.TOWN_RESIDENT_TYPE } +
+                state.watch.map { guard ->
+                    game.shared.EntitySnapshot(guard.id,guard.x,guard.ground(),guard.z,guard.yaw,
+                        game.shared.WorldRules.CITY_GUARD_TYPE,0,0)
+                }).map(game.shared.CityMapActor::from)
+        } else emptyList()
     }
 
     fun isJoined(playerId: Long): Boolean = locked { presence.isJoined(playerId) }

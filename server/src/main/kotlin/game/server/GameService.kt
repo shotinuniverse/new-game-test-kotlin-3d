@@ -13,8 +13,10 @@ class GameService(private val world: GameWorld) {
         data class Snapshot(val snapshot: WorldSnapshot, val token: String? = null) : Reply
     }
 
-    fun command(request: ClientCommand, secret: String?, combatStream: String?, acknowledgedEvent: Long, tradeKey: String? = null): Reply {
-        val reply = execute(request, secret, tradeKey)
+    fun command(request: ClientCommand, secret: String?, combatStream: String?, acknowledgedEvent: Long, tradeKey: String? = null, overview: Boolean = false): Reply {
+        val result = execute(request, secret, tradeKey)
+        val reply = if (overview && result is Reply.Snapshot && request is ClientCommand.OfPlayer)
+            result.copy(snapshot=result.snapshot.copy(cityOverview=world.cityOverview())) else result
         if (reply !is Reply.Snapshot || combatStream != reply.snapshot.combatStream || acknowledgedEvent == 0L) return reply
         return reply.copy(snapshot = reply.snapshot.copy(combat = reply.snapshot.combat.filter { it.id > acknowledgedEvent }))
     }

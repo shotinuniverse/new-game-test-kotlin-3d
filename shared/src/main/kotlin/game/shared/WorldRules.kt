@@ -4,6 +4,8 @@ object WorldRules {
     const val CITY_GUARD_TYPE = "city_guard"
     const val TOWN_RESIDENT_TYPE = "town_resident"
     const val CAT_TYPE = "cat"
+    const val DOG_TYPE = "city_dog"
+    const val CHICKEN_TYPE = "city_chicken"
     const val CREEP_TYPE = "creep"
     const val ATTACK_COOLDOWN = 0.5f
     /** Доли длительности взмаха: замах, момент попадания, начало связки и восстановление. */

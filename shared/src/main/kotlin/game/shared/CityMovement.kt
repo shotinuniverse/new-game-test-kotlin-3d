@@ -40,7 +40,7 @@ object CityMovement {
             val nx = fromX+dx*t
             val nz = fromZ+dz*t
             val ny = maxOf(fromY+dy*t,CityTerrain.walkingHeight(nx,nz))
-            if (!CityBuildings.canStand(nx,nz,RADIUS)) break
+            if (!CityDecor.canStand(nx,nz,RADIUS)) break
             x = nx
             y = ny
             z = nz

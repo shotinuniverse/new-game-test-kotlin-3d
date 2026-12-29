@@ -769,7 +769,7 @@ class Player {
             if (stepX != 0f) {
                 val testX = (position.x + stepX).coerceIn(-limit, limit)
                 val stepYForX = maxOf(position.y, ground(testX, position.z) - modelBB.minY)
-                var canMoveX = !cityWorld || CityBuildings.canStand(testX,position.z,.3f)
+                var canMoveX = !cityWorld || game.shared.CityDecor.canStand(testX,position.z,.3f)
                 for (solid in allSolids) {
                     if (bbCollides3D(testX, stepYForX, position.z, modelBB, solid)) {
                         canMoveX = false
@@ -781,7 +781,7 @@ class Player {
             if (stepZ != 0f) {
                 val testZ = (position.z + stepZ).coerceIn(-limit, limit)
                 val stepYForZ = maxOf(position.y, ground(position.x, testZ) - modelBB.minY)
-                var canMoveZ = !cityWorld || CityBuildings.canStand(position.x,testZ,.3f)
+                var canMoveZ = !cityWorld || game.shared.CityDecor.canStand(position.x,testZ,.3f)
                 for (solid in allSolids) {
                     if (bbCollides3D(position.x, stepYForZ, testZ, modelBB, solid)) {
                         canMoveZ = false
@@ -876,7 +876,7 @@ class Player {
             if (stepX != 0f) {
                 val testX = (position.x + stepX).coerceIn(-limit, limit)
                 val stepY = maxOf(position.y, ground(testX, position.z) - modelBB.minY)
-                var canMove = !cityWorld || CityBuildings.canStand(testX, position.z, .6f)
+                var canMove = !cityWorld || game.shared.CityDecor.canStand(testX, position.z, .6f)
                 for (solid in allSolids) {
                     if (bbCollides3D(testX, stepY, position.z, modelBB, solid)) {
                         canMove = false
@@ -888,7 +888,7 @@ class Player {
             if (stepZ != 0f) {
                 val testZ = (position.z + stepZ).coerceIn(-limit, limit)
                 val stepY = maxOf(position.y, ground(position.x, testZ) - modelBB.minY)
-                var canMove = !cityWorld || CityBuildings.canStand(position.x, testZ, .6f)
+                var canMove = !cityWorld || game.shared.CityDecor.canStand(position.x, testZ, .6f)
                 for (solid in allSolids) {
                     if (bbCollides3D(position.x, stepY, testZ, modelBB, solid)) {
                         canMove = false

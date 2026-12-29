@@ -26,13 +26,25 @@ internal class WatchSystem(
 
     fun updateWatch(now: Long, dt: Float) {
         for ((index,guard) in watch.withIndex()) {
-            val cityPatrol = guard.route?.sample(clock.epochMillis()/1000.0)?.first
+            val patrolPose = guard.route?.sample(clock.epochMillis()/1000.0)
+            val cityPatrol = patrolPose?.first
             if (!guard.initialized && cityPatrol != null) {
                 guard.x = cityPatrol.x
                 guard.z = cityPatrol.z
                 guard.initialized = true
             }
             val lastCityUpdate = guard.lastCityUpdate
+            if (cityPatrol != null && guard.target == 0L && guard.strikeAt == null &&
+                players.values.none { !it.isDead && presence.sessionIsActive(it,now) &&
+                    (kotlin.math.hypot(it.x-guard.x,it.z-guard.z)<game.shared.CityInterest.RELEASE ||
+                     kotlin.math.hypot(it.x-cityPatrol.x,it.z-cityPatrol.z)<game.shared.CityInterest.ACTIVATE) }) {
+                guard.x=cityPatrol.x
+                guard.z=cityPatrol.z
+                guard.yaw=patrolPose?.second ?: guard.yaw
+                guard.lastCityUpdate=now
+                guard.navigation.reset()
+                continue
+            }
             val distant = cityPatrol != null && guard.target == 0L && players.values.none {
                 !it.isDead && presence.sessionIsActive(it,now) &&
                     kotlin.math.hypot(it.x-guard.x,it.z-guard.z) < 180f
