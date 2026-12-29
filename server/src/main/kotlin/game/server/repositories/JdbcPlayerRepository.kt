@@ -151,6 +151,56 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         MapSqlParameterSource("token", token),
     )
 
+    override fun updateWallet(id: Long, gold: Int): Int = named.update(
+        "UPDATE players SET gold = :gold WHERE id = :id",
+        MapSqlParameterSource("id", id).addValue("gold", gold),
+    )
+
+    override fun updateVitals(id: Long, hp: Int): Int = named.update(
+        "UPDATE players SET hp = :hp WHERE id = :id",
+        MapSqlParameterSource("id", id).addValue("hp", hp),
+    )
+
+    override fun updateWounds(
+        id: Long, legWound: Float, armWound: Float, legBleed: Float, armBleed: Float,
+        legBleedRate: Float, armBleedRate: Float,
+    ): Int = named.update(
+        """
+        UPDATE players SET leg_wound = :legWound, arm_wound = :armWound, leg_bleed = :legBleed,
+            arm_bleed = :armBleed, leg_bleed_rate = :legBleedRate, arm_bleed_rate = :armBleedRate
+        WHERE id = :id
+        """.trimIndent(),
+        MapSqlParameterSource("id", id)
+            .addValue("legWound", legWound).addValue("armWound", armWound)
+            .addValue("legBleed", legBleed).addValue("armBleed", armBleed)
+            .addValue("legBleedRate", legBleedRate).addValue("armBleedRate", armBleedRate),
+    )
+
+    override fun updateProgressValues(id: Long, xp: Int, level: Int): Int = named.update(
+        "UPDATE players SET xp = :xp, level = :level WHERE id = :id",
+        MapSqlParameterSource("id", id).addValue("xp", xp).addValue("level", level),
+    )
+
+    override fun updateQuestState(id: Long, questStep: Int, questCount: Int, bellQuest: Int, laboratory: Int): Int =
+        named.update(
+            "UPDATE players SET quest_step = :questStep, quest_count = :questCount, bell_quest = :bellQuest, laboratory = :laboratory WHERE id = :id",
+            MapSqlParameterSource("id", id)
+                .addValue("questStep", questStep).addValue("questCount", questCount)
+                .addValue("bellQuest", bellQuest).addValue("laboratory", laboratory),
+        )
+
+    override fun updateGear(id: Long, wardrobe: Int, pistolLoaded: Boolean, swordDurability: Int, pistolDurability: Int): Int =
+        named.update(
+            "UPDATE players SET wardrobe = :wardrobe, pistol_loaded = :pistolLoaded, sword_durability = :swordDurability, pistol_durability = :pistolDurability WHERE id = :id",
+            MapSqlParameterSource("id", id)
+                .addValue("wardrobe", wardrobe).addValue("pistolLoaded", pistolLoaded)
+                .addValue("swordDurability", swordDurability).addValue("pistolDurability", pistolDurability),
+        )
+
+    override fun updateAttributes(id: Long, attributes: PlayerAttributes): Int = saveAttributes(id, attributes)
+
+    override fun updateSkills(id: Long, skills: PlayerSkills): Int = saveSkills(id, skills)
+
     private fun params(p: Player) = MapSqlParameterSource()
         .addValue("username", p.username)
         .addValue("passwordHash", p.passwordHash)

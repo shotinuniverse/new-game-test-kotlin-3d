@@ -146,6 +146,7 @@ internal class PlayerSessionSystem(
             pistolDurability = Durability.clamp(dbPlayer.pistolDurability),
         )
         players[player.id] = player
+        persistence.trackLoaded(dbPlayer)
         inventories[player.id] = items
         presence.attach(player.id, session, expiresAt)
         if (hp == 0) progressSystem.saveProgress(player)

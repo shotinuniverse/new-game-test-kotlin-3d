@@ -216,7 +216,15 @@ abstract class GameExchangeFixture {
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
 
     // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
-    protected fun playerRepo(): PlayerRepository = stub(PlayerRepository::class.java) { method, args ->
+    protected fun playerRepo(): PlayerRepository {
+        val writeHook: (Long) -> Unit = { id ->
+            if (failPlayerSave) error("db down")
+            if (blockedPlayerSaveId == null || id == blockedPlayerSaveId) {
+                playerSaveEntered?.countDown()
+                blockPlayerSave?.await(15, TimeUnit.SECONDS)
+            }
+        }
+        return stub(PlayerRepository::class.java) { method, args ->
         when (method) {
             "save" -> {
                 if (failPlayerSave) error("db down")
@@ -231,10 +239,69 @@ abstract class GameExchangeFixture {
             }
             "savePosition" -> {
                 val id = args!![0] as Long
-                dbPlayers[id] = dbPlayers.getValue(id).copy(
-                    x = args[1] as Float, y = args[2] as Float, z = args[3] as Float, yaw = args[4] as Float,
-                )
+                writeHook(id)
+                dbPlayers.getValue(id).let { row ->
+                    dbPlayers[id] = row.copy(
+                        x = args[1] as Float, y = args[2] as Float, z = args[3] as Float, yaw = args[4] as Float,
+                    )
+                }
                 1
+            }
+            "updateWallet" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(gold = args[1] as Int); 1 }
+            }
+            "updateVitals" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(hp = args[1] as Int); 1 }
+            }
+            "updateWounds" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { row ->
+                    dbPlayers[id] = row.copy(
+                        legWound = args[1] as Float, armWound = args[2] as Float,
+                        legBleed = args[3] as Float, armBleed = args[4] as Float,
+                        legBleedRate = args[5] as Float, armBleedRate = args[6] as Float,
+                    ); 1
+                }
+            }
+            "updateProgressValues" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(xp = args[1] as Int, level = args[2] as Int); 1 }
+            }
+            "updateQuestState" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { row ->
+                    dbPlayers[id] = row.copy(
+                        questStep = args[1] as Int, questCount = args[2] as Int,
+                        bellQuest = args[3] as Int, laboratory = args[4] as Int,
+                    ); 1
+                }
+            }
+            "updateGear" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { row ->
+                    dbPlayers[id] = row.copy(
+                        wardrobe = args[1] as Int, pistolLoaded = args[2] as Boolean,
+                        swordDurability = args[3] as Int, pistolDurability = args[4] as Int,
+                    ); 1
+                }
+            }
+            "updateAttributes" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(attributes = args[1] as game.server.entities.PlayerAttributes); 1 }
+            }
+            "updateSkills" -> {
+                val id = args!![0] as Long
+                writeHook(id)
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(skills = args[1] as game.server.entities.PlayerSkills); 1 }
             }
             "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
             "saveSession" -> {
@@ -254,6 +321,7 @@ abstract class GameExchangeFixture {
                 it.username.equals(args!![0] as String, ignoreCase = true)
             }
             else -> error("$method is not stubbed")
+        }
         }
     }
 
@@ -295,7 +363,13 @@ abstract class GameExchangeFixture {
                 saved
             }
             "deleteById" -> {
-                dbInventory.remove(args!![0] as Long)
+                val id = args!![0] as Long
+                val row = dbInventory.values.firstOrNull { it.id == id }
+                if (row != null && (blockedPlayerSaveId == null || row.playerId == blockedPlayerSaveId)) {
+                    playerSaveEntered?.countDown()
+                    blockPlayerSave?.await(15, TimeUnit.SECONDS)
+                }
+                dbInventory.remove(id)
                 Unit
             }
             "updateDurability" -> {

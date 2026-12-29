@@ -285,7 +285,8 @@ class AuthTest {
                     1
                 }
             }
-            "savePosition" -> 1
+            "savePosition", "updateWallet", "updateVitals", "updateWounds", "updateProgressValues",
+            "updateQuestState", "updateGear", "updateAttributes", "updateSkills" -> 1
             else -> error("$method is not stubbed")
         }
     }

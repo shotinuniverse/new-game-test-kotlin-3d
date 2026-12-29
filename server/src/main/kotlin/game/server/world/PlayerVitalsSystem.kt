@@ -150,6 +150,7 @@ internal class PlayerVitalsSystem(
                 player.x = 0f
                 player.y = 0f
                 player.z = 0f
+                progressSystem.markPositionDirty(player)
                 player.updatedAt = now
                 player.poseBudget = WorldCollision.PoseBudget()
                 player.lastAttackAt = null

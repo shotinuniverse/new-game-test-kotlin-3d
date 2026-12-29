@@ -115,6 +115,7 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
         assertEquals(0, repeated.players.first { it.id == second }.gold)
         assertEquals(50, exchange(GameProtocol.interactRequest(first, chest.id)).self().gold)
 
+        world.locked { world.leave(first) }
         world.clearPlayersForTest()
         val restored = snapshot(joinAs(first))
         assertTrue(restored.chests.single().isOpen)
