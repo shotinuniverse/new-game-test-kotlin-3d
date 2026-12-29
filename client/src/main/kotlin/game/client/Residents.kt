@@ -341,8 +341,8 @@ internal class Residents {
             glTranslatef(p.pos.x,p.pos.y,p.pos.z)
             glRotatef(p.yaw,0f,1f,0f)
             if (p.guard && cityWorld && !p.fullDetail) {
-                CityCrowdModels.draw(guardModel, 6, p.walking, false, p.stridePhase, true)
-            } else if (p.guard) drawGuard(p,time) else drawPerson(i,p.walking,time,p.fleeing,p.stridePhase,
+                CityCrowdModels.draw(cityGuardModel, 6, p.walking, false, p.stridePhase, true)
+            } else if (p.guard) drawGuard(p,time,cityWorld) else drawPerson(i,p.walking,time,p.fleeing,p.stridePhase,
                 cityWorld, !p.fullDetail)
             glPopMatrix()
         }
@@ -365,8 +365,16 @@ internal class Residents {
                 if (i%3==2) wardrobe=wardrobe.toggle(WearSlot.CHEST)
             }
         }
-        private val guardModel = SkeletalModel().apply { wardrobe = wardrobe.select(Outfit.ARMOR) }
-        private fun drawGuard(guard: Citizen, time: Float) {
+        private val cityGuardModel = SkeletalModel().apply {
+            investigatorEnabled = false
+            wardrobe = wardrobe.select(Outfit.DAILY)
+        }
+        private val legacyGuardModel = SkeletalModel().apply {
+            wardrobe = wardrobe.select(Outfit.DAILY)
+            investigatorResource = "/meshes/hero_investigator.glb"
+        }
+        private fun drawGuard(guard: Citizen, time: Float, city: Boolean) {
+            val guardModel = if (city) cityGuardModel else legacyGuardModel
             SkeletalAnimator.animate(guardModel,if (guard.walking) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE,if (guard.walking) guard.stridePhase else time*2f,0f)
             val elapsed = (System.currentTimeMillis()/1000.0 - guard.weaponChangedAt).toFloat()
             val progress = (elapsed / Flintlock.DRAW_SECONDS).coerceIn(0f, 1f)

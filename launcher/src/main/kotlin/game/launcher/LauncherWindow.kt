@@ -38,6 +38,7 @@ class LauncherWindow(
     private val sessions: SessionStore,
     private val api: GameApi,
     private val log: Path,
+    private val manualUpdates: Boolean = java.lang.Boolean.getBoolean("game.launcher.manualUpdates"),
 ) : JFrame("Игра — лаунчер") {
     private val runner = GameRunner(install, settings.gameEndpoint.toString(), log)
     private val updater = Updater(install, api)
@@ -74,6 +75,9 @@ class LauncherWindow(
 
     init {
         defaultCloseOperation = EXIT_ON_CLOSE
+        javaClass.getResource("/game/launcher/app-client.png")?.let {
+            iconImage = javax.imageio.ImageIO.read(it)
+        }
         listOf(loginButton,playButton).forEach { LauncherTheme.style(it,true) }
         listOf(registerButton,guestButton,logoutButton,updateButton).forEach { LauncherTheme.style(it) }
         listOf(username,password).forEach {
@@ -115,7 +119,21 @@ class LauncherWindow(
         logoutButton.addActionListener { signOut() }
 
         updateButton.addActionListener { checkUpdates(manual = true) }
-        checkUpdates(manual = false)
+        if (!manualUpdates) {
+            checkUpdates(manual = false)
+        } else if (version == null) {
+            show(LOGIN)
+            setStatus("Для установки нажмите «Обновить игру».", false)
+        } else {
+            setBusy(true)
+            background {
+                try {
+                    restore(version, null)
+                } finally {
+                    onUi { setBusy(false) }
+                }
+            }
+        }
     }
 
     /** Панель входа: логин и пароль, регистрация, гостевой вход. */

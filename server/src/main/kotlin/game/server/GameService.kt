@@ -159,6 +159,7 @@ class GameService(private val world: GameWorld) {
                 is ClientCommand.RaiseAttribute -> outcome(request.playerId, world.raiseAttribute(request.playerId, request.attribute, request.target))
                 is ClientCommand.Dress -> outcome(request.playerId, world.dress(request.playerId, request.wardrobe))
                 is ClientCommand.Equip -> outcome(request.playerId, world.equip(request.playerId, request.weapon))
+                is ClientCommand.EquipItem -> outcome(request.playerId, world.equipItem(request.playerId, request.invId))
                 is ClientCommand.Reload -> outcome(request.playerId, world.reload(request.playerId))
                 is ClientCommand.Fire -> outcome(request.playerId, world.fire(request.playerId, request.pitch))
                 is ClientCommand.Interact -> outcome(request.playerId, world.interact(request.playerId, request.targetId))
@@ -166,9 +167,7 @@ class GameService(private val world: GameWorld) {
                 is ClientCommand.Use -> outcome(request.playerId, world.use(request.playerId, request.invId))
                 is ClientCommand.Sell -> outcome(request.playerId, world.sell(request.playerId, request.invId))
                 is ClientCommand.Drop -> outcome(request.playerId, world.drop(request.playerId, request.invId))
-                is ClientCommand.Repair -> outcome(
-                    request.playerId, world.repair(request.playerId, request.invId, request.weapon),
-                )
+                is ClientCommand.Repair -> outcome(request.playerId, world.repair(request.playerId, request.invId))
                 is ClientCommand.Leave -> {
                     if (!world.leave(request.playerId)) {
                         return@locked Handled.Raw(Reply.Text(HttpStatus.BAD_REQUEST, "Unknown player"))

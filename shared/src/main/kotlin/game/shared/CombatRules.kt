@@ -47,8 +47,8 @@ object CombatRules {
             else -> CombatKind.HIT
         }
 
-    fun meleeDamage(level: Int, itemBonus: Int, skillBonus: Int, kind: CombatKind): Int {
-        val base = Leveling.attackDamage(level) + itemBonus + skillBonus
+    fun meleeDamage(level: Int, itemBonus: Int, skillBonus: Int, kind: CombatKind, weaponBaseDamage: Int = 25): Int {
+        val base = Leveling.attackDamage(level, weaponBaseDamage) + itemBonus + skillBonus
         return when (kind) {
             CombatKind.CRITICAL -> base + base / 2
             CombatKind.COUNTER -> base + base / 3
@@ -82,8 +82,9 @@ class SwordGuard(private val allowance: Long = 0L) {
     fun absorb(
         damage: Int, yaw: Float, dx: Float, dz: Float, now: Long, windupAt: Long, progress: CharacterProgress,
         stance: CombatStance = CombatStance.NEUTRAL,
+        weaponCanBlock: Boolean = true,
     ): Int {
-        if (!held || !CombatRules.canBlock(progress) || !WorldRules.facingAttack(yaw, dx, dz)) return 0
+        if (!weaponCanBlock || !held || !CombatRules.canBlock(progress) || !WorldRules.facingAttack(yaw, dx, dz)) return 0
         return if (CombatRules.canParry(progress) && parry(now, windupAt)) damage
         else WorldRules.blockedDamage(damage, stance)
     }

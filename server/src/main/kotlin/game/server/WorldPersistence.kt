@@ -16,8 +16,6 @@ import game.server.repositories.MovementLogRepository
 import game.server.repositories.PlayerRepository
 import game.server.repositories.PurchaseRequestRepository
 import game.server.repositories.WorldObjectRepository
-import game.shared.CharacterProgress
-import game.server.entities.withProgress
 import game.shared.Durability
 import game.shared.SiteProfile
 import org.springframework.transaction.support.TransactionTemplate
@@ -48,7 +46,9 @@ internal class WorldPersistence(
 
     private val pendingCreeps = mutableMapOf<Long, Pair<Long, CreepState>>()
     private val dirtyPositions = mutableSetOf<Long>()
+    private val dirtyEquipment = mutableSetOf<Long>()
     private val dirtyProgress = mutableSetOf<Long>()
+    private val savedSnapshots = mutableMapOf<Long, ProgressSnapshot>()
     private val departed = mutableListOf<SimPlayer>()
     private val pendingInventoryInserts = mutableListOf<Pair<Long, SimItem>>()
     private val pendingInventoryDeletes = mutableListOf<Pair<Long, Long>>()
@@ -64,9 +64,16 @@ internal class WorldPersistence(
     private var logPruneBefore: ZonedDateTime? = null
     fun markPosition(owner: Long) { dirtyPositions += owner }
 
+    fun markEquipment(owner: Long) { dirtyEquipment += owner }
+
+    internal fun pendingDirtyProgressCountForTest(): Int = locked { dirtyProgress.size }
+
     fun markProgress(owner: Long) {
         dirtyProgress += owner
-        dirtyPositions += owner
+    }
+
+    fun trackLoaded(player: game.server.entities.Player) {
+        locked { savedSnapshots[player.id] = ProgressSnapshot.fromDb(player) }
     }
 
     fun markDeparted(player: SimPlayer) {
@@ -100,7 +107,9 @@ internal class WorldPersistence(
         pendingCreeps.clear()
         nextTempInvId = -1L
         dirtyPositions.clear()
+        dirtyEquipment.clear()
         dirtyProgress.clear()
+        savedSnapshots.clear()
         departed.clear()
         pendingInventoryInserts.clear()
         pendingInventoryDeletes.clear()
@@ -269,7 +278,7 @@ internal class WorldPersistence(
 
     fun markInventoryUpdate(playerId: Long, item: SimItem) {
         if (item.id <= 0L) return
-        pendingInventoryUpdates[item.id] = InventoryUpdate(playerId, item.id, Durability.clamp(item.durability))
+        pendingInventoryUpdates[item.id] = InventoryUpdate(playerId, item.id, Durability.clamp(item.durability), item.loaded)
     }
 
     /** Пишет накопленные изменения в базу. Вызывать после [locked], не внутри него.
@@ -312,6 +321,14 @@ internal class WorldPersistence(
                             committedPurchases.remove(committedPurchases.first())
                         }
                     }
+                    for (row in job.progress) {
+                        savedSnapshots[row.id] = row.snapshot
+                    }
+                    for (player in job.departed) {
+                        if (player.id !in players && player.id !in dirtyProgress && departed.none { it.id == player.id }) {
+                            savedSnapshots.remove(player.id)
+                        }
+                    }
                     var changed = false
                     for ((insert, id) in job.insertedIds) {
                         val item = insert.item
@@ -334,6 +351,7 @@ internal class WorldPersistence(
         val owners = LinkedHashSet<Long>()
         owners += pendingCreeps.values.map { it.first }
         owners += dirtyProgress
+        owners += dirtyEquipment
         owners += departed.map { it.id }
         owners += pendingInventoryInserts.map { it.first }
         owners += pendingInventoryDeletes.map { it.first }
@@ -358,35 +376,41 @@ internal class WorldPersistence(
         val chestOwner = pendingChestOwner?.takeIf { it == owner }
         val wasDirtyProgress = owner in dirtyProgress
         val departedPlayer = departed.find { it.id == owner }
-        val progress = when {
-            wasDirtyProgress -> (players[owner] ?: departedPlayer)?.let(::progressWrite)
-            departedPlayer != null -> progressWrite(departedPlayer)
+        val source = if (wasDirtyProgress || departedPlayer != null) (players[owner] ?: departedPlayer) else null
+        val snapshot = source?.let { ProgressSnapshot.fromSim(it) }
+        val mask = snapshot?.changedMask(savedSnapshots[owner]) ?: 0
+        val progress = if (snapshot != null && (mask != 0 || chestOwner != null)) {
+            ProgressWrite(owner, snapshot, mask)
+        } else null
+        check(chestOwner == null || (players[owner] != null || departedPlayer != null)) { "Missing progress for chest reward owner $owner" }
+        val checkpointDue = positionCheckpointDue
+        val position = when {
+            departedPlayer != null -> PositionWrite(departedPlayer.id, departedPlayer.x, departedPlayer.y, departedPlayer.z, departedPlayer.yaw)
+            checkpointDue && owner in dirtyPositions -> {
+                val player = players[owner]
+                if (player != null && !player.isDead) PositionWrite(player.id, player.x, player.y, player.z, player.yaw) else null
+            }
             else -> null
         }
-        check(chestOwner == null || progress != null) { "Missing progress for chest reward owner $owner" }
-        val checkpointDue = positionCheckpointDue
-        val position = if (checkpointDue && owner in dirtyPositions) {
-            val player = players[owner]
-            if (player != null && !player.isDead && !wasDirtyProgress) {
-                PositionWrite(player.id, player.x, player.y, player.z, player.yaw)
-            } else null
-        } else null
+        val equipmentPair = if (owner in dirtyEquipment) (players[owner]?.equipment ?: departedPlayer?.equipment)?.let { owner to it } else null
+        dirtyEquipment.remove(owner)
         val inserts = pendingInventoryInserts.filter { it.first == owner }.map { (_, item) ->
             InventoryInsert(owner, item, item.itemId, Durability.clamp(item.durability))
         }
         val deletes = pendingInventoryDeletes.filter { it.first == owner }
         val updates = pendingInventoryUpdates.values.filter { it.owner == owner }
         val purchases = pendingPurchases.filter { it.id.playerId == owner }
+        // Снимаем признаки ДО возможного раннего выхода: иначе при нулевой маске или мёртвом игроке они залипают.
+        if (wasDirtyProgress) dirtyProgress.remove(owner)
         if (checkpointDue && owner in dirtyPositions) {
             dirtyPositions.remove(owner)
             if (dirtyPositions.isEmpty()) positionCheckpointDue = false
         }
         val states = pendingCreeps.values.filter { it.first == owner }
         if (states.isEmpty() && progress == null && position == null && inserts.isEmpty() && deletes.isEmpty() &&
-            updates.isEmpty() && purchases.isEmpty()) {
+            updates.isEmpty() && purchases.isEmpty() && equipmentPair == null) {
             return null
         }
-        if (wasDirtyProgress) dirtyProgress.remove(owner)
         pendingCreeps.entries.removeAll { it.value.first == owner }
         val leaving = if (departedPlayer != null) {
             departed.removeAll { it.id == owner }
@@ -400,7 +424,7 @@ internal class WorldPersistence(
         return PersistJob(
             progress?.let(::listOf) ?: emptyList(),
             position?.let(::listOf) ?: emptyList(),
-            inserts, deletes, purchases, chestOwner, null, leaving, creeps = states, updates = updates,
+            inserts, deletes, purchases, chestOwner, null, leaving, creeps = states, updates = updates, equipment = equipmentPair,
         )
     }
 
@@ -412,6 +436,7 @@ internal class WorldPersistence(
         val departedIds = job.departed.mapTo(HashSet()) { it.id }
         dirtyProgress += job.progress.map { it.id }.filter { it in players || it !in departedIds }
         dirtyPositions += job.positions.map { it.id }
+        job.equipment?.let { (owner, _) -> dirtyEquipment += owner }
         val present = departed.mapTo(HashSet()) { it.id }
         for (player in job.departed) {
             if (player.id !in present && player.id !in players) departed += player
@@ -442,35 +467,24 @@ internal class WorldPersistence(
     private fun writePersistJob(job: PersistJob) {
         for ((_,state) in job.creeps) objectRepo.saveCreep(state)
         for (row in job.progress) {
-            val dbPlayer = playerRepo.findById(row.id).orElse(null)
-            if (dbPlayer == null) {
-                check(job.chestOwner != row.id) { "Missing player for chest reward owner ${row.id}" }
-                continue
+            val s = row.snapshot
+            val mask = row.mask
+            if (mask and ProgressSnapshot.MASK_WALLET != 0) playerRepo.updateWallet(row.id, s.gold)
+            if (mask and ProgressSnapshot.MASK_VITALS != 0) playerRepo.updateVitals(row.id, s.hp)
+            if (mask and ProgressSnapshot.MASK_WOUNDS != 0) {
+                playerRepo.updateWounds(row.id, s.legWound, s.armWound, s.legBleed, s.armBleed, s.legBleedRate, s.armBleedRate)
             }
-            val positioned = if (sites == SiteProfile.CITY)
-                dbPlayer.copy(cityX = row.x, cityY = row.y, cityZ = row.z, cityYaw = row.yaw)
-            else dbPlayer.copy(x = row.x, y = row.y, z = row.z, yaw = row.yaw)
-            playerRepo.save(positioned.withProgress(row.characterProgress).copy(
-                gold = row.gold,
-                xp = row.xp,
-                pistolLoaded = row.pistolLoaded,
-                legWound = row.legWound,
-                armWound = row.armWound,
-                legBleed = row.legBleed,
-                armBleed = row.armBleed,
-                legBleedRate = row.legBleedRate,
-                armBleedRate = row.armBleedRate,
-                swordDurability = row.swordDurability,
-                pistolDurability = row.pistolDurability,
-                wardrobe = row.wardrobe,
-                questStep = row.questStep,
-                questCount = row.questCount,
-                bellQuest = row.bellQuest,
-                laboratory = row.laboratory,
-                level = row.level,
-                hp = row.hp,
-            ))
+            if (mask and ProgressSnapshot.MASK_PROGRESS != 0) playerRepo.updateProgressValues(row.id, s.xp, s.level)
+            if (mask and ProgressSnapshot.MASK_QUEST != 0) {
+                playerRepo.updateQuestState(row.id, s.questStep, s.questCount, s.bellQuest, s.laboratory)
+            }
+            if (mask and ProgressSnapshot.MASK_WARDROBE != 0) {
+                playerRepo.saveOutfitPresets(row.id, s.wardrobe)
+            }
+            if (mask and ProgressSnapshot.MASK_ATTRIBUTES != 0) playerRepo.updateAttributes(row.id, s.attributes)
+            if (mask and ProgressSnapshot.MASK_SKILLS != 0) playerRepo.updateSkills(row.id, s.skills)
         }
+        job.equipment?.let { (owner, eq) -> playerRepo.saveEquipment(owner, eq) }
         for (row in job.positions) {
             if (sites == SiteProfile.CITY) playerRepo.saveCityPosition(row.id,row.x,row.y,row.z,row.yaw)
             else playerRepo.savePosition(row.id, row.x, row.y, row.z, row.yaw)
@@ -482,7 +496,7 @@ internal class WorldPersistence(
             job.insertedIds += insert to saved.id
         }
         for (update in job.updates) {
-            inventoryRepo.updateDurability(update.id, update.durability)
+            inventoryRepo.updateWeaponState(update.id, update.durability, update.loaded)
         }
         for ((_, id) in job.deletes) {
             if (id > 0L) inventoryRepo.deleteById(id)
@@ -492,64 +506,16 @@ internal class WorldPersistence(
         job.pruneBefore?.let { movementLogRepo.deleteByCreatedAtBefore(it) }
     }
 
-    private fun progressWrite(player: SimPlayer) = ProgressWrite(
-        id = player.id,
-        gold = player.gold,
-        xp = player.xp,
-        characterProgress = player.progress,
-        pistolLoaded = player.pistolLoaded,
-        legWound = player.wounds.legSeconds,
-        armWound = player.wounds.armSeconds,
-        legBleed = player.wounds.legBleedSeconds,
-        armBleed = player.wounds.armBleedSeconds,
-        legBleedRate = player.wounds.legBleedRate,
-        armBleedRate = player.wounds.armBleedRate,
-        swordDurability = Durability.clamp(player.swordDurability),
-        pistolDurability = Durability.clamp(player.pistolDurability),
-        wardrobe = player.wardrobe.code,
-        questStep = player.adventure.questStep,
-        questCount = player.adventure.questCount,
-        bellQuest = player.bellQuest,
-        laboratory = player.laboratory,
-        level = player.level,
-        hp = player.hp,
-        x = player.x,
-        y = player.y,
-        z = player.z,
-        yaw = player.yaw,
-    )
-
     private data class ProgressWrite(
         val id: Long,
-        val gold: Int,
-        val xp: Int,
-        val characterProgress: CharacterProgress,
-        val pistolLoaded: Boolean,
-        val legWound: Float,
-        val armWound: Float,
-        val legBleed: Float,
-        val armBleed: Float,
-        val legBleedRate: Float,
-        val armBleedRate: Float,
-        val swordDurability: Int,
-        val pistolDurability: Int,
-        val wardrobe: Int,
-        val questStep: Int,
-        val questCount: Int,
-        val bellQuest: Int,
-        val laboratory: Int,
-        val level: Int,
-        val hp: Int,
-        val x: Float,
-        val y: Float,
-        val z: Float,
-        val yaw: Float,
+        val snapshot: ProgressSnapshot,
+        val mask: Int,
     )
 
     private data class PositionWrite(val id: Long, val x: Float, val y: Float, val z: Float, val yaw: Float)
 
     private data class InventoryInsert(val owner: Long, val item: SimItem, val itemId: Long, val durability: Int)
-    private data class InventoryUpdate(val owner: Long, val id: Long, val durability: Int)
+    private data class InventoryUpdate(val owner: Long, val id: Long, val durability: Int, val loaded: Boolean?)
 
     private class PersistJob(
         val progress: List<ProgressWrite>,
@@ -562,6 +528,7 @@ internal class WorldPersistence(
         val departed: List<SimPlayer> = emptyList(),
         val creeps: List<Pair<Long, CreepState>> = emptyList(),
         val updates: List<InventoryUpdate> = emptyList(),
+        val equipment: Pair<Long, game.shared.PlayerEquipment>? = null,
         val insertedIds: MutableList<Pair<InventoryInsert, Long>> = mutableListOf(),
     )
 

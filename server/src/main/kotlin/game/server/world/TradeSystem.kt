@@ -9,7 +9,6 @@ import game.server.world.entities.SimItem
 import game.shared.Durability
 import game.shared.GameItems
 import game.shared.SiteProfile
-import game.shared.Weapon
 import game.shared.WorldSnapshot
 
 internal class TradeSystem(
@@ -78,33 +77,11 @@ internal class TradeSystem(
         return Outcome.Ok(snapshot(playerId))
     }
 
-    /**
-     * Ремонт у мастера: торговец чинит конкретный экземпляр из рюкзака или
-     * собственное оружие героя. Цена растёт с недостающей прочностью.
-     */
-    fun repair(playerId: Long, invId: Long? = null, weapon: Weapon? = null): Outcome {
+    /** Ремонт у мастера: чинится только конкретный экземпляр inventory по его каталожной цене. */
+    fun repair(playerId: Long, invId: Long): Outcome {
         val player = presence.activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
-        if (!sites.tradeMerchant(player.x,player.y,player.z)) return Outcome.Refused("Мастер слишком далеко")
-        if (weapon != null) {
-            val current = when (weapon) {
-                Weapon.SWORD -> player.swordDurability
-                Weapon.PISTOL -> player.pistolDurability
-                Weapon.HOLSTERED -> return Outcome.Refused("Неизвестное оружие")
-            }
-            if (current >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")
-            val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
-            val cost = Durability.repairCost(current, basePrice)
-            if (player.gold < cost) return Outcome.Refused("Не хватает золота")
-            player.gold -= cost
-            when (weapon) {
-                Weapon.SWORD -> player.swordDurability = Durability.MAX
-                Weapon.PISTOL -> player.pistolDurability = Durability.MAX
-                Weapon.HOLSTERED -> Unit
-            }
-            progressSystem.saveProgress(player)
-            return Outcome.Ok(snapshot(playerId))
-        }
+        if (!sites.tradeMerchant(player.x, player.y, player.z)) return Outcome.Refused("Мастер слишком далеко")
         val item = inventories[playerId]?.find { it.id == invId } ?: return Outcome.Refused("No such item")
         if (!GameItems.isWeapon(item.type)) return Outcome.Refused("Это не оружие")
         if (item.durability >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")
@@ -114,6 +91,8 @@ internal class TradeSystem(
         if (player.gold < cost) return Outcome.Refused("Не хватает золота")
         player.gold -= cost
         item.durability = Durability.MAX
+        if (player.equipment.meleeId == item.id) player.swordDurability = Durability.MAX
+        if (player.equipment.pistolId == item.id) player.pistolDurability = Durability.MAX
         persistence.markInventoryUpdate(playerId, item)
         progressSystem.saveProgress(player)
         return Outcome.Ok(snapshot(playerId))

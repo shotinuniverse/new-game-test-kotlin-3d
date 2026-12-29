@@ -36,7 +36,7 @@ class CityPersistenceTest {
         } finally {
             if (previous == null) System.clearProperty("game.world") else System.setProperty("game.world",previous)
         }
-        val row = players.saveAndFlush(Player(
+        val row = players.save(Player(
             username = "city-persistence", passwordHash = "", displayName = "City",
             sessionToken = "city-test-token", sessionExpiresAt = Instant.now().plusSeconds(3600),
             gold = 100, x = 12f, z = 15f,

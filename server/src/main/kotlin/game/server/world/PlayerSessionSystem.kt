@@ -64,10 +64,10 @@ internal class PlayerSessionSystem(
 
         // Инвентарь игрока из базы; бонусы к характеристикам выводятся из его предметов
         val itemsForSale = catalog.shopItems()
-        val items = inventoryRepo.findByPlayerId(dbPlayer.id).mapNotNull { row ->
-            itemsForSale.find { it.id == row.itemId }?.let {
-                SimItem(row.id, it.id, it.type, Durability.clamp(row.durability))
-            }
+        val items = inventoryRepo.findByPlayerId(dbPlayer.id).map { row ->
+            val type = row.itemType ?: itemsForSale.firstOrNull { it.id == row.itemId }?.type
+                ?: throw IllegalStateException("Missing item type for inventory row ${row.id} item ${row.itemId}")
+            SimItem(row.id, row.itemId, type, Durability.clamp(row.durability), row.loaded ?: true)
         }.toMutableList()
         return accounts.withCurrentSession(dbPlayer.id, session) { expiresAt ->
             if (expiresAt == null) JoinResult.Unauthorized
@@ -104,6 +104,9 @@ internal class PlayerSessionSystem(
         if (presence.isJoined(dbPlayer.id)) return JoinResult.Conflict
         // Сохраняем последнюю позу, если предыдущее окно закрылось без LEAVE.
         if (dbPlayer.id in players) leave(dbPlayer.id)
+        val eq = dbPlayer.equipment
+        val equippedMelee = items.firstOrNull { it.id == eq.meleeId }
+        val equippedPistol = items.firstOrNull { it.id == eq.pistolId }
         val maxHp = progressSystem.maxHpFor(dbPlayer.level, items)
         val hp = dbPlayer.hp.coerceIn(0, maxHp)
         val now = clock.nanoTime()
@@ -140,6 +143,7 @@ internal class PlayerSessionSystem(
             gold = dbPlayer.gold,
             xp = dbPlayer.xp,
             level = dbPlayer.level,
+            weapon = if (equippedMelee != null) game.shared.Weapon.SWORD else game.shared.Weapon.HOLSTERED,
             isDead = hp == 0,
             respawnTimer = if (hp == 0) Leveling.RESPAWN_SECONDS else 0f,
             diedAt = now,
@@ -148,7 +152,9 @@ internal class PlayerSessionSystem(
             adventure = AdventureState(dbPlayer.questStep, dbPlayer.questCount),
             progress = dbPlayer.toProgress(),
             wardrobe = Wardrobe(dbPlayer.wardrobe),
-            pistolLoaded = dbPlayer.pistolLoaded,
+            equipment = eq,
+            meleeType = equippedMelee?.type ?: game.shared.GameItems.SWORD,
+            pistolLoaded = equippedPistol?.loaded ?: dbPlayer.pistolLoaded,
             staminaAt = now,
             lastMovedAt = now - IDLE_AFTER_NANOS,
             wounds = if (hp == 0) Wounds.NONE else Wounds(
@@ -160,10 +166,11 @@ internal class PlayerSessionSystem(
                 dbPlayer.armBleedRate.coerceAtLeast(0f),
             ),
             woundsAt = now,
-            swordDurability = Durability.clamp(dbPlayer.swordDurability),
-            pistolDurability = Durability.clamp(dbPlayer.pistolDurability),
+            swordDurability = Durability.clamp(equippedMelee?.durability ?: dbPlayer.swordDurability),
+            pistolDurability = Durability.clamp(equippedPistol?.durability ?: dbPlayer.pistolDurability),
         )
         players[player.id] = player
+        persistence.trackLoaded(dbPlayer)
         inventories[player.id] = items
         presence.attach(player.id, session, expiresAt)
         if (hp == 0) progressSystem.saveProgress(player)

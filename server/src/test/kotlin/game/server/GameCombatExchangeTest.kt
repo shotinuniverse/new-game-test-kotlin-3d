@@ -271,7 +271,7 @@ class GameCombatExchangeTest : GameExchangeFixture() {
         val initial = camp()
         assertEquals(setOf(1000L, 1003L, 1004L), initial.map { it.id }.toSet())
         val target = initial.single { it.id == 1003L }
-        approach(player, target.x, target.y, target.z)
+        approach(player, target.x, target.y, target.z + 1.2f)
         repeat(4) {
             clock.addAndGet(500_000_000L)
             exchange(GameProtocol.attackRequest(player))
@@ -296,7 +296,7 @@ class GameCombatExchangeTest : GameExchangeFixture() {
         refuse(GameProtocol.attackRequest(first, creep.id))
         refuse(GameProtocol.interactRequest(first, creep.id))
         // Подходим вместе, чтобы первый игрок не ждал второго под ударами.
-        approach(first, creep.x, creep.y, creep.z, companionId = second)
+        approach(first, creep.x, creep.y, creep.z + 1.2f, companionId = second)
 
         fun attack(id: Long) = snapshot(exchange(GameProtocol.attackRequest(id, creep.id))).entities.single { it.id == 1000L }
         assertEquals(55, attack(first).hp)
@@ -600,6 +600,7 @@ class GameCombatExchangeTest : GameExchangeFixture() {
     @Test
     fun `observer sees windup before impact and stale life cannot trigger it`() {
         val me = swordsman(50)
+        world.setWoundRollsForTest(chance = 1f, kind = 0f)
         beginWindup(me)
         val observer = joinCampObserver()
         refuse(GameProtocol.swordWindupRequest(me, 1))

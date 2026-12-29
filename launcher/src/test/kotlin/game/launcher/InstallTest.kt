@@ -45,7 +45,17 @@ class InstallTest {
 
     @Test
     fun `update button retries on login screen and skips an already installed release`() {
+        exerciseUpdateButton(false)
+    }
+
+    @Test
+    fun `manual startup waits for click before downloading a published build`() {
+        exerciseUpdateButton(true)
+    }
+
+    private fun exerciseUpdateButton(manual: Boolean) {
         assumeTrue(!java.awt.GraphicsEnvironment.isHeadless())
+        if (manual) publish("2.0")
         lateinit var window: LauncherWindow
         lateinit var button: javax.swing.JButton
         fun find(component: java.awt.Component): javax.swing.JButton? {
@@ -63,12 +73,16 @@ class InstallTest {
         }
         javax.swing.SwingUtilities.invokeAndWait {
             val settings = Settings(URI.create("http://127.0.0.1:${stub.server.address.port}"))
-            window = LauncherWindow(install, settings, SessionStore(tmp.resolve("session")), stub.api, tmp.resolve("log"))
+            window = LauncherWindow(install, settings, SessionStore(tmp.resolve("session")), stub.api, tmp.resolve("log"), manual)
             button = checkNotNull(find(window))
         }
         try {
             awaitIdle()
-            publish("2.0")
+            if (manual) {
+                assertEquals(0, stub.downloads.get())
+                assertEquals(null, install.currentVersion())
+                assertEquals(256, window.iconImage.getWidth(null))
+            } else publish("2.0")
             repeat(2) {
                 javax.swing.SwingUtilities.invokeAndWait {
                     assertEquals("Обновить игру", button.text)

@@ -37,6 +37,6 @@ object Leveling {
     /** Максимальное здоровье игрока уровня [level]. */
     fun maxHp(level: Int): Int = 100 + 20 * (level.coerceAtLeast(1) - 1)
 
-    /** Урон игрока уровня [level]. */
-    fun attackDamage(level: Int): Int = 25 + 5 * (level.coerceAtLeast(1) - 1)
+    /** Урон игрока уровня [level]: базовый урон выбранного оружия плюс прибавка за уровни после первого. */
+    fun attackDamage(level: Int, baseDamage: Int = 25): Int = baseDamage + 5 * (level.coerceAtLeast(1) - 1)
 }

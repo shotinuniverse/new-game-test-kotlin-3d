@@ -176,7 +176,7 @@ class CityWorldExchangeTest : GameExchangeFixture() {
     }
 
     @Test fun `city trade laboratory and positions survive restart without changing legacy position`() {
-        val account = createAccount(gold = 100)
+        val account = createAccount(gold = 1000)
         val city = cityWorld()
         val joined = city.join(account.id,account.sessionToken) as GameWorld.JoinResult.Ok
         assertEquals(SiteProfile.CITY,joined.snapshot.siteProfile)
@@ -185,15 +185,17 @@ class CityWorldExchangeTest : GameExchangeFixture() {
         val bought = city.buy(id,6) as GameWorld.Outcome.Ok
         val item = bought.snapshot.inventory.single()
         assertTrue(city.sell(id,item.invId) is GameWorld.Outcome.Ok)
+        assertTrue(city.buy(id,10) is GameWorld.Outcome.Ok)
         city.leave(id)
         city.flushPersistence()
+        val questItem = dbInventory.values.single { it.playerId==id && it.itemId==10L }
         val saved = dbPlayers.getValue(id)
         assertEquals(account.x,saved.x)
         assertNotNull(saved.cityX)
 
-        fun place(x: Float, z: Float) {
+        fun place(x: Float, z: Float, yaw: Float = 0f) {
             val row = dbPlayers.getValue(id)
-            dbPlayers[id] = row.copy(cityX = x,cityY = CityTerrain.walkingHeight(x,z),cityZ = z,cityYaw = 0f)
+            dbPlayers[id] = row.copy(cityX = x,cityY = CityTerrain.walkingHeight(x,z),cityZ = z,cityYaw = yaw)
         }
         fun station(s: Laboratory.Station) {
             val p = CitySites.clearPoint(CitySites.lab.world(s.x,s.z))
@@ -211,9 +213,11 @@ class CityWorldExchangeTest : GameExchangeFixture() {
 
         val guardian = CitySites.guardian()
         val beside = CitySites.clearPoint(game.shared.CityPoint(guardian.x+1f,guardian.z))
-        place(beside.x,beside.z)
+        place(beside.x,beside.z,kotlin.math.atan2(guardian.x-beside.x,guardian.z-beside.z))
         val fight = cityWorld()
         fight.join(id,account.sessionToken) as GameWorld.JoinResult.Ok
+        assertTrue(fight.equipItem(id,questItem.id) is GameWorld.Outcome.Ok)
+        clock.addAndGet(2_000_000_000L)
         repeat(30) {
             if (fight.refresh(id)!!.entities.first { it.id == Laboratory.GUARDIAN }.isDead) return@repeat
             fight.attack(id,Laboratory.GUARDIAN)

@@ -3,38 +3,41 @@ package game.server.repositories
 import game.server.entities.Player
 import java.time.Instant
 import java.time.ZonedDateTime
-import org.springframework.data.jpa.repository.JpaRepository
-import org.springframework.data.jpa.repository.Modifying
-import org.springframework.data.jpa.repository.Query
-import org.springframework.transaction.annotation.Transactional
-import org.springframework.stereotype.Repository
+import java.util.Optional
 
-@Repository
-interface PlayerRepository : JpaRepository<Player, Long> {
-    @Transactional
-    @Modifying
-    @Query("update Player p set p.x = :x, p.y = :y, p.z = :z, p.yaw = :yaw where p.id = :id")
-    fun savePosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int
+data class SessionState(
+    val playerId: Long,
+    val sessionToken: String?,
+    val sessionExpiresAt: Instant?,
+    val lastLogin: ZonedDateTime?,
+    val displayName: String,
+    val passwordHash: String,
+) {
+    fun hasLiveSession(now: Instant): Boolean = sessionToken != null && sessionExpiresAt?.isAfter(now) == true
+}
 
-    @Transactional
-    @Modifying
-    @Query("update Player p set p.cityX = :x, p.cityY = :y, p.cityZ = :z, p.cityYaw = :yaw where p.id = :id")
+interface PlayerRepository {
+    fun findSessionState(id: Long): SessionState?
+    fun findSessionByToken(token: String): SessionState?
+    fun save(player: Player): Player
+    fun findById(id: Long): Optional<Player>
     fun saveCityPosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int
-
-    // Логин нечувствителен к регистру: «Bob» и «bob» — один аккаунт
     fun findByUsernameIgnoreCase(username: String): Player?
     fun existsByUsernameIgnoreCase(username: String): Boolean
-
-    // Токен сессии однозначно указывает на строку игрока: так мир узнаёт владельца запроса
     fun findBySessionToken(sessionToken: String): Player?
-
-    @Transactional
-    @Modifying
-    @Query("update Player p set p.sessionToken = :token, p.sessionExpiresAt = :expiresAt, p.lastLogin = :lastLogin where p.id = :id")
+    fun savePosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int
     fun saveSession(id: Long, token: String, expiresAt: Instant, lastLogin: ZonedDateTime): Int
-
-    @Transactional
-    @Modifying
-    @Query("update Player p set p.sessionToken = null, p.sessionExpiresAt = null where p.sessionToken = :token")
     fun clearSession(token: String): Int
+    fun updateWallet(id: Long, gold: Int): Int
+    fun updateVitals(id: Long, hp: Int): Int
+    fun updateWounds(
+        id: Long, legWound: Float, armWound: Float, legBleed: Float, armBleed: Float,
+        legBleedRate: Float, armBleedRate: Float,
+    ): Int
+    fun updateProgressValues(id: Long, xp: Int, level: Int): Int
+    fun updateQuestState(id: Long, questStep: Int, questCount: Int, bellQuest: Int, laboratory: Int): Int
+    fun saveOutfitPresets(playerId: Long, wardrobeCode: Int): Int
+    fun saveEquipment(playerId: Long, equipment: game.shared.PlayerEquipment): Int
+    fun updateAttributes(id: Long, attributes: game.server.entities.PlayerAttributes): Int
+    fun updateSkills(id: Long, skills: game.server.entities.PlayerSkills): Int
 }

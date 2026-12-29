@@ -2,6 +2,7 @@ package game.client
 
 import game.shared.Leveling
 import game.shared.Weapon
+import game.shared.WorldSnapshot
 import org.lwjgl.opengl.GL11.*
 import java.awt.image.BufferedImage
 import javax.imageio.ImageIO
@@ -51,7 +52,8 @@ internal object HudBelt {
 
     fun draw(w: Float, h: Float, player: Player, belt: QuickBelt, art: InventoryArt,
              labels: (Int) -> String, sword: Int, pistol: Int,
-             image: (String) -> java.awt.image.BufferedImage?) {
+             image: (String) -> java.awt.image.BufferedImage?,
+             snapshot: WorldSnapshot? = null) {
         val scale = scaleFor(w)
         val left = 0f
         val top = h - (HEIGHT + 18f) * scale
@@ -108,7 +110,7 @@ internal object HudBelt {
         for (i in 0 until QuickBelt.SIZE) {
             val selected = (i == 0 && player.weapon == Weapon.SWORD) ||
                 (i == 1 && player.weapon == Weapon.PISTOL)
-            art.slot(belt,i,slotX+i*(slotSize+gap),56f,slotSize,labels(i),selected,sword,pistol,compact=true)
+            art.slot(belt,i,slotX+i*(slotSize+gap),56f,slotSize,labels(i),selected,sword,pistol,compact=true,snapshot=snapshot)
             if (i < QuickBelt.SIZE - 1) {
                 hole(slotX + i * (slotSize + gap) + slotSize + (gap - HOLE_SIZE) / 2f, HOLE_Y, HOLE_SIZE)
             }

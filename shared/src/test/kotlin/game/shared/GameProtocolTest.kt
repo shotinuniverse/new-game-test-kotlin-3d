@@ -268,11 +268,9 @@ class GameProtocolTest {
         assertEquals(listOf(sword), parsed.inventory)
 
         assertEquals(ClientCommand.Repair(7, invId = 5), GameProtocol.parseRequest("REPAIR 7 5"))
-        assertEquals(ClientCommand.Repair(7, weapon = Weapon.SWORD),
-            GameProtocol.parseRequest(GameProtocol.repairGearRequest(7, Weapon.SWORD)))
-        assertEquals(ClientCommand.Repair(7, weapon = Weapon.PISTOL),
-            GameProtocol.parseRequest(GameProtocol.repairGearRequest(7, Weapon.PISTOL)))
         assertEquals("REPAIR 7 5", GameProtocol.repairRequest(7, 5))
+        assertEquals(null, GameProtocol.parseRequest("REPAIR 7 SWORD"))
+        assertEquals(null, GameProtocol.parseRequest("REPAIR 7 PISTOL"))
         assertEquals(null, GameProtocol.parseRequest("REPAIR 7 0"))
         assertEquals(null, GameProtocol.parseRequest("REPAIR 7 HOLSTERED"))
         assertEquals(null, GameProtocol.parseRequest("REPAIR 7"))

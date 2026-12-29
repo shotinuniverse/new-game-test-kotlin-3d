@@ -16,6 +16,10 @@ internal class PlayerProgressSystem(
     private val snapshot: (Long) -> WorldSnapshot,
     private val persistence: WorldPersistence,
 ) {
+    fun markPositionDirty(player: SimPlayer) {
+        persistence.markPosition(player.id)
+    }
+
     fun updatePosition(player: SimPlayer, x: Float, y: Float, z: Float, yaw: Float) {
         if (player.x == x && player.y == y && player.z == z && player.yaw == yaw) return
         player.x = x
@@ -69,7 +73,7 @@ internal class PlayerProgressSystem(
 
     /** Максимальное здоровье уровня плюс бонусы от предметов игрока. */
     fun maxHpFor(level: Int, items: List<SimItem>): Int =
-        Leveling.maxHp(level) + GameItems.bonusOf(items.map { it.type }).hp
+        Leveling.maxHp(level) + GameItems.bonusOf(items.filter { it.type == GameItems.RING }.map { it.type }).hp
 
     /** Пересчитывает предел здоровья после изменения инвентаря и ограничивает текущее здоровье. */
     fun updateMaxHp(player: SimPlayer) {

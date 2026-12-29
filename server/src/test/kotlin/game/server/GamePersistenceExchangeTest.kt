@@ -92,7 +92,7 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
 
         assertThrows(IllegalStateException::class.java) { txWorld.flushPersistence() }
         assertEquals(storedGold, dbPlayers.getValue(id).gold)
-        assertTrue(dbInventory.values.none { it.playerId == id })
+        assertTrue(bagInventoryOf(id).isEmpty())
         assertTrue(txWorld.locked { txWorld.snapshot(id) }.inventory.single().invId < 0L)
 
         txWorld.withPurchaseReplay(id, key) { assertTrue(it) }
@@ -100,7 +100,7 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         txWorld.flushPersistence()
         val saved = txWorld.locked { txWorld.snapshot(id) }.inventory.single()
         assertTrue(saved.invId > 0L)
-        assertEquals(saved.invId, dbInventory.keys.single { dbInventory.getValue(it).playerId == id })
+        assertEquals(saved.invId, bagInventoryOf(id).single().id)
         assertEquals(100, dbPlayers.getValue(id).gold)
     }
 
@@ -120,7 +120,7 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
                 assertTrue(world.leave(id))
             }
         }
-        assertEquals(83, dbInventory.values.single().durability)
+        assertEquals(83, bagInventoryOf().single().durability)
         val restored = snapshot(joinAs(id))
         assertEquals(83, restored.inventory.single().durability)
     }
@@ -135,7 +135,7 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         duringInventoryInsert {
             world.locked { assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.sell(id, temporaryId)) }
         }
-        assertTrue(dbInventory.isEmpty())
+        assertTrue(bagInventoryOf().isEmpty())
         assertTrue(world.locked { world.snapshot(id).inventory }.isEmpty())
     }
 
@@ -156,7 +156,7 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         assertEquals(2, pending.size)
         assertTrue(pending.all { it.invId < 0L })
         assertEquals(2, pending.map { it.invId }.toSet().size)
-        assertTrue(dbInventory.values.none { it.playerId == id })
+        assertTrue(bagInventoryOf(id).isEmpty())
 
         world.locked { world.reload(id) }
         clock.addAndGet(4_000_000_000L)
@@ -164,14 +164,14 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         assertEquals(1, world.locked { world.snapshot(id) }.inventory.size)
 
         world.flushPersistence()
-        assertEquals(1, dbInventory.values.count { it.playerId == id })
+        assertEquals(1, bagInventoryOf(id).size)
         val kept = world.locked { world.snapshot(id) }.inventory.single()
         assertTrue(kept.invId > 0L)
-        assertEquals(kept.invId, dbInventory.keys.single { dbInventory.getValue(it).playerId == id })
+        assertEquals(kept.invId, bagInventoryOf(id).single().id)
 
         world.locked { world.drop(id, kept.invId) }
         world.flushPersistence()
-        assertTrue(dbInventory.values.none { it.playerId == id })
+        assertTrue(bagInventoryOf(id).isEmpty())
 
         world.clearPlayersForTest()
         assertTrue(snapshot(joinAs(id)).inventory.isEmpty())
@@ -258,12 +258,12 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
                 org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isServiceUnavailable,
             )
             assertTrue(writerName.get()?.startsWith("game-persist") == true)
-            assertTrue(dbInventory.isEmpty())
+            assertTrue(bagInventoryOf().isEmpty())
         } finally {
             release.countDown()
             world.stopPersistenceWriter()
         }
-        assertTrue(dbInventory.values.any { it.playerId == id })
+        assertTrue(bagInventoryOf(id).isNotEmpty())
     }
 
     @Test
@@ -277,9 +277,10 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         val armor = buyItem(1)
         val sword = buyItem(2)
         world.locked { world.setGearDurabilityForTest(id, sword = 60) }
+        val equippedSword = world.refresh(id)!!.equipment!!.meleeId!!
         for (command in listOf(
             GameProtocol.useRequest(id, potion), GameProtocol.sellRequest(id, armor),
-            GameProtocol.dropRequest(id, sword), GameProtocol.repairGearRequest(id, Weapon.SWORD),
+            GameProtocol.dropRequest(id, sword), GameProtocol.repairRequest(id, equippedSword),
         )) {
             val release = CountDownLatch(1)
             blockPlayerSave = release
