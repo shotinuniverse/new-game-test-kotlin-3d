@@ -42,6 +42,16 @@ class WeaponRulesTest {
     }
 
     @Test
+    fun `equip item command codec accepts positive and zero ids and rejects malformed input`() {
+        assertEquals(ClientCommand.EquipItem(5L, 42L), GameProtocol.parseRequest(GameProtocol.equipItemRequest(5L, 42L)))
+        assertEquals(ClientCommand.EquipItem(5L, 0L), GameProtocol.parseRequest(GameProtocol.equipItemRequest(5L, 0L)))
+        assertEquals(null, GameProtocol.parseRequest("EQUIP_ITEM 5 -3"))
+        assertEquals(null, GameProtocol.parseRequest("EQUIP_ITEM 5"))
+        assertTrue(GameProtocol.protocolMatches("12"))
+        assertFalse(GameProtocol.protocolMatches("11"))
+    }
+
+    @Test
     fun `axe working part hits with blade head and swept arc covers swing interval`() {
         assertTrue(WeaponRules.sweptHits(0f, 0f, 0f, 0f, 0f, 0f, axe, 0f, -1.05f))
         // За интервал между тиками атакующий сблизился: в конечной позе цель слишком близко (мимо отрезка),

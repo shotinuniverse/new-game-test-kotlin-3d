@@ -150,7 +150,7 @@ class PersistenceLoadBenchmarkTest {
             if (isPg) appendLine("  position_batch_update_position_calls=$posCalls (за 30 батчей)")
             appendLine("  dress_flush_ms p50=${p(dressSamples, 50)} p95=${p(dressSamples, 95)} p99=${p(dressSamples, 99)} failures=$dressFailures ${firstDressError?.take(160).orEmpty()}")
             if (isPg) {
-                appendLine("  dress_position_writes=$dressPosCalls (для 120 смен одежды)")
+                appendLine("  dress_legacy_players_update_statements=$dressPosCalls (для 120 смен одежды)")
                 appendLine("  dress_sql_top:")
                 dressSql.take(8).forEach { appendLine("    $it") }
             }
