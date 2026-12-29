@@ -48,8 +48,17 @@ val publishUpdate by tasks.registering {
     inputs.dir(clientLib)
     inputs.dir(launcherLib)
     inputs.dir(scripts)
-    // Каждая публикация — новая версия со своей меткой времени
-    outputs.upToDateWhen { false }
+    // Локальный запуск сервера переиспользует пакет до изменения входных файлов.
+    // Обычная публикация по-прежнему всегда создаёт новую версию.
+    if (project.hasProperty("localLauncherUpdate")) {
+        val localUpdates = rootProject.file(".local/launcher-updates")
+        require(file(project.property("updatesDir") as String).canonicalFile == localUpdates.canonicalFile)
+        inputs.file(project(":server").layout.buildDirectory.file("libs/server.jar"))
+        inputs.file(rootProject.file("shared/src/main/kotlin/game/shared/GameProtocol.kt"))
+        outputs.dir(localUpdates)
+    } else {
+        outputs.upToDateWhen { false }
+    }
 
     doLast {
         val stamp = LocalDateTime.now()
