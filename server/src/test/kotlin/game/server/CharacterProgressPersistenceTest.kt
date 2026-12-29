@@ -16,7 +16,6 @@ import game.shared.CombatRules
 import game.shared.Skill
 import game.shared.SkillBook
 import game.shared.WorldCollision
-import jakarta.persistence.EntityManager
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -34,13 +33,12 @@ import org.junit.jupiter.api.Assertions.assertInstanceOf
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.NONE,
-    properties = ["spring.datasource.url=jdbc:h2:mem:character_progress_jpa;MODE=MySQL;DB_CLOSE_DELAY=-1"],
+    properties = ["spring.datasource.url=jdbc:h2:mem:character_progress_jdbc;MODE=MySQL;DB_CLOSE_DELAY=-1"],
 )
 @Transactional
 class CharacterProgressPersistenceTest {
     @Autowired private lateinit var players: PlayerRepository
     @Autowired private lateinit var accounts: Accounts
-    @Autowired private lateinit var entityManager: EntityManager
     @Autowired private lateinit var movements: MovementLogRepository
     @Autowired private lateinit var items: ItemRepository
     @Autowired private lateinit var inventory: InventoryRepository
@@ -56,8 +54,7 @@ class CharacterProgressPersistenceTest {
             .raise(Attribute.STRENGTH, 1, 2)!!
             .practice(Skill.ONE_HANDED, CharacterProgress.COMBAT_XP)
             .read(SkillBook.LOCKS)!!
-        players.saveAndFlush(player.withProgress(trained))
-        entityManager.clear()
+        players.save(player.withProgress(trained))
 
         val restored = players.findById(player.id).orElseThrow().toProgress()
         assertEquals(trained, restored)
@@ -167,7 +164,7 @@ class CharacterProgressPersistenceTest {
 
     private fun joinAtChest(world: GameWorld, name: String): Player {
         val chest = WorldCollision.CHEST
-        val player = players.saveAndFlush(Player(
+        val player = players.save(Player(
             username = name, passwordHash = "", displayName = name, sessionToken = name,
             sessionExpiresAt = java.time.Instant.now().plusSeconds(3600),
             x = chest.x, y = chest.y, z = chest.z + 1f,
