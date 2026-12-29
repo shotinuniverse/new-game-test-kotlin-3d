@@ -192,8 +192,13 @@ internal class OfflineSimulation(
 
     private fun showNotice(text: String, duration: Float = 3f) = notice(text, duration)
 
-    fun spawnCreeps() {
-        for (slot in CreepCamp.slots + Flintlock.bandit) entities.add(CombatEntity().apply { spawn(slot) })
+    fun spawnCreeps(cityWorld: Boolean = false) {
+        entities.clear()
+        val slots = if (cityWorld) {
+            val guardian = game.shared.CitySites.guardian()
+            listOf(CreepCamp.Spawn(Laboratory.GUARDIAN,guardian.x,guardian.z))
+        } else CreepCamp.slots + Flintlock.bandit
+        for (slot in slots) entities.add(CombatEntity().apply { spawn(slot,cityWorld) })
     }
 
     private fun onOfflineKill(entity: CombatEntity, skill: Skill = Skill.ONE_HANDED) {
@@ -348,9 +353,12 @@ internal class OfflineSimulation(
         for (entity in entities) {
             entity.update(dt, player.position,
                 offlineProgress.detectionRange(player.wardrobe.detectionRange), player.isCrouching)
-            entity.position.x = entity.position.x.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-            entity.position.z = entity.position.z.coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-            entity.position.y = Terrain.height(entity.position.x, entity.position.z)
+            val limit = if (player.cityWorld) game.shared.CityMovement.LIMIT else WorldCollision.MAP_LIMIT
+            entity.position.x = entity.position.x.coerceIn(-limit, limit)
+            entity.position.z = entity.position.z.coerceIn(-limit, limit)
+            entity.position.y = if (player.cityWorld)
+                game.shared.CityTerrain.walkingHeight(entity.position.x,entity.position.z)
+            else Terrain.height(entity.position.x, entity.position.z)
             if (entity.isDead) continue
             val damage = if (entity.bandit) {
                 val action = entity.actArmed(

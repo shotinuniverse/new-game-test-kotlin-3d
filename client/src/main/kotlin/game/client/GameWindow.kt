@@ -131,13 +131,18 @@ class GameWindow(
     private val bellStage get() = selfSnapshot?.bellQuest ?: offline.localBell
     private val labStage get() = selfSnapshot?.laboratory ?: offline.localLaboratory
 
-    private fun QuestInteraction.inReach() = near(player.position.x, player.position.y, player.position.z)
+    private fun QuestInteraction.inReach() = if (liveCity) {
+        this is Laboratory.Station && game.shared.CitySites.nearStation(this,player.position.x,player.position.y,player.position.z)
+    } else near(player.position.x, player.position.y, player.position.z)
 
     private fun bellTarget() = BellQuest.Target.entries.firstOrNull {
         (it == BellQuest.Target.PRIEST || bellStage == BellQuest.SEARCH) && it.inReach()
     }
 
     private fun nearbyStation() = Laboratory.Station.entries.firstOrNull { it.inReach() }
+
+    private fun nearMerchant() = if (liveCity) game.shared.CitySites.nearMerchant(player.position.x,player.position.z)
+        else GameItems.isNearMerchant(player.position.x,player.position.z)
 
     private fun interactWithNearbyQuest(): Boolean {
         val target = bellTarget() ?: nearbyStation() ?: return false
@@ -162,8 +167,8 @@ class GameWindow(
         val message = when (target) {
             is BellQuest.Target -> if (stage == BellQuest.DONE) "Матвей — Не всякий звон зовёт к молитве."
                 else BellQuest.message(bellStage)
-            is Laboratory.Station -> if (target == Laboratory.Station.SAMPLE && labStage == Laboratory.BRIEFED)
-                "Шкаф заперт. Одолей сторожа с оранжевым кольцом." else Laboratory.journal(labStage)
+                is Laboratory.Station -> if (target == Laboratory.Station.SAMPLE && labStage == Laboratory.BRIEFED)
+                "Шкаф заперт. Одолей сторожа с оранжевым кольцом." else Laboratory.journal(labStage,liveCity)
         }
         val observation = if (target is Laboratory.Station) characterProgress?.let { target.observation(it, stage) } else null
         showNotice(observation ?: message)
@@ -179,12 +184,64 @@ class GameWindow(
     private val offline get() = session.offline
     private val link = session.connection
     private fun nearbyCitizen() = if (nearbyStation() == null &&
-        !GameItems.isNearMerchant(player.position.x,player.position.z))
-        residents.nearest(player.position) else null
+        !nearMerchant())
+        residents.nearest(player.position,liveCity) else null
 
     private var mapOpen = false
     private var mapDragging = false
     private val camera = FollowCamera()
+    private val debugCamera = DebugFlight()
+    private var facadeGallery: CityFacadeGallery? = null
+    private fun galleryView(index: Int) {
+        facadeGallery?.clearFocus()
+        when (index) {
+            1 -> debugCamera.lookFrom(-22f,2f,0f,-10f,5f,-10f)
+            2 -> debugCamera.lookFrom(22f,2f,0f,9f,5f,10f)
+            3 -> debugCamera.lookFrom(18f,4f,25f,-9f,4f,30f)
+            else -> debugCamera.lookFrom(36f,36f,43f,0f,2f,0f)
+        }
+    }
+    private var cityPreview: CityStream? = null
+    private var cityLandscape: CityLandscape? = null
+    private val cityLighting = CityLighting()
+    private var cityFacades = true
+    private var cityDebugLight: Float? = null
+    private fun cityDaylight() = cityDebugLight ?: daylight()
+    private val citySites = CitySiteRenderer()
+    private var liveCity = false
+    private var localCity = false
+    private val localPositions = mutableMapOf<Boolean, Pair<Vector3f,Float>>()
+    private val cityPreviewPeople by lazy { game.shared.CityResidents() }
+    private var cityLastFrame = 0f
+    private fun selectLocalWorld(city: Boolean) {
+        localPositions[localCity] = Vector3f(player.position) to player.yaw
+        localCity = city
+        liveCity = city
+        player.cityWorld = city
+        residents.cityWorld = city
+        residents.clearSnapshots()
+        cityPreview?.close()
+        cityLandscape?.close()
+        cityFacades = true
+        cityPreview = if (city) CityStream("city-full") else null
+        cityLandscape = if (city) CityLandscape() else null
+        val saved = localPositions[city]
+        if (saved != null) {
+            player.position.set(saved.first)
+            player.yaw = saved.second
+        } else if (city) {
+            val spawn = game.shared.CitySites.spawn()
+            player.position.set(spawn.x,game.shared.CityTerrain.walkingHeight(spawn.x,spawn.z),spawn.z)
+            player.yaw = 0f
+        } else {
+            player.position.set(0f,0f,0f)
+            player.yaw = 0f
+        }
+        player.velocity.zero()
+        player.onGround = true
+        offline.spawnCreeps(city)
+        input = PlayerInput()
+    }
     private var previousMouseX: Float? = null
     private var isOverlayOpen = mainMenu
     private val overlayMenu = OverlayMenu(
@@ -278,7 +335,9 @@ class GameWindow(
             )
 
             if (link == null) {
-                offline.spawnCreeps()
+                if (!mainMenu && game.shared.SiteProfile.configured() == game.shared.SiteProfile.CITY)
+                    selectLocalWorld(true)
+                else offline.spawnCreeps()
                 // Без сервера прогресс не сохраняется — игрок должен узнать это сразу, а не по заголовку
                 displayMessage = OFFLINE_NOTICE
                 messageTimer = OFFLINE_NOTICE_SECONDS
@@ -304,6 +363,121 @@ class GameWindow(
             }
 
             glfwSetKeyCallback(window) { _, physical, _, action, _ ->
+                if (physical == GLFW_KEY_F5 && action == GLFW_PRESS && !mainMenu && link == null &&
+                    !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE &&
+                    (facadeGallery != null || (!debugCamera.active && cityPreview == null && cityLandscape == null))) {
+                    if (facadeGallery != null) {
+                        facadeGallery?.close()
+                        facadeGallery = null
+                        debugCamera.toggle(player.position,player.yaw)
+                    } else {
+                        facadeGallery = CityFacadeGallery()
+                        galleryView(1)
+                    }
+                    return@glfwSetKeyCallback
+                }
+                if (facadeGallery != null && action == GLFW_PRESS) {
+                    when (physical) {
+                        GLFW_KEY_1 -> galleryView(1)
+                        GLFW_KEY_2 -> galleryView(2)
+                        GLFW_KEY_3 -> galleryView(3)
+                        GLFW_KEY_4 -> galleryView(4)
+                        GLFW_KEY_LEFT, GLFW_KEY_RIGHT -> {
+                            val p=facadeGallery!!.focus(if (physical == GLFW_KEY_RIGHT) 1 else -1)
+                            debugCamera.lookFrom(p[0],p[1],p[2],p[3],p[4],p[5])
+                        }
+                        GLFW_KEY_PAGE_UP, GLFW_KEY_PAGE_DOWN, GLFW_KEY_LEFT_BRACKET, GLFW_KEY_RIGHT_BRACKET -> {
+                            val forward = physical == GLFW_KEY_PAGE_DOWN || physical == GLFW_KEY_RIGHT_BRACKET
+                            facadeGallery?.changePage(if (forward) 1 else -1)
+                            galleryView(4)
+                        }
+                        GLFW_KEY_ESCAPE -> {
+                            facadeGallery?.close()
+                            facadeGallery = null
+                            debugCamera.toggle(player.position,player.yaw)
+                        }
+                    }
+                    return@glfwSetKeyCallback
+                }
+                if (physical == GLFW_KEY_F7 && action == GLFW_PRESS && !mainMenu && link == null &&
+                    !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
+                    selectLocalWorld(!localCity)
+                    cityDebugLight = null
+                    if (debugCamera.active) debugCamera.toggle(player.position,player.yaw)
+                    showNotice(if (localCity) "Городской мир" else "Старая карта",3f)
+                    return@glfwSetKeyCallback
+                }
+                if (liveCity && physical == GLFW_KEY_F4 && action == GLFW_PRESS &&
+                    !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
+                    cityFacades = !cityFacades
+                    cityPreview?.close()
+                    cityPreview = CityStream("city-full",cityFacades)
+                    showNotice(if (cityFacades) "Процедурные фасады" else "Исходные корпуса",3f)
+                    return@glfwSetKeyCallback
+                }
+                if (liveCity && !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE &&
+                    action == GLFW_PRESS && bindings.action(physical) == GLFW_KEY_F6) {
+                    RenderQuality.cycle()
+                    showNotice("Качество: ${RenderQuality.current.label}",3f)
+                    return@glfwSetKeyCallback
+                }
+                if (liveCity && physical == GLFW_KEY_F3 && action == GLFW_PRESS &&
+                    !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
+                    cityDebugLight=when (cityDebugLight) { null -> 1f; 1f -> 0f; else -> null }
+                    showNotice(when (cityDebugLight) { 1f -> "День"; 0f -> "Ночь"; else -> "Игровое время" },3f)
+                    return@glfwSetKeyCallback
+                }
+                if (physical == GLFW_KEY_F8 && action == GLFW_PRESS && !mainMenu && link == null && !liveCity &&
+                    !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
+                    cityPreview?.close()
+                    cityPreview = null
+                    if (cityLandscape == null) {
+                        cityLandscape = CityLandscape()
+                        debugCamera.landscapeSurvey()
+                        input = PlayerInput()
+                        attacking = false
+                    } else {
+                        cityLandscape?.close()
+                        cityLandscape = null
+                        if (debugCamera.active) debugCamera.toggle(player.position, player.yaw)
+                    }
+                    return@glfwSetKeyCallback
+                }
+                if (physical == GLFW_KEY_F9 && action == GLFW_PRESS && !mainMenu && link == null && !liveCity &&
+                    !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
+                    cityLandscape?.close()
+                    cityLandscape = null
+                    if (cityPreview == null) {
+                        cityPreview = CityStream()
+                        debugCamera.survey()
+                        input = PlayerInput()
+                        attacking = false
+                    } else {
+                        cityPreview?.close()
+                        cityPreview = null
+                        if (debugCamera.active) debugCamera.toggle(player.position, player.yaw)
+                    }
+                    return@glfwSetKeyCallback
+                }
+                if (physical == GLFW_KEY_F12 && action == GLFW_PRESS && !mainMenu && link == null && !liveCity &&
+                    !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
+                    if (cityPreview != null || cityLandscape != null) return@glfwSetKeyCallback
+                    debugCamera.toggle(player.position, player.yaw)
+                    input = PlayerInput()
+                    attacking = false
+                    attackPressed = false
+                    return@glfwSetKeyCallback
+                }
+                if (liveCity && physical == GLFW_KEY_F12 && action == GLFW_PRESS &&
+                    !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
+                    debugCamera.toggle(player.position,player.yaw)
+                    input = PlayerInput()
+                    attacking = false
+                    attackPressed = false
+                    return@glfwSetKeyCallback
+                }
+                if (debugCamera.active && physical != GLFW_KEY_ESCAPE && physical != GLFW_KEY_M &&
+                    action != GLFW_RELEASE) return@glfwSetKeyCallback
                 if (detentionFade > 0f && action != GLFW_RELEASE) return@glfwSetKeyCallback
                 if (controls.open && physical != GLFW_KEY_ESCAPE) {
                     if (action == GLFW_PRESS) controls.capture(physical)
@@ -364,9 +538,10 @@ class GameWindow(
                             player.ridingHorseId != 0L -> dismountRider()
                             nearbyMountableHorse() != null -> mountRider(nearbyMountableHorse()!!)
                             surrenderToGuard() -> Unit
+                            liveCity && interactWithNearbyQuest() -> Unit
                             lootNearbyCorpse() -> Unit
                             interactWithNearbyQuest() -> Unit
-                            GameItems.isNearMerchant(player.position.x, player.position.z) -> {
+                            nearMerchant() -> {
                                 talkToMerchant()
                                 merchantPage = MerchantPage.DIALOG
                                 merchantSelection = 0
@@ -439,7 +614,8 @@ class GameWindow(
                 val px = previousMouseX
                 if (px != null && !mapOpen && !isOverlayOpen && uiMode == UiMode.NONE) {
                     // Мышь вращает камеру только без панели: в интерфейсе курсор свободный.
-                    camera.rotate(player, x - px, dy, graphics.sensitivity)
+                    if (debugCamera.active) debugCamera.rotate(x - px, dy, graphics.sensitivity)
+                    else camera.rotate(player, x - px, dy, graphics.sensitivity)
                 }
                 previousMouseX = x
             }
@@ -569,7 +745,7 @@ class GameWindow(
 
                 var recordedWalking: String? = null
                 var swimming = false
-                if (detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
+                if (!debugCamera.active && detentionFade <= 0f && !mapOpen && !isOverlayOpen && !player.isDead && uiMode == UiMode.NONE) {
                     val solids = interactables + merchant + serverChests.values
                     val wasOnGround = player.onGround
                     val wasInWater = WaterAudio.inWater(player.position.x, player.position.y, player.position.z)
@@ -617,7 +793,19 @@ class GameWindow(
                             GameAudio.play(SynthSfx.skillSound(skill), 0.55f)
                     }
                 }
-                if (!mainMenu) {
+                if (localCity) {
+                    val seconds=System.currentTimeMillis()/1000.0
+                    val people=cityPreviewPeople
+                    people.update(System.nanoTime(),seconds,dt,
+                        if (player.weapon != Weapon.HOLSTERED) listOf(player.feet()) else emptyList())
+                    residents.applyCivilians(people.snapshots())
+                    residents.applyGuards(game.shared.CityRoutes.guards.mapIndexed { i, route ->
+                        val (p,yaw)=route.sample(seconds)
+                        game.shared.EntitySnapshot(2300L+i,p.x,game.shared.CityTerrain.walkingHeight(p.x,p.z),
+                            p.z,yaw,WorldRules.CITY_GUARD_TYPE,0,3)
+                    },seconds)
+                    residents.update(seconds)
+                } else if (!mainMenu) {
                     val armed = if (!session.isOnline && !player.isDead && player.weapon != Weapon.HOLSTERED)
                         listOf(player.position) else emptyList()
                     residents.update(System.currentTimeMillis()/1000.0, player.position.takeIf { soundActive }, armed)
@@ -649,7 +837,13 @@ class GameWindow(
                 fpsSeconds += frameSeconds
                 if (fpsSeconds >= 0.5f) {
                     displayedFps = (fpsFrames / fpsSeconds).toInt()
-                    glfwSetWindowTitle(window, "$baseTitle | $displayedFps FPS | ${bindings.label(GLFW_KEY_F6)} ${RenderQuality.current.label}")
+                    val cityStatus = if (facadeGallery != null) {
+                        val gallery=facadeGallery!!
+                        val focus=if (gallery.focused >= 0) " · Дом ${gallery.focused+1}" else ""
+                        "Образцы фасадов · ${gallery.page+1}/${CityFacadeSamples.PAGES}$focus · PgUp/PgDn · ←/→ · 1–4 · F5"
+                    }
+                        else cityLandscape?.status() ?: cityPreview?.status() ?: RenderQuality.current.label
+                    glfwSetWindowTitle(window, "$baseTitle | $displayedFps FPS | $cityStatus")
                     fpsFrames = 0
                     fpsSeconds = 0f
                 }
@@ -665,10 +859,12 @@ class GameWindow(
                         showNotice("Вы провели время в тюрьме. Штраф: $detentionFine золота", 5f)
                 }
 
-                val target = if (mainMenu) Vector3f(-6f,0.9f,-16f) else
+                if (debugCamera.active && !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE)
+                    debugCamera.move(window, dt)
+                val target = if (debugCamera.active) debugCamera.target() else if (mainMenu) Vector3f(-6f,0.9f,-16f) else
                     Vector3f(player.position.x, player.eyeHeight() - 0.27f * player.crouchAmount, player.position.z)
-                val cameraPos = if (mainMenu) Vector3f(0.32f*sin(now.toFloat()*0.16f),1.75f,-7f)
-                    else camera.eye(target, player.yaw)
+                val cameraPos = if (debugCamera.active) debugCamera.position else if (mainMenu) Vector3f(0.32f*sin(now.toFloat()*0.16f),1.75f,-7f)
+                    else if (liveCity) camera.cityEye(target, player.yaw) else camera.eye(target, player.yaw)
 
                 MemoryStack.stackPush().use { stack ->
                     val width = stack.mallocInt(1)
@@ -676,7 +872,12 @@ class GameWindow(
                     glfwGetFramebufferSize(window, width, height)
                     if (width[0] > 0 && height[0] > 0) {
                         glViewport(0, 0, width[0], height[0])
-                        if (!mapOpen) scenePass.begin(width[0], height[0], skyState().daylight, AtmosphereDebug.weather(worldView.worldMillis()).rainAmount, RenderQuality.current.sceneScale)
+                        if (!mapOpen) scenePass.begin(width[0], height[0], cityDaylight(), AtmosphereDebug.weather(worldView.worldMillis()).rainAmount, RenderQuality.current.sceneScale)
+                        if (cityLandscape != null) {
+                            val day=cityDaylight()
+                            glClearColor(.055f+(.70f-.055f)*day,.078f+(.77f-.078f)*day,
+                                .12f+(.77f-.12f)*day,1f)
+                        } else glClearColor(.34f,.42f,.43f,1f)
                         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
 
                         val matrix = stack.mallocFloat(16)
@@ -711,6 +912,13 @@ class GameWindow(
             GameAudio.stop()
             if (window != 0L) {
                 scenePass.dispose()
+                cityLighting.close()
+                facadeGallery?.close()
+                facadeGallery = null
+                cityPreview?.close()
+                cityPreview = null
+                cityLandscape?.close()
+                cityLandscape = null
                 terrain.dispose()
                 TownRenderer.dispose()
                 SkeletalModel.disposeClothing()
@@ -818,7 +1026,7 @@ class GameWindow(
     }
 
     private fun nearbyMountableHorse(): StableHorses.View? =
-        if (player.isDead || player.ridingHorseId != 0L) null else horses.nearestMountable(player.position)
+        if (liveCity || player.isDead || player.ridingHorseId != 0L) null else horses.nearestMountable(player.position)
 
     private fun mountRider(horse: StableHorses.View) {
         session.route<Unit>(
@@ -915,6 +1123,16 @@ class GameWindow(
 
     private fun applySnapshot(frame: WorldSnapshot) {
         if (frame === lastServerSnapshot) return
+        val city = frame.siteProfile == game.shared.SiteProfile.CITY
+        if (city != liveCity) {
+            liveCity = city
+            player.cityWorld = city
+            residents.cityWorld = city
+            cityPreview?.close()
+            cityLandscape?.close()
+            cityPreview = if (city) CityStream("city-full") else null
+            cityLandscape = if (city) CityLandscape() else null
+        }
         if (frame.inventory != lastServerSnapshot?.inventory || frame.shop != lastServerSnapshot?.shop) belt.refresh(frame)
         if (lastServerSnapshot == null) latestCombat = frame.combat.lastOrNull()?.id ?: 0L
         else if (lastServerSnapshot?.combatStream != frame.combatStream) latestCombat = 0L
@@ -1006,7 +1224,7 @@ class GameWindow(
         val joined = lastServerSnapshot != null
         worldView.finishFrame(frame)
         if (joined && beforeBell != bellStage) showNotice(BellQuest.message(bellStage))
-        if (beforeLab != labStage) showNotice(Laboratory.journal(labStage))
+        if (beforeLab != labStage) showNotice(Laboratory.journal(labStage,liveCity))
     }
 
     private fun nearbyChest(): ChestView? {
@@ -1024,6 +1242,63 @@ class GameWindow(
     private fun daylight(): Float = skyState().daylight
 
     private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f) {
+        facadeGallery?.let {
+            it.draw()
+            return
+        }
+        cityLandscape?.let {
+            org.lwjgl.opengl.GL20.glUseProgram(0)
+            glDisable(GL_TEXTURE_2D)
+            glDisable(GL_LIGHTING)
+            cityLighting.begin(cityDaylight(),RenderQuality.current)
+            val dt = (glfwGetTime().toFloat() - cityLastFrame).coerceIn(0f,.1f)
+            it.draw(cameraPos, dt)
+            if (liveCity) {
+                glEnable(GL_FOG)
+                glFogi(GL_FOG_MODE, GL_LINEAR)
+                glFogf(GL_FOG_START, 95f)
+                glFogf(GL_FOG_END, 150f)
+                MemoryStack.stackPush().use { stack ->
+                    glFogfv(GL_FOG_COLOR, stack.floats(.70f,.77f,.77f,1f))
+                }
+                cityPreview?.draw(cameraPos, dt)
+                cityLighting.end()
+                glDisable(GL_FOG)
+                citySites.draw(cameraPos,labStage)
+                player.drawBody()
+                residents.draw(glfwGetTime().toFloat(),drawCivilians = true,view = viewProjection)
+                remotePlayers.values.filter { !it.isDead }.forEach { it.drawBody() }
+                serverCreeps.values.forEach { it.drawBody() }
+                if (localCity) entities.forEach { it.drawBody() }
+                glColor3f(.91f,.72f,.39f)
+                glBegin(GL_LINES)
+                for ((previous,point) in lastServerSnapshot?.projectiles.orEmpty()) {
+                    glVertex3f(previous.x,previous.y,previous.z)
+                    glVertex3f(point.x,point.y,point.z)
+                }
+                glEnd()
+                serverCreeps.values.forEach { it.drawOverhead(cameraPos) }
+                remotePlayers.values.forEach { it.drawOverHeadBars(cameraPos) }
+            }
+            cityLighting.end()
+            cityLastFrame = glfwGetTime().toFloat()
+            return
+        }
+        cityPreview?.let {
+            org.lwjgl.opengl.GL20.glUseProgram(0)
+            glDisable(GL_TEXTURE_2D)
+            glDisable(GL_LIGHTING)
+            glColor3f(.48f,.46f,.39f)
+            glBegin(GL_QUADS)
+            glVertex3f(-1500f,-.04f,-1500f)
+            glVertex3f(1500f,-.04f,-1500f)
+            glVertex3f(1500f,-.04f,1500f)
+            glVertex3f(-1500f,-.04f,1500f)
+            glEnd()
+            it.draw(cameraPos, (glfwGetTime().toFloat() - cityLastFrame).coerceIn(0f,.1f))
+            cityLastFrame = glfwGetTime().toFloat()
+            return
+        }
         val time = glfwGetTime().toFloat()
         val sky = skyState()
         val weather = AtmosphereDebug.weather(worldView.worldMillis())
@@ -1226,7 +1501,7 @@ class GameWindow(
                 uiCentered(w, "E — спешиться · Shift — галоп · Пробел — прыжок", h - 162f, 18f, 1f, 0.88f, 0.55f, pulse)
             } else if (mountable != null) {
                 uiCentered(w, "Сесть в седло: ${mountable.name}", h - 162f, 18f, 1f, 0.9f, 0.3f, pulse)
-            } else if (GameItems.isNearMerchant(player.position.x, player.position.z)) {
+            } else if (nearMerchant()) {
                 val label = when (progression?.questStep) {
                     0 -> "Поговорить с торговцем и взять задание"
                     2 -> "Сдать задание торговцу"
@@ -1551,7 +1826,7 @@ class GameWindow(
         val entry = shopEntryOf(invId)
         val durability = link?.snapshot?.inventory?.find { it.invId == invId }?.durability ?: Durability.MAX
         if (GameItems.isWeapon(type) && durability < Durability.MAX &&
-            GameItems.isNearMerchant(player.position.x, player.position.z)) {
+            nearMerchant()) {
             val cost = Durability.repairCost(durability, entry?.price ?: 0)
             options += MenuOption("Починить (-$cost золота)") { repairItem(invId) }
         }

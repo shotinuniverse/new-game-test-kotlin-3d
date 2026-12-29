@@ -19,6 +19,11 @@ import game.shared.Terrain
 import game.shared.Wardrobe
 import game.shared.WorldCollision
 import game.shared.WorldSnapshot
+import game.shared.SiteProfile
+import game.shared.CitySites
+import game.shared.CityTerrain
+import game.shared.CityBuildings
+import game.shared.CityMovement
 import game.shared.Wounds
 import java.time.Instant
 
@@ -36,6 +41,7 @@ internal class PlayerSessionSystem(
     private val accounts: Accounts,
     private val persistence: WorldPersistence,
     private val lock: Any,
+    private val sites: SiteProfile = SiteProfile.LEGACY,
 ) {
     private val clock get() = currentClock()
     private var nextId = 1L
@@ -109,15 +115,27 @@ internal class PlayerSessionSystem(
         val savedZ = stored(dbPlayer.z)
         val insideTown = kotlin.math.abs(savedX) < 18f && savedZ in 21f..54f
         val relocate = insideTown && WorldCollision.blocked(savedX,stored(dbPlayer.y),savedZ)
-        val spawnX = if (relocate) 0f else savedX
-        val spawnZ = if (relocate) 36f else savedZ
+        val citySpawn = if (sites == SiteProfile.CITY) CitySites.spawn() else null
+        val citySaved = sites == SiteProfile.CITY && dbPlayer.cityX != null && dbPlayer.cityZ != null &&
+            dbPlayer.cityY != null && dbPlayer.cityYaw != null &&
+            listOf(dbPlayer.cityX,dbPlayer.cityY,dbPlayer.cityZ,dbPlayer.cityYaw).all { it!!.isFinite() } &&
+            kotlin.math.abs(dbPlayer.cityX) <= CityMovement.LIMIT && kotlin.math.abs(dbPlayer.cityZ) <= CityMovement.LIMIT &&
+            CityBuildings.canStand(dbPlayer.cityX,dbPlayer.cityZ)
+        val spawnX = if (citySpawn != null) { if (citySaved) dbPlayer.cityX!! else citySpawn.x }
+            else if (relocate) 0f else savedX
+        val spawnZ = if (citySpawn != null) { if (citySaved) dbPlayer.cityZ!! else citySpawn.z }
+            else if (relocate) 36f else savedZ
+        val spawnY = if (citySpawn != null)
+            maxOf(if (citySaved) dbPlayer.cityY!! else 0f,CityTerrain.walkingHeight(spawnX,spawnZ))
+            else if (relocate) 0f else maxOf(stored(dbPlayer.y), Terrain.walkingHeight(spawnX,spawnZ))
         val player = SimPlayer(
             id = dbPlayer.id,
             // Вход там, где игрок вышел; первый вход начинается в начале координат.
             x = spawnX,
-            y = if (relocate) 0f else maxOf(stored(dbPlayer.y), Terrain.walkingHeight(spawnX,spawnZ)),
+            y = spawnY,
             z = spawnZ,
-            yaw = dbPlayer.yaw.takeIf { it.isFinite() } ?: 0f,
+            yaw = if (citySpawn != null) (if (citySaved) dbPlayer.cityYaw!! else 0f)
+                else dbPlayer.yaw.takeIf { it.isFinite() } ?: 0f,
             updatedAt = now,
             lastSeenAt = now,
             hp = hp,

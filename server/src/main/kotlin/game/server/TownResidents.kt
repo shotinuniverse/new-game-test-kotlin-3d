@@ -1,6 +1,7 @@
 package game.server
 
 import game.shared.CreepNavigation
+import game.shared.CityResidents
 import game.shared.EntitySnapshot
 import game.shared.ShotPoint
 import game.shared.Terrain
@@ -8,7 +9,7 @@ import game.shared.WorldRules
 import kotlin.math.*
 
 /** Shared town population: simulation belongs to the world, not each observing client. */
-internal class TownResidents {
+internal class TownResidents(private val cityWorld: Boolean = false) {
     private data class Stop(val time: Int, val x: Float, val z: Float)
     private val route = listOf(Stop(0,7f,30f), Stop(4,7f,35f), Stop(9,0.8f,35f), Stop(17,0.8f,35f),
         Stop(23,0.8f,43f), Stop(27,0.8f,48f), Stop(31,0.8f,48f), Stop(39,4f,38f),
@@ -28,14 +29,20 @@ internal class TownResidents {
         var threatZ = 0f
         var alarm = 0 // 1: weapon, 2: shot
     }
+    private val city = if (cityWorld) CityResidents() else null
     private val people = List(6) { Resident() }
 
     fun shot(at: ShotPoint, now: Long) {
+        city?.let { it.shot(at,now); return }
         people.filter { it.initialized && (it.x-at.x).let { dx -> dx*dx } + (it.z-at.z).let { dz -> dz*dz } < 144f }
             .forEach { it.threatX = at.x; it.threatZ = at.z; it.until = now + 5_000_000_000L; it.returning = true; it.alarm = 2 }
     }
 
     fun update(now: Long, seconds: Double, dt: Float, armed: List<ShotPoint>) {
+        if (cityWorld) {
+            city!!.update(now,seconds,dt,armed)
+            return
+        }
         people.forEachIndexed { i, p ->
             val side = if (i%2 == 0) -1f else 1f
             val t = ((seconds + i/2*24) % 72).toFloat().coerceIn(0f,71.99999f)
@@ -88,7 +95,8 @@ internal class TownResidents {
     }
 
     // Resident entities use hp for the movement flag and maxHp for the alarm kind.
-    fun snapshots() = people.mapIndexed { i, p -> EntitySnapshot(
+    fun snapshots(): List<EntitySnapshot> = city?.snapshots() ?: people.mapIndexed { i, p ->
+        EntitySnapshot(
         2200L+i, p.x,Terrain.walkingHeight(p.x,p.z),p.z,p.yaw,WorldRules.TOWN_RESIDENT_TYPE,
         if (p.walking) 1 else 0,p.alarm,windup = p.fleeing,
     ) }

@@ -29,7 +29,7 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
                 "s.session_token, s.session_expires_at, s.last_login, " +
                 "w.gold, v.hp, pr.xp, pr.level, pr.learned_skills, " +
                 "q.quest_step, q.bell_quest, q.laboratory, q.quest_count, " +
-                "pos.x, pos.y, pos.z, pos.yaw, " +
+                "pos.x, pos.y, pos.z, pos.yaw, p.city_x, p.city_y, p.city_z, p.city_yaw, " +
                 "r.leg_wound, r.arm_wound, r.leg_bleed, r.arm_bleed, r.leg_bleed_rate, r.arm_bleed_rate",
         )
         ATTR_COLS.forEach { append(", a.").append(it) }
@@ -185,6 +185,12 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         SKILL_COLS.zip(skillValues(s)).forEach { (col, value) -> addValue(col, value) }
     }
 
+    override fun saveCityPosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int = named.update(
+        "UPDATE players SET city_x = :x, city_y = :y, city_z = :z, city_yaw = :yaw WHERE id = :id",
+        MapSqlParameterSource()
+            .addValue("id", id).addValue("x", x).addValue("y", y).addValue("z", z).addValue("yaw", yaw),
+    )
+
     override fun savePosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int = named.update(
         "UPDATE player_position SET x = :x, y = :y, z = :z, yaw = :yaw WHERE player_id = :id",
         MapSqlParameterSource()
@@ -327,6 +333,7 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         val av = ATTR_COLS.map { r.getInt(it) }
         val sv = SKILL_COLS.map { r.getInt(it) }
         fun optLong(col: String): Long? = r.getObject(col)?.let { (it as Number).toLong() }
+        fun optFloat(col: String): Float? = r.getObject(col)?.let { (it as Number).toFloat() }
         Player(
             id = r.getLong("id"),
             username = r.getString("username"),
@@ -368,6 +375,7 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
             armBleedRate = r.getFloat("arm_bleed_rate"),
             swordDurability = r.getInt("sword_durability"),
             pistolDurability = r.getInt("pistol_durability"),
+            cityX = optFloat("city_x"), cityY = optFloat("city_y"), cityZ = optFloat("city_z"), cityYaw = optFloat("city_yaw"),
             equipment = game.shared.PlayerEquipment(
                 meleeId = optLong("melee_id"), pistolId = optLong("pistol_id"), headId = optLong("head_id"),
                 shouldersId = optLong("shoulders_id"), paddingId = optLong("padding_id"), chestId = optLong("chest_id"),

@@ -319,6 +319,13 @@ abstract class GameExchangeFixture {
                 val eq = args[1] as game.shared.PlayerEquipment
                 dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(equipment = eq); 1 }
             }
+            "saveCityPosition" -> {
+                val id = args!![0] as Long
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(
+                    cityX = args[1] as Float, cityY = args[2] as Float,
+                    cityZ = args[3] as Float, cityYaw = args[4] as Float,
+                ); 1 }
+            }
             "updateSkills" -> {
                 val id = args!![0] as Long
                 writeHook(id)

@@ -8,6 +8,7 @@ import game.server.repositories.PurchaseRequestRepository
 import game.server.world.entities.SimItem
 import game.shared.Durability
 import game.shared.GameItems
+import game.shared.SiteProfile
 import game.shared.WorldSnapshot
 
 internal class TradeSystem(
@@ -20,6 +21,7 @@ internal class TradeSystem(
     private val purchaseRepo: PurchaseRequestRepository,
     private val persistence: WorldPersistence,
     private val lock: Any,
+    private val sites: SiteProfile = SiteProfile.LEGACY,
 ) {
     private val purchaseRequestLocks = Array(256) { Any() }
 
@@ -44,7 +46,7 @@ internal class TradeSystem(
         }
         if (player.isDead) return Outcome.Refused("Player is dead")
         val item = catalog.shopItems().find { it.id == itemId } ?: return Outcome.Refused("Unknown item")
-        if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
+        if (!sites.tradeMerchant(player.x,player.y,player.z)) return Outcome.Refused("Merchant is out of reach")
         if (player.gold < item.price) return Outcome.Refused("Not enough gold")
 
         val row = persistence.queueItem(playerId, item.id, item.type)
@@ -64,7 +66,7 @@ internal class TradeSystem(
     fun sell(playerId: Long, invId: Long): Outcome {
         val player = presence.activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
-        if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Merchant is out of reach")
+        if (!sites.tradeMerchant(player.x,player.y,player.z)) return Outcome.Refused("Merchant is out of reach")
         val item = inventory.takeItem(playerId, invId) ?: return Outcome.Refused("No such item")
 
         val basePrice = catalog.shopItems().find { it.id == item.itemId }?.price ?: 0
@@ -79,7 +81,7 @@ internal class TradeSystem(
     fun repair(playerId: Long, invId: Long): Outcome {
         val player = presence.activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
-        if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Мастер слишком далеко")
+        if (!sites.tradeMerchant(player.x, player.y, player.z)) return Outcome.Refused("Мастер слишком далеко")
         val item = inventories[playerId]?.find { it.id == invId } ?: return Outcome.Refused("No such item")
         if (!GameItems.isWeapon(item.type)) return Outcome.Refused("Это не оружие")
         if (item.durability >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")

@@ -26,6 +26,21 @@ internal class WatchSystem(
 
     fun updateWatch(now: Long, dt: Float) {
         for ((index,guard) in watch.withIndex()) {
+            val cityPatrol = guard.route?.sample(clock.epochMillis()/1000.0)?.first
+            if (!guard.initialized && cityPatrol != null) {
+                guard.x = cityPatrol.x
+                guard.z = cityPatrol.z
+                guard.initialized = true
+            }
+            val lastCityUpdate = guard.lastCityUpdate
+            val distant = cityPatrol != null && guard.target == 0L && players.values.none {
+                !it.isDead && presence.sessionIsActive(it,now) &&
+                    kotlin.math.hypot(it.x-guard.x,it.z-guard.z) < 180f
+            }
+            if (distant && lastCityUpdate != null && now-lastCityUpdate < 500_000_000L) continue
+            val movementDt = if (distant && lastCityUpdate != null)
+                ((now-lastCityUpdate)/1_000_000_000f).coerceIn(0f,.5f) else dt
+            if (cityPatrol != null) guard.lastCityUpdate = now
             val tracked = players[guard.target]
             if (guard.target != 0L && (tracked == null || !presence.sessionIsActive(tracked,now))) {
                 if (guard.missingSince == null) guard.missingSince = now
@@ -33,7 +48,7 @@ internal class WatchSystem(
             } else guard.missingSince = null
             var target = players[guard.target]?.takeIf {
                 !it.isDead && presence.sessionIsActive(it,now) && (guard.hostile || guard.warnings >= 3 || it.weapon != Weapon.HOLSTERED) &&
-                    it.distanceSquaredTo(guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) < 225f
+                    it.distanceSquaredTo(guard.x,guard.ground(),guard.z) < 225f
             }
             if (target == null) {
                 guard.target = 0
@@ -45,13 +60,13 @@ internal class WatchSystem(
                 guard.navigation.reset()
                 target = players.values.filter {
                     !it.isDead && presence.sessionIsActive(it,now) && it.weapon != Weapon.HOLSTERED &&
-                        it.distanceSquaredTo(guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) < 36f
-                }.minByOrNull { it.distanceSquaredTo(guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) }
+                        it.distanceSquaredTo(guard.x,guard.ground(),guard.z) < 36f
+                }.minByOrNull { it.distanceSquaredTo(guard.x,guard.ground(),guard.z) }
                 if (target == null) {
                     val incident = watch.firstOrNull { it !== guard && it.target != 0L && it.warnings >= 3 }
                     target = incident?.let { players[it.target] }?.takeIf {
                         !it.isDead && presence.sessionIsActive(it, now) &&
-                            it.distanceSquaredTo(guard.x, Terrain.walkingHeight(guard.x, guard.z), guard.z) < 225f
+                            it.distanceSquaredTo(guard.x,guard.ground(),guard.z) < 225f
                     }
                     if (target != null) {
                         guard.warnings = 3
@@ -71,13 +86,15 @@ internal class WatchSystem(
             }
             val phase = ((clock.epochMillis()/1000.0 + index*34) % 68).toFloat()
             val patrolZ = 23f + (if (phase < 34f) phase/34f else (68f-phase)/34f)*25f
-            val dx = (target?.x ?: guard.homeX)-guard.x
-            val dz = (target?.z ?: patrolZ)-guard.z
+            val patrolX = cityPatrol?.x ?: guard.homeX
+            val patrolTargetZ = cityPatrol?.z ?: patrolZ
+            val dx = (target?.x ?: patrolX)-guard.x
+            val dz = (target?.z ?: patrolTargetZ)-guard.z
             val distance = kotlin.math.hypot(dx,dz)
             if (now >= guard.attackEndsAt && distance > if (target == null) 0.1f else 1.2f) {
                 val speed = if (target != null && guard.warnings >= 3) 3f else 1.4f
-                val step = if (target == null) dt*speed else minOf(dt*speed, (distance - 1.2f).coerceAtLeast(0f))
-                val (nx,nz) = guard.navigation.step(guard.x,guard.z,target?.x ?: guard.homeX,target?.z ?: patrolZ,step)
+                val step = if (target == null) movementDt*speed else minOf(movementDt*speed, (distance - 1.2f).coerceAtLeast(0f))
+                val (nx,nz) = guard.navigation.step(guard.x,guard.z,target?.x ?: patrolX,target?.z ?: patrolTargetZ,step)
                 if (nx != guard.x || nz != guard.z) guard.yaw = atan2(nx-guard.x,nz-guard.z)
                 guard.x = nx
                 guard.z = nz
@@ -91,7 +108,7 @@ internal class WatchSystem(
             if (strikeAt != null && now >= strikeAt) {
                 guard.strikeAt = null
                 if (target == null || !guard.hostile ||
-                    target.distanceSquaredTo(guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) >= 1.7f * 1.7f ||
+                    target.distanceSquaredTo(guard.x,guard.ground(),guard.z) >= 1.7f * 1.7f ||
                     !guard.navigation.canReach(guard.x,guard.z,target.x,target.z)) continue
                 val damage = StanceRules.incomingDamage(
                     CombatRules.mitigatedDamage(15, inventory.itemBonuses(target.id).defense, target.wardrobe.protection),
@@ -118,7 +135,7 @@ internal class WatchSystem(
                     progressSystem.saveProgress(target)
                 }
             } else if (strikeAt == null && target != null && guard.hostile &&
-                target.distanceSquaredTo(guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) < 1.5f * 1.5f &&
+                target.distanceSquaredTo(guard.x,guard.ground(),guard.z) < 1.5f * 1.5f &&
                 guard.navigation.canReach(guard.x,guard.z,target.x,target.z) &&
                 now >= guard.nextAttack && now >= guard.weaponReadyAt && now >= guard.attackEndsAt) {
                 guard.yaw = atan2(target.x - guard.x, target.z - guard.z)

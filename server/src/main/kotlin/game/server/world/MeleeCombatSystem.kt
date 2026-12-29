@@ -76,7 +76,7 @@ internal class MeleeCombatSystem(
         // Атакующий должен смотреть на жертву, а не бить вслепую в другую сторону.
         if (!WorldRules.facingAttack(attacker.yaw, -dx, -dz)) return false
         // Тот же запас по высоте, что у клинка разбойника: стена или уступ его останавливают.
-        return Flintlock.bladeClear(attacker.feet(), creep.feet())
+        return Flintlock.bladeClear(attacker.feet(), creep.feet(),creep.cityWorld)
     }
 
     private fun applySwordHit(attacker: SimPlayer, creep: SimCreep, now: Long, def: WeaponDefinition, weaponInvId: Long? = attacker.equipment.meleeId) {

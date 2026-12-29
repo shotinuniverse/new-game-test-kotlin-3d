@@ -114,5 +114,6 @@ data class WorldSnapshot(
     val equipment: PlayerEquipment? = null,
     /** Надетые экземпляры оружия для владельца: они не входят в рюкзак inventory, но доступны по invId. */
     val equippedInventory: List<InventoryEntry>? = emptyList(),
+    val siteProfile: SiteProfile = SiteProfile.LEGACY,
 )
 

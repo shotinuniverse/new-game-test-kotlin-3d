@@ -17,6 +17,7 @@ import game.server.repositories.PlayerRepository
 import game.server.repositories.PurchaseRequestRepository
 import game.server.repositories.WorldObjectRepository
 import game.shared.Durability
+import game.shared.SiteProfile
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.ZonedDateTime
 
@@ -31,6 +32,7 @@ internal class WorldPersistence(
     private val purchaseRepo: PurchaseRequestRepository,
     private val objectRepo: WorldObjectRepository,
     private val transactions: TransactionTemplate?,
+    private val sites: SiteProfile = SiteProfile.LEGACY,
 ) {
     private val persistOwnerLocks = Array(256) { Any() }
     private val signal = Object()
@@ -484,7 +486,8 @@ internal class WorldPersistence(
         }
         job.equipment?.let { (owner, eq) -> playerRepo.saveEquipment(owner, eq) }
         for (row in job.positions) {
-            playerRepo.savePosition(row.id, row.x, row.y, row.z, row.yaw)
+            if (sites == SiteProfile.CITY) playerRepo.saveCityPosition(row.id,row.x,row.y,row.z,row.yaw)
+            else playerRepo.savePosition(row.id, row.x, row.y, row.z, row.yaw)
         }
         for (insert in job.inserts) {
             val saved = inventoryRepo.save(Inventory(

@@ -36,7 +36,7 @@ internal class CreepCombat(
         creep.hp -= dealt
         if (creep.isDead) creep.respawnAt = clock.epochMillis() + CREEP_RESPAWN_NANOS/1_000_000
         queueCreep(creep, attacker.id)
-        val hitY = Terrain.walkingHeight(creep.x, creep.z) + 0.85f
+        val hitY = creep.ground() + 0.85f
         events.broadcastCombat(attacker, CombatEvent(
             events.nextEventId(), kind, dealt, creep.x, hitY, creep.z,
             attacker.x, attacker.y + 0.95f, attacker.z, attacker.id, creep.slot.id,
@@ -45,7 +45,11 @@ internal class CreepCombat(
 
     fun queueCreep(c: SimCreep, owner: Long) {
         c.revision++
-        persistence.queueCreep(owner, CreepState(c.slot.id, c.revision, c.hp, c.x, c.z, c.yaw,
+        persistence.queueCreep(owner, CreepState(if (c.cityWorld) CITY_GUARDIAN_ID else c.slot.id, c.revision, c.hp, c.x, c.z, c.yaw,
             c.respawnAt, c.lootGold, c.looted))
+    }
+
+    companion object {
+        const val CITY_GUARDIAN_ID = 91004L
     }
 }

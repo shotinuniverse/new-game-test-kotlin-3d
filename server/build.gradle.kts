@@ -28,4 +28,6 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     maxParallelForks = 1
+    // Existing regression fixtures use legacy coordinates. City tests select city explicitly.
+    systemProperty("game.world", "legacy")
 }
