@@ -47,8 +47,8 @@ class WeaponRulesTest {
         assertEquals(ClientCommand.EquipItem(5L, 0L), GameProtocol.parseRequest(GameProtocol.equipItemRequest(5L, 0L)))
         assertEquals(null, GameProtocol.parseRequest("EQUIP_ITEM 5 -3"))
         assertEquals(null, GameProtocol.parseRequest("EQUIP_ITEM 5"))
-        assertTrue(GameProtocol.protocolMatches("12"))
-        assertFalse(GameProtocol.protocolMatches("11"))
+        assertTrue(GameProtocol.protocolMatches(GameProtocol.VERSION.toString()))
+        assertFalse(GameProtocol.protocolMatches((GameProtocol.VERSION - 1).toString()))
     }
 
     @Test

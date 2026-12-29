@@ -215,7 +215,7 @@ internal object Clothing {
                     oval(0f,.346f,.139f,.033f,.026f,.019f,LINEN)
                     stud(0f,.34f,.158f,.012f,0x923927)
                 }
-            
+
         }
         band(0.003f,0.065f,0.185f,0.138f,hide,0.94f)
         stud(0f,0.034f,0.153f,0.032f,trim)

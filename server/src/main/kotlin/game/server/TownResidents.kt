@@ -30,6 +30,8 @@ internal class TownResidents(private val cityWorld: Boolean = false) {
         var alarm = 0 // 1: weapon, 2: shot
     }
     private val city = if (cityWorld) CityResidents() else null
+    private var cityStarted = false
+    private var cityElapsed = 0f
     private val people = List(6) { Resident() }
 
     fun shot(at: ShotPoint, now: Long) {
@@ -38,9 +40,15 @@ internal class TownResidents(private val cityWorld: Boolean = false) {
             .forEach { it.threatX = at.x; it.threatZ = at.z; it.until = now + 5_000_000_000L; it.returning = true; it.alarm = 2 }
     }
 
-    fun update(now: Long, seconds: Double, dt: Float, armed: List<ShotPoint>) {
+    fun update(now: Long, seconds: Double, dt: Float, armed: List<ShotPoint>,
+               players: List<game.shared.CityPoint>? = null) {
         if (cityWorld) {
-            city!!.update(now,seconds,dt,armed)
+            cityElapsed+=dt
+            if (!cityStarted || cityElapsed>=.099f) {
+                city!!.update(now,seconds,cityElapsed.coerceAtMost(.2f),armed,players)
+                cityStarted=true
+                cityElapsed=0f
+            }
             return
         }
         people.forEachIndexed { i, p ->
@@ -95,7 +103,7 @@ internal class TownResidents(private val cityWorld: Boolean = false) {
     }
 
     // Resident entities use hp for the movement flag and maxHp for the alarm kind.
-    fun snapshots(): List<EntitySnapshot> = city?.snapshots() ?: people.mapIndexed { i, p ->
+    fun snapshots(observer: game.shared.CityPoint? = null): List<EntitySnapshot> = city?.snapshots(observer) ?: people.mapIndexed { i, p ->
         EntitySnapshot(
         2200L+i, p.x,Terrain.walkingHeight(p.x,p.z),p.z,p.yaw,WorldRules.TOWN_RESIDENT_TYPE,
         if (p.walking) 1 else 0,p.alarm,windup = p.fleeing,

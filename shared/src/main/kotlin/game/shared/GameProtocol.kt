@@ -2,7 +2,7 @@ package game.shared
 
 object GameProtocol {
     const val PATH = "/game"
-    const val VERSION = 12
+    const val VERSION = 13
     const val TRADE_KEY_HEADER = "X-Game-Trade-Key"
     fun validTradeKey(value: String): Boolean = TRADE_KEY.matches(value)
     private val TRADE_KEY = Regex("[A-Za-z0-9_-]{8,48}")

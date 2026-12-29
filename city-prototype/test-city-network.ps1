@@ -2,8 +2,10 @@ param([string]$BaseUrl = 'http://127.0.0.1:18081', [int]$Rounds = 50)
 $ErrorActionPreference = 'Stop'
 if ($BaseUrl -notmatch '^http://(127\.0\.0\.1|localhost):\d+$') { throw 'Only loopback servers are supported' }
 Add-Type -AssemblyName System.Net.Http
-$http = [System.Net.Http.HttpClient]::new()
-$http.Timeout = [TimeSpan]::FromSeconds(10)
+$handler = [System.Net.Http.HttpClientHandler]::new()
+$handler.UseProxy = $false
+$http = [System.Net.Http.HttpClient]::new($handler)
+$http.Timeout = [TimeSpan]::FromSeconds(60)
 $latencies = [System.Collections.Generic.List[double]]::new()
 $bytesIn = 0L
 $bytesOut = 0L
@@ -12,7 +14,7 @@ function Send-Request($Path, $Body, $Token, $Game = $false) {
     $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, ($BaseUrl + $Path))
     $request.Content = [System.Net.Http.StringContent]::new($Body, [Text.Encoding]::UTF8, 'text/plain')
     if ($Token) { $request.Headers.TryAddWithoutValidation('Authorization', ('Bearer ' + $Token)) | Out-Null }
-    if ($Game) { $request.Headers.TryAddWithoutValidation('X-Game-Protocol', '12') | Out-Null }
+    if ($Game) { $request.Headers.TryAddWithoutValidation('X-Game-Protocol', '13') | Out-Null }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
         $response = $http.SendAsync($request).GetAwaiter().GetResult()
@@ -64,10 +66,12 @@ try {
         mean_ms=[math]::Round(($latencies | Measure-Object -Average).Average,2)
         p50_ms=[math]::Round($sorted[[int][math]::Floor(($sorted.Count-1)*.5)],2)
         p95_ms=[math]::Round($sorted[[int][math]::Floor(($sorted.Count-1)*.95)],2)
+        p99_ms=[math]::Round($sorted[[int][math]::Floor(($sorted.Count-1)*.99)],2)
         max_ms=[math]::Round($sorted[-1],2)
         response_body_bytes=$bytesIn; request_body_bytes=$bytesOut
     }
     $directory = Join-Path (Get-Location) 'server/build'
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
     $report | ConvertTo-Json | Set-Content (Join-Path $directory 'city-network-report.json')
     $report
 } finally {

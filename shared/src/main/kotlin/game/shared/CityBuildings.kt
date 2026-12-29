@@ -8,10 +8,10 @@ object CityBuildings {
     private data class Piece(val points: Array<FloatArray>, val h: Float, val color: FloatArray)
     private val gson = Gson()
     private val cache = object : LinkedHashMap<Pair<Int,Int>, List<Piece>>(128, .75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int,Int>, List<Piece>>) = size > 128
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int,Int>, List<Piece>>) = size > 16384
     }
     private val neighborhoods = object : LinkedHashMap<Pair<Int,Int>, Array<List<Piece>>>(128,.75f,true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int,Int>, Array<List<Piece>>>) = size > 128
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int,Int>, Array<List<Piece>>>) = size > 2048
     }
 
     /** Eight-metre buckets include a metre of margin for the character radius. */
@@ -91,4 +91,9 @@ object CityBuildings {
 
     fun canStand(x: Float, z: Float, radius: Float = .3f) =
         !CityTerrain.isWater(x,z) && !blocked(x,z,radius)
+
+    /** Footprints owned by this chunk, for the city overview. */
+    fun footprints(x: Int,z: Int): List<List<CityPoint>> = chunk(x,z).map { piece ->
+        listOf(0,1,3,2).map { i -> CityPoint(piece.points[i][0],piece.points[i][2]) }
+    }
 }

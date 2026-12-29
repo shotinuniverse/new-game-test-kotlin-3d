@@ -253,6 +253,13 @@ internal class CityStream(private val directory: String = "city-test", private v
     }
 
     private fun drawPiece(piece: CityPiece, simple: Boolean) {
+        if (directory=="city-full" && piece.h>3f && piece.color.size>=3 &&
+            piece.color[0]==173f && piece.color[1]==86f && piece.color[2]==56f) {
+            val x=(piece.points.minOf { it[0] }+piece.points.maxOf { it[0] })/2
+            val z=(piece.points.minOf { it[2] }+piece.points.maxOf { it[2] })/2
+            CityDecorRenderer.landmark(piece,CityTerrain.height(x,z).coerceAtLeast(0f),simple)
+            return
+        }
         val original = piece.points
         val p = if (simple && piece.h > 0f) {
             val left = original.minOf { it[0] }
@@ -298,6 +305,10 @@ internal class CityStream(private val directory: String = "city-test", private v
     }
     internal fun queuedCount() = worker.queue.size
     internal fun isDetailed(key: CityKey) = entries[key]?.detailed == true
+    internal fun isLoaded(x: Float,z: Float): Boolean {
+        val key=CityKey.at(x,z)
+        return key in absent || entries[key]?.lists?.let { it!=0 } == true
+    }
 
     override fun close() {
         for (entry in entries.values) {
