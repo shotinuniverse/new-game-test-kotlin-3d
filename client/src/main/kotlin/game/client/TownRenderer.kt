@@ -5,6 +5,14 @@ import game.shared.WorldCollision
 import org.lwjgl.opengl.GL11.*
 
 internal object TownRenderer {
+    fun drawSite(building: WorldCollision.Building) = drawBuilding(building)
+    /** Draw an unchanged legacy house at the current matrix for scale comparison. */
+    fun drawReferenceHouse() {
+        val current = org.lwjgl.opengl.GL.getCapabilities()
+        if (context !== current) { houseLists.clear(); context = current }
+        val index = WorldCollision.town.indexOfFirst { it.name == "Дом" && it.height > 4f }
+        if (index >= 0) drawHouse(index,WorldCollision.town[index],0f)
+    }
     private var context: org.lwjgl.opengl.GLCapabilities? = null
     private val houseLists = mutableMapOf<Int,Int>()
     fun dispose() {
@@ -230,6 +238,12 @@ internal object TownRenderer {
             val top = if (house.name == "Церковь") 19f else house.height + 5f
             if (view != null && !view.testAab(house.x-radius,-1f,house.z-radius,
                     house.x+radius,top,house.z+radius)) continue
+            drawHouse(index,house,doorAngle)
+        }
+        Weathering.end()
+    }
+
+    private fun drawHouse(index: Int, house: WorldCollision.Solid, doorAngle: Float) {
             val h = house.height
             val w = house.width
             val d = house.depth
@@ -238,13 +252,13 @@ internal object TownRenderer {
             if (house.name == "Церковь") {
                 church(doorAngle)
                 glPopMatrix()
-                continue
+                return
             }
             val cached = houseLists[index]
             if (cached != null) {
                 glCallList(cached)
                 glPopMatrix()
-                continue
+                return
             }
             val list = glGenLists(1)
             if (list != 0) glNewList(list,GL_COMPILE_AND_EXECUTE)
@@ -288,7 +302,5 @@ internal object TownRenderer {
             box(w*0.29f,h,0.48f,0.52f,2.35f,0.51f,0x473835)
             if (list != 0) { glEndList(); houseLists[index] = list }
             glPopMatrix()
-        }
-        Weathering.end()
     }
 }

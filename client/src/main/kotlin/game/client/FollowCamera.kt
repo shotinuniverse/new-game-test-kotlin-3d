@@ -43,4 +43,18 @@ internal class FollowCamera {
         }
         return point
     }
+
+    fun cityEye(target: Vector3f, yaw: Float): Vector3f {
+        val back = Vector3f(-sin(yaw)*cos(pitch), sin(pitch), cos(yaw)*cos(pitch))
+        val point = Vector3f()
+        val steps = kotlin.math.ceil(distance / .1f).toInt()
+        for (i in 1..steps) {
+            point.set(target).fma(distance*i/steps, back)
+            if (point.y < game.shared.CityTerrain.walkingHeight(point.x,point.z) + .16f ||
+                game.shared.CityBuildings.blocked(point.x,point.z,.1f)) {
+                return point.set(target).fma(distance*(i-1)/steps,back)
+            }
+        }
+        return point
+    }
 }

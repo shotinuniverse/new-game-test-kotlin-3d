@@ -6,6 +6,8 @@ import game.shared.Flintlock
 import game.shared.ShotPoint
 import game.shared.PlayerSnapshot
 import game.shared.Terrain
+import game.shared.CityTerrain
+import game.shared.CityBuildings
 import game.shared.WorldCollision
 import game.shared.WorldRules
 import game.shared.CombatKind
@@ -22,6 +24,10 @@ import kotlin.math.sin
 import kotlin.math.roundToInt
 
 class Player {
+    var cityWorld = false
+    private fun ground(x: Float, z: Float) =
+        if (cityWorld) CityTerrain.walkingHeight(x,z) else Terrain.walkingHeight(x,z)
+    private val limit get() = if (cityWorld) 3200f else WorldCollision.MAP_LIMIT
 
     companion object {
         private val sceneryBoxes = (WorldCollision.trees + WorldCollision.tents + WorldCollision.buildingWalls +
@@ -631,7 +637,10 @@ class Player {
                 // Возрождение
                 isDead = false
                 hp = maxHp
-                position.set(0f, 10f, 0f)
+                if (cityWorld) {
+                    val spawn = game.shared.CitySites.spawn()
+                    position.set(spawn.x,ground(spawn.x,spawn.z),spawn.z)
+                } else position.set(0f, 10f, 0f)
                 resetMovement()
                 respawnTimer = 0f
             }
@@ -714,7 +723,7 @@ class Player {
     fun update(dt: Float, input: PlayerInput, interactables: List<InteractableObject>, churchOpen: Boolean = true) {
         simTime += dt
         val wasAirborne = !onGround && velocity.y < -2f
-        val allSolids = interactables.map { it.collisionBox } + sceneryBoxes +
+        val allSolids = if (cityWorld) emptyList() else interactables.map { it.collisionBox } + sceneryBoxes +
             if (churchOpen) emptyList() else listOf(ChurchDoors.closedBox)
         val modelBB = ModelRenderer.getBoundingBox()
         if (ridingHorseId != 0L) {
@@ -763,9 +772,9 @@ class Player {
         var stepZ = moveZ / steps
         repeat(steps) {
             if (stepX != 0f) {
-                val testX = (position.x + stepX).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-                val stepYForX = maxOf(position.y, Terrain.walkingHeight(testX, position.z) - modelBB.minY)
-                var canMoveX = true
+                val testX = (position.x + stepX).coerceIn(-limit, limit)
+                val stepYForX = maxOf(position.y, ground(testX, position.z) - modelBB.minY)
+                var canMoveX = !cityWorld || CityBuildings.canStand(testX,position.z,.3f)
                 for (solid in allSolids) {
                     if (bbCollides3D(testX, stepYForX, position.z, modelBB, solid)) {
                         canMoveX = false
@@ -775,9 +784,9 @@ class Player {
                 if (canMoveX) position.x = testX else { stepX = 0f; velocity.x = 0f }
             }
             if (stepZ != 0f) {
-                val testZ = (position.z + stepZ).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-                val stepYForZ = maxOf(position.y, Terrain.walkingHeight(position.x, testZ) - modelBB.minY)
-                var canMoveZ = true
+                val testZ = (position.z + stepZ).coerceIn(-limit, limit)
+                val stepYForZ = maxOf(position.y, ground(position.x, testZ) - modelBB.minY)
+                var canMoveZ = !cityWorld || CityBuildings.canStand(position.x,testZ,.3f)
                 for (solid in allSolids) {
                     if (bbCollides3D(position.x, stepYForZ, testZ, modelBB, solid)) {
                         canMoveZ = false
@@ -870,9 +879,9 @@ class Player {
         var stepZ = moveZ / steps
         repeat(steps) {
             if (stepX != 0f) {
-                val testX = (position.x + stepX).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-                val stepY = maxOf(position.y, Terrain.walkingHeight(testX, position.z) - modelBB.minY)
-                var canMove = true
+                val testX = (position.x + stepX).coerceIn(-limit, limit)
+                val stepY = maxOf(position.y, ground(testX, position.z) - modelBB.minY)
+                var canMove = !cityWorld || CityBuildings.canStand(testX, position.z, .6f)
                 for (solid in allSolids) {
                     if (bbCollides3D(testX, stepY, position.z, modelBB, solid)) {
                         canMove = false
@@ -882,9 +891,9 @@ class Player {
                 if (canMove) position.x = testX else { stepX = 0f; velocity.x = 0f }
             }
             if (stepZ != 0f) {
-                val testZ = (position.z + stepZ).coerceIn(-WorldCollision.MAP_LIMIT, WorldCollision.MAP_LIMIT)
-                val stepY = maxOf(position.y, Terrain.walkingHeight(position.x, testZ) - modelBB.minY)
-                var canMove = true
+                val testZ = (position.z + stepZ).coerceIn(-limit, limit)
+                val stepY = maxOf(position.y, ground(position.x, testZ) - modelBB.minY)
+                var canMove = !cityWorld || CityBuildings.canStand(position.x, testZ, .6f)
                 for (solid in allSolids) {
                     if (bbCollides3D(position.x, stepY, testZ, modelBB, solid)) {
                         canMove = false
@@ -929,7 +938,7 @@ class Player {
         val prevMinY = position.y + modelBBMinY
         val prevMaxY = position.y + modelBBMaxY
         val startedOnTerrain = onGround && velocity.y <= 0f &&
-            kotlin.math.abs(prevMinY - Terrain.walkingHeight(startX, startZ)) < 0.001f
+            kotlin.math.abs(prevMinY - ground(startX, startZ)) < 0.001f
 
         velocity.y += GRAVITY * dt
         if (wantsJump && onGround && allowJump) {
@@ -942,7 +951,7 @@ class Player {
         val newMaxY = position.y + modelBBMaxY
         onGround = false
         if (velocity.y <= 0f) {
-            val ground = Terrain.walkingHeight(position.x, position.z)
+            val ground = ground(position.x, position.z)
             var landY: Float? = ground.takeIf { newMinY <= it }
             // Follow a continuous downhill terrain surface. Stepping off an object or
             // the pier still falls normally, as does an intentional jump.
@@ -950,7 +959,7 @@ class Player {
             val drop = prevMinY - ground
             val snapDistance = (horizontalDistance * MAX_GROUND_SLOPE).coerceAtMost(MAX_GROUND_SNAP)
             if (landY == null && startedOnTerrain && velocity.y <= 0f &&
-                Terrain.onPier(startX, startZ) == Terrain.onPier(position.x, position.z) &&
+                (cityWorld || Terrain.onPier(startX, startZ) == Terrain.onPier(position.x, position.z)) &&
                 drop >= 0f && drop <= snapDistance &&
                 allSolids.none { bbCollides3D(position.x, ground - modelBBMinY, position.z, modelBB, it) }) {
                 landY = ground
@@ -1094,7 +1103,7 @@ class Player {
             val coat = HorseRules.spawn(ridingHorseId)?.coat ?: 0x342B27
             val travel = if (remote) remoteRidingSpeed() else riddenSpeed()
             val speed = (travel / HorseRules.GALLOP_SPEED).coerceIn(0f, 1f)
-            val airborne = if (remote) position.y > Terrain.walkingHeight(position.x, position.z) + .08f else !onGround
+            val airborne = if (remote) position.y > ground(position.x, position.z) + .08f else !onGround
             val vertical = if (remote) remoteRideVertical else velocity.y
             val progress = (.5f - .5f * vertical / HorseRules.JUMP_FORCE).coerceIn(0f, 1f)
             val seat = HorseModel.draw(coat, horsePhase, speed, gallopingNow, airborne, ridingHorseId, progress, mounted = true)

@@ -42,4 +42,8 @@ data class Player(
     val swordDurability: Int = Durability.MAX,
     val pistolDurability: Int = Durability.MAX,
     val equipment: PlayerEquipment = PlayerEquipment(),
+    val cityX: Float? = null,
+    val cityY: Float? = null,
+    val cityZ: Float? = null,
+    val cityYaw: Float? = null,
 )

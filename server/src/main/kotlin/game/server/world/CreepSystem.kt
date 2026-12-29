@@ -24,10 +24,15 @@ internal class CreepSystem(
     private val creeps: List<SimCreep>,
 ) {
     fun restore(savedCreeps: List<CreepState>, clock: GameClock) {
-        for (saved in savedCreeps) creeps.find { it.slot.id == saved.id }?.let { c ->
+        for (saved in savedCreeps) creeps.find {
+            (if (it.cityWorld) CreepCombat.CITY_GUARDIAN_ID else it.slot.id) == saved.id
+        }?.let { c ->
             c.hp = saved.hp.coerceIn(0, c.maxHp)
             val savedPositionFree = saved.x.isFinite() && saved.z.isFinite() &&
-                !WorldCollision.blocked(saved.x, Terrain.walkingHeight(saved.x, saved.z), saved.z)
+                (if (c.cityWorld) game.shared.CityBuildings.canStand(saved.x,saved.z) &&
+                    kotlin.math.abs(saved.x) <= game.shared.CityMovement.LIMIT &&
+                    kotlin.math.abs(saved.z) <= game.shared.CityMovement.LIMIT
+                else !WorldCollision.blocked(saved.x, Terrain.walkingHeight(saved.x, saved.z), saved.z))
             c.x = if (savedPositionFree) saved.x else c.slot.x
             c.z = if (savedPositionFree) saved.z else c.slot.z
             c.yaw = if (savedPositionFree) saved.yaw else 0f
@@ -72,9 +77,9 @@ internal class CreepSystem(
                 }
                 val victim = players[creep.victim]
                 if (victim != null && !victim.isDead && presence.sessionIsActive(victim,now) &&
-                    victim.distanceSquaredTo(creep.x,Terrain.walkingHeight(creep.x,creep.z),creep.z) <=
+                    victim.distanceSquaredTo(creep.x,creep.ground(),creep.z) <=
                         reach * reach &&
-                    (if (creep.bandit) Flintlock.bladeClear(creep.feet(), victim.feet())
+                    (if (creep.bandit) Flintlock.bladeClear(creep.feet(), victim.feet(),creep.cityWorld)
                      else creep.navigation.canReach(creep.x, creep.z, victim.x, victim.z)))
                     damageSystem.damagePlayer(victim, creep, now, heavy, deadline - CombatRules.WINDUP_NANOS)
             }
@@ -88,7 +93,7 @@ internal class CreepSystem(
         if (creep.bandit) {
             val origin = Flintlock.muzzle(creep.feet())
             val goal = player.feet().let { it.copy(y = it.y + 1.05f) }
-            val clear = Flintlock.clearLine(origin, goal)
+            val clear = Flintlock.clearLine(origin, goal,creep.cityWorld)
             creep.yaw = atan2(player.x - creep.x, creep.z - player.z)
             when (creep.arms.update(dt, sqrt(distance), clear)) {
                 BanditArms.Action.APPROACH -> moveCreep(creep, player.x, player.z, CombatRules.CREEP_SPEED * dt)
@@ -118,7 +123,7 @@ internal class CreepSystem(
      * позиции, как и раньше), но память не продлевает.
      */
     private fun creepTarget(creep: SimCreep, now: Long): Pair<SimPlayer, Float>? {
-        val creepY = Terrain.walkingHeight(creep.x, creep.z)
+        val creepY = creep.ground()
         val lookX = creepLookX(creep)
         val lookZ = creepLookZ(creep)
         fun distanceSquared(player: SimPlayer) =

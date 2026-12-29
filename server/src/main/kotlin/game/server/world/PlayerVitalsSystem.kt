@@ -11,12 +11,17 @@ import game.shared.Weapon
 import game.shared.WorldCollision
 import game.shared.WoundRules
 import game.shared.Wounds
+import game.shared.SiteProfile
+import game.shared.CitySites
+import game.shared.CityMovement
+import game.shared.CityTerrain
 
 internal class PlayerVitalsSystem(
     private val horseSystem: HorseSystem,
     private val progressSystem: PlayerProgressSystem,
     private val events: CombatEventSystem,
     private val players: Map<Long, SimPlayer>,
+    private val sites: SiteProfile = SiteProfile.LEGACY,
 ) {
     /** Ранения и кровь тикают по часам сервера, пока герой в мире. Срок пишется при смене целой секунды. */
     fun updateWounds(player: SimPlayer, now: Long) {
@@ -66,7 +71,9 @@ internal class PlayerVitalsSystem(
                 cursor = minOf(now, player.recoveryReadyAt)
                 continue
             }
-            if (!WorldCollision.grounded(player.x, player.y, player.z)) {
+            val grounded = if (sites == SiteProfile.CITY) CityMovement.grounded(player.x,player.y,player.z)
+                else WorldCollision.grounded(player.x,player.y,player.z)
+            if (!grounded) {
                 cursor = now
                 continue
             }
@@ -140,13 +147,17 @@ internal class PlayerVitalsSystem(
                 player.wounds = Wounds.NONE
                 player.bleedCarry = 0f
                 player.woundsAt = now
-                progressSystem.saveProgress(player.copy(hp = player.maxHp, x = 0f, y = 0f, z = 0f))
+                val spawn = if (sites == SiteProfile.CITY) CitySites.spawn() else null
+                val x = spawn?.x ?: 0f
+                val z = spawn?.z ?: 0f
+                val y = if (spawn != null) CityTerrain.walkingHeight(x,z) else 0f
+                progressSystem.saveProgress(player.copy(hp = player.maxHp, x = x, y = y, z = z))
                 player.isDead = false
                 player.hp = player.maxHp
                 player.respawnTimer = 0f
-                player.x = 0f
-                player.y = 0f
-                player.z = 0f
+                player.x = x
+                player.y = y
+                player.z = z
                 progressSystem.markPositionDirty(player)
                 player.updatedAt = now
                 player.poseBudget = WorldCollision.PoseBudget()

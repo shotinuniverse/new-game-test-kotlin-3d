@@ -112,5 +112,6 @@ data class WorldSnapshot(
     val weaponsVersion: Int = 1,
     /** Слоты экипировки и ссылки на inventory.id — только владельцу, как и список inventory. */
     val equipment: PlayerEquipment? = null,
+    val siteProfile: SiteProfile = SiteProfile.LEGACY,
 )
 

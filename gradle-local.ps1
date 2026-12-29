@@ -1,6 +1,6 @@
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$GradleArguments)
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot -Parent
+$root = $PSScriptRoot
 $previousHome = $env:GRADLE_USER_HOME
 Push-Location $root
 try {

@@ -57,11 +57,15 @@ class CombatEntity {
     }
     private val home = Vector3f()
 
-    fun spawn(slot: CreepCamp.Spawn) {
+    private var cityWorld = false
+
+    fun spawn(slot: CreepCamp.Spawn, cityWorld: Boolean = false) {
+        this.cityWorld = cityWorld
+        navigation = CreepNavigation(cityWorld = cityWorld)
         navigation.reset()
         guardian = slot.id == game.shared.Laboratory.GUARDIAN
         bandit = slot == Flintlock.bandit
-        home.set(slot.x, 0f, slot.z)
+        home.set(slot.x, if (cityWorld) game.shared.CityTerrain.walkingHeight(slot.x,slot.z) else 0f, slot.z)
         position.set(home)
         maxHp = if (bandit) Flintlock.BANDIT_HP else CreepCamp.HP
         hp = maxHp
@@ -370,7 +374,7 @@ class CombatEntity {
      * Проверяет, может ли крип атаковать игрока.
      * Возвращает урон, если атака возможна.
      */
-    private val navigation = CreepNavigation()
+    private var navigation = CreepNavigation()
 
     private fun moveToward(x: Float, z: Float, speed: Float) {
         val (nextX,nextZ) = navigation.step(position.x,position.z,x,z,speed)

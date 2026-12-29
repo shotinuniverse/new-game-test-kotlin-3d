@@ -21,6 +21,7 @@ interface PlayerRepository {
     fun findSessionByToken(token: String): SessionState?
     fun save(player: Player): Player
     fun findById(id: Long): Optional<Player>
+    fun saveCityPosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int
     fun findByUsernameIgnoreCase(username: String): Player?
     fun existsByUsernameIgnoreCase(username: String): Boolean
     fun findBySessionToken(sessionToken: String): Player?

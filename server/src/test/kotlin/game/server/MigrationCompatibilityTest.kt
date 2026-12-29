@@ -40,6 +40,7 @@ class MigrationCompatibilityTest {
             "V24__weapon_shop_prices.sql",
             "V25__outfit_presets.sql",
             "V26__drop_legacy_player_columns.sql",
+            "V27__city_position.sql",
         )) {
             assertSameBytes("db/migration/$name", "db/postgresql/$name")
         }
@@ -66,7 +67,7 @@ class MigrationCompatibilityTest {
             flyway(url, "classpath:db/migration", null).migrate()
             val after = checksums(url)
             assertEquals(applied, after.take(6))
-            assertEquals((7..26).map { it.toString() }, after.drop(6).map { it.first })
+            assertEquals((7..27).map { it.toString() }, after.drop(6).map { it.first })
             DriverManager.getConnection(url, "sa", "").use { conn ->
                 conn.createStatement().executeQuery("SELECT request_key FROM purchase_requests").close()
                 conn.createStatement().executeQuery("SELECT session_token, session_expires_at FROM player_session").close()
@@ -88,7 +89,7 @@ class MigrationCompatibilityTest {
                 flyway(h2Url, "classpath:db/migration", "1").migrate()
                 assertEquals(checksums(h2Url).single(), checksums(postgresUrl).single())
                 flyway(postgresUrl, "classpath:db/postgresql", null).migrate()
-                assertEquals((1..26).map { it.toString() }, checksums(postgresUrl).map { it.first })
+                assertEquals((1..27).map { it.toString() }, checksums(postgresUrl).map { it.first })
                 DriverManager.getConnection(postgresUrl, "sa", "").use { conn ->
                     conn.createStatement().executeQuery("SELECT bell_quest FROM player_quest_state").close()
                     conn.createStatement().executeQuery("SELECT durability FROM inventory").close()

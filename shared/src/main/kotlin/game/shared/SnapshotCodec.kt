@@ -25,6 +25,7 @@ internal object SnapshotCodec {
     // Gson can populate nulls in Kotlin non-null fields when a peer sends an incomplete object.
     @Suppress("SENSELESS_COMPARISON")
     private fun validate(snapshot: WorldSnapshot) {
+        require(snapshot.siteProfile != null) { "Missing world profile" }
         require(snapshot.selfId > 0 && snapshot.players != null && snapshot.players.none {
             it == null || it.id <= 0 || it.weapon == null || it.stance == null ||
                 !Wardrobe.valid(it.wardrobe.code) || it.ridingHorseId < 0 ||
