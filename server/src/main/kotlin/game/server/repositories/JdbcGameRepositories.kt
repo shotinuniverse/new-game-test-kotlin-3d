@@ -67,12 +67,13 @@ class JdbcInventoryRepository(jdbc: JdbcTemplate) : InventoryRepository {
             quantity = r.getInt("quantity"),
             slot = r.getObject("slot")?.let { (it as Number).toInt() },
             durability = r.getInt("durability"),
+            loaded = r.getObject("loaded") as Boolean?,
             obtainedAt = ZonedDateTime.ofInstant(r.getTimestamp("obtained_at").toInstant(), ZoneOffset.UTC),
         )
     }
 
     override fun findByPlayerId(playerId: Long): List<Inventory> = named.query(
-        "SELECT id, player_id, item_id, quantity, slot, durability, obtained_at FROM inventory WHERE player_id = :playerId ORDER BY id",
+        "SELECT id, player_id, item_id, quantity, slot, durability, loaded, obtained_at FROM inventory WHERE player_id = :playerId ORDER BY id",
         MapSqlParameterSource("playerId", playerId),
         mapper,
     )
@@ -80,22 +81,23 @@ class JdbcInventoryRepository(jdbc: JdbcTemplate) : InventoryRepository {
     override fun save(inventory: Inventory): Inventory {
         val keyHolder = GeneratedKeyHolder()
         named.update(
-            "INSERT INTO inventory (player_id, item_id, quantity, slot, durability) VALUES (:playerId, :itemId, :quantity, :slot, :durability)",
+            "INSERT INTO inventory (player_id, item_id, quantity, slot, durability, loaded) VALUES (:playerId, :itemId, :quantity, :slot, :durability, :loaded)",
             MapSqlParameterSource()
                 .addValue("playerId", inventory.playerId)
                 .addValue("itemId", inventory.itemId)
                 .addValue("quantity", inventory.quantity)
                 .addValue("slot", inventory.slot)
-                .addValue("durability", inventory.durability),
+                .addValue("durability", inventory.durability)
+                .addValue("loaded", inventory.loaded),
             keyHolder,
             arrayOf("id"),
         )
         return inventory.copy(id = checkNotNull(keyHolder.key?.toLong()) { "Generated inventory id is null" })
     }
 
-    override fun updateDurability(id: Long, durability: Int): Int = named.update(
-        "UPDATE inventory SET durability = :durability WHERE id = :id",
-        MapSqlParameterSource("id", id).addValue("durability", durability),
+    override fun updateWeaponState(id: Long, durability: Int, loaded: Boolean?): Int = named.update(
+        "UPDATE inventory SET durability = :durability, loaded = :loaded WHERE id = :id",
+        MapSqlParameterSource("id", id).addValue("durability", durability).addValue("loaded", loaded),
     )
 
     override fun deleteById(id: Long) {

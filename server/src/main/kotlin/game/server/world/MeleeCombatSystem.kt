@@ -19,6 +19,8 @@ import game.shared.StealthRules
 import game.shared.Weapon
 import game.shared.WorldRules
 import game.shared.WorldSnapshot
+import game.shared.WeaponDefinition
+import game.shared.WeaponRules
 import game.shared.WoundRules
 import kotlin.math.atan2
 
@@ -34,6 +36,7 @@ internal class MeleeCombatSystem(
     private val creeps: List<SimCreep>,
     private val watch: List<WatchGuard>,
     private val snapshot: (Long) -> WorldSnapshot,
+    private val weaponDefFor: (SimPlayer) -> WeaponDefinition = { WeaponCatalog.DEFAULT_WEAPONS.first() },
 ) {
     private val clock get() = currentClock()
 
@@ -75,10 +78,12 @@ internal class MeleeCombatSystem(
         return Flintlock.bladeClear(attacker.feet(), creep.feet())
     }
 
-    private fun applySwordHit(attacker: SimPlayer, creep: SimCreep, now: Long) {
+    private fun applySwordHit(attacker: SimPlayer, creep: SimCreep, now: Long, def: WeaponDefinition, weaponInvId: Long? = attacker.equipment.meleeId) {
         if (attacker.lastHitSwingSerial == attacker.swingSerial) return
         val counter = attacker.counterAt?.let { now - it in 0L..(COUNTER_NANOS + CombatRules.NETWORK_ALLOWANCE) } == true
-        if (!WoundRules.swordHits(attacker.wounds, rolls.swordHitRoll())) {
+        if (!WeaponRules.sweptHits(attacker.swingFromX, attacker.swingFromZ, attacker.swingStartYaw,
+                attacker.x, attacker.z, attacker.yaw, def, creep.x, creep.z) ||
+            !WoundRules.swordHits(attacker.wounds, rolls.swordHitRoll())) {
             attacker.pendingAttackAt = null
             attacker.pendingAttackTargetId = null
             attacker.pendingAttackSerial = null
@@ -104,6 +109,7 @@ internal class MeleeCombatSystem(
         } else if (backstab) CombatKind.HIT else kind
         val base = CombatRules.meleeDamage(
             attacker.level, inventory.itemBonuses(attacker.id).damage, attacker.progress.meleeDamageBonus(), damageKind,
+            weaponBaseDamage = def.damage,
         )
         val raw = if (backstab) StealthRules.backstabDamage(
             base,
@@ -114,7 +120,7 @@ internal class MeleeCombatSystem(
             Durability.meleeDamage(raw, attacker.swordDurability),
             attacker.swingStance,
         )
-        inventory.wearSword(attacker)
+        inventory.wearSword(attacker, weaponInvId)
         attacker.pendingAttackAt = null
         attacker.pendingAttackTargetId = null
         attacker.pendingAttackSerial = null
@@ -137,12 +143,15 @@ internal class MeleeCombatSystem(
             if (now < due) continue
             val serial = player.pendingAttackSerial ?: player.swingSerial
             val targetId = player.pendingAttackTargetId
+            val fixedDef = player.swingWeaponDef ?: weaponDefFor(player)
+            val fixedInvId = player.swingWeaponInvId
             player.cancelSwordSwing()
             if (player.isDead || player.weapon != Weapon.SWORD || player.dodging(now) || player.blocking(now) ||
                 player.swingSerial != serial || player.lastHitSwingSerial == serial) continue
+            if (fixedInvId != null && player.equipment.meleeId != fixedInvId) continue
             if (player.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE } == true) continue
-            val creep = nearestCreep(player, CombatRules.PLAYER_ATTACK_RANGE, targetId) ?: continue
-            applySwordHit(player, creep, now)
+            val creep = nearestCreep(player, WeaponRules.BROAD_CANDIDATE_RANGE_M, targetId) ?: continue
+            applySwordHit(player, creep, now, fixedDef, fixedInvId)
         }
     }
 
@@ -156,13 +165,14 @@ internal class MeleeCombatSystem(
             attacker.blocking(now) || attacker.dodging(now)) return false
         watch.filter { it.target == playerId && it.warnings >= 3 }.forEach { it.hostile = true }
 
-        val creep = nearestCreep(attacker, CombatRules.PLAYER_ATTACK_RANGE, targetId)
+        val def = weaponDefFor(attacker)
+        val creep = nearestCreep(attacker, WeaponRules.BROAD_CANDIDATE_RANGE_M, targetId)
         if (creep == null && targetId != null) return false
         val newSwing = attacker.lastSwingAt?.let { now - it < ATTACK_COOLDOWN_NANOS } != true
         // SWORD_WINDUP платит за взмах в его начале. Прямой ATTACK без замаха
         // (или повтор после окончания связки) списывает ту же цену один раз за взмах.
         if (newSwing || attacker.paidSwingSerial != attacker.swingSerial) {
-            if (!vitals.spendMeleeStamina(attacker, now)) return false
+            if (!vitals.spendMeleeStamina(attacker, now, def.weightG)) return false
         }
         if (newSwing) {
             attacker.cancelSwordSwing()
@@ -175,6 +185,11 @@ internal class MeleeCombatSystem(
             attacker.swingLinking = false
         }
         attacker.paidSwingSerial = attacker.swingSerial
+        attacker.swingWeaponDef = def
+        attacker.swingWeaponInvId = attacker.equipment.meleeId
+        attacker.swingFromX = attacker.x
+        attacker.swingFromZ = attacker.z
+        attacker.swingStartYaw = attacker.yaw
         if (creep == null) return true
         if (attacker.lastHitSwingSerial == attacker.swingSerial ||
             attacker.pendingAttackSerial == attacker.swingSerial) return true
@@ -191,7 +206,7 @@ internal class MeleeCombatSystem(
             }
         }
         if (attacker.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE } == true) return true
-        applySwordHit(attacker, creep, now)
+        applySwordHit(attacker, creep, now, def, attacker.equipment.meleeId)
         return true
     }
 
@@ -208,8 +223,14 @@ internal class MeleeCombatSystem(
             val nextStage = player.swingStage % 3 + 1
             if (age < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE || stage != nextStage) return true
         }
-        if (!vitals.spendMeleeStamina(player, now)) return false
+        val def = weaponDefFor(player)
+        if (!vitals.spendMeleeStamina(player, now, def.weightG)) return false
         player.cancelSwordSwing()
+        player.swingWeaponDef = def
+        player.swingWeaponInvId = player.equipment.meleeId
+        player.swingFromX = player.x
+        player.swingFromZ = player.z
+        player.swingStartYaw = player.yaw
         player.swingSerial++
         player.paidSwingSerial = player.swingSerial
         player.lastSwingAt = now

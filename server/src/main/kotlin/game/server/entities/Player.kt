@@ -1,6 +1,7 @@
 package game.server.entities
 
 import game.shared.Durability
+import game.shared.PlayerEquipment
 import game.shared.Leveling
 import java.time.Instant
 import java.time.ZonedDateTime
@@ -40,4 +41,5 @@ data class Player(
     val armBleedRate: Float = 0f,
     val swordDurability: Int = Durability.MAX,
     val pistolDurability: Int = Durability.MAX,
+    val equipment: PlayerEquipment = PlayerEquipment(),
 )

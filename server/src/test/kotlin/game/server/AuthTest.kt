@@ -288,7 +288,7 @@ class AuthTest {
                 }
             }
             "savePosition", "updateWallet", "updateVitals", "updateWounds", "updateProgressValues",
-            "updateQuestState", "updateGear", "updateAttributes", "updateSkills" -> 1
+            "updateQuestState", "updateGear", "updateAttributes", "updateSkills", "saveEquipment" -> 1
             else -> error("$method is not stubbed")
         }
     }
@@ -304,7 +304,7 @@ class AuthTest {
     private fun itemRepo(): ItemRepository = stub(ItemRepository::class.java) { method, args ->
         when (method) {
             "findAll" -> listOf(
-                Item(id = 1, name = "Броня", type = "armor", price = 100),
+                Item(id = 1, name = "Кожаный жилет", type = "leather_vest", price = 100),
                 Item(id = 2, name = "Меч", type = "sword", price = 150),
                 Item(id = 3, name = "Зелье здоровья", type = "potion", price = 50),
                 Item(id = 4, name = "Кольцо", type = "ring", price = 200),
@@ -317,7 +317,7 @@ class AuthTest {
         when (method) {
             "save" -> args!![0] as Inventory
             "deleteById" -> Unit
-            "updateDurability" -> 1
+            "updateWeaponState" -> 1
             "findByPlayerId" -> emptyList<Inventory>()
             else -> error("$method is not stubbed")
         }

@@ -22,10 +22,10 @@ class StaticImages(private val jdbc: JdbcTemplate, private val cache: GameCache?
     override fun run(args: ApplicationArguments) {
         for (key in listOf(
             "gold", "hud-leather-belt",
-            "inventory-belt", "inventory-heroes", "inventory-daily", "inventory-armor", "inventory-stealth",
+            "inventory-belt", "inventory-heroes", "inventory-daily", "inventory-stealth",
             "heart-hp", "lung-stamina", "wound-arm", "wound-leg", "bleeding-arm", "bleeding-leg",
             "hotbar-saber", "hotbar-pistol", "hotbar-saber-broken", "hotbar-pistol-broken", "skills-atlas", "skills-revised-atlas",
-            "item-armor", "item-sword", "item-potion", "item-ring", "item-book-locks",
+            "item-vest", "item-sword", "item-potion", "item-ring", "item-book-locks",
             "item-book-horses", "item-book-infusions", "item-pistol-ammo", "item-bandage",
         )) {
             val image = checkNotNull(javaClass.getResourceAsStream("/static-images/$key.png")).use { it.readBytes() }

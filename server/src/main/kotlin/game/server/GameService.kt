@@ -157,6 +157,7 @@ class GameService(private val world: GameWorld) {
                 is ClientCommand.RaiseAttribute -> outcome(request.playerId, world.raiseAttribute(request.playerId, request.attribute, request.target))
                 is ClientCommand.Dress -> outcome(request.playerId, world.dress(request.playerId, request.wardrobe))
                 is ClientCommand.Equip -> outcome(request.playerId, world.equip(request.playerId, request.weapon))
+                is ClientCommand.EquipItem -> outcome(request.playerId, world.equipItem(request.playerId, request.invId))
                 is ClientCommand.Reload -> outcome(request.playerId, world.reload(request.playerId))
                 is ClientCommand.Fire -> outcome(request.playerId, world.fire(request.playerId, request.pitch))
                 is ClientCommand.Interact -> outcome(request.playerId, world.interact(request.playerId, request.targetId))

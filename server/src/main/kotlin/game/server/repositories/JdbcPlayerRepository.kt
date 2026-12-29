@@ -23,7 +23,9 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
     private val selectSql = buildString {
         append(
             "SELECT p.id, p.username, p.password_hash, p.display_name, p.email, p.created_at, " +
-                "p.wardrobe, p.pistol_loaded, p.sword_durability, p.pistol_durability, " +
+                "pe.wardrobe AS wardrobe, COALESCE(pi.loaded, p.pistol_loaded) AS pistol_loaded, " +
+                "COALESCE(mi.durability, p.sword_durability) AS sword_durability, COALESCE(pi.durability, p.pistol_durability) AS pistol_durability, " +
+                "pe.melee_id, pe.pistol_id, pe.head_id, pe.shoulders_id, pe.padding_id, pe.chest_id, pe.wrists_id, pe.hands_id, pe.legs_id, pe.shins_id, pe.feet_id, " +
                 "s.session_token, s.session_expires_at, s.last_login, " +
                 "w.gold, v.hp, pr.xp, pr.level, pr.learned_skills, " +
                 "q.quest_step, q.bell_quest, q.laboratory, q.quest_count, " +
@@ -34,6 +36,9 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         SKILL_COLS.forEach { append(", sk.").append(it) }
         append(
             " FROM players p" +
+                " JOIN player_equipment pe ON pe.player_id = p.id" +
+                " LEFT JOIN inventory mi ON mi.id = pe.melee_id" +
+                " LEFT JOIN inventory pi ON pi.id = pe.pistol_id" +
                 " JOIN player_session s ON s.player_id = p.id" +
                 " JOIN player_wallet w ON w.player_id = p.id" +
                 " JOIN player_vitals v ON v.player_id = p.id" +
@@ -111,17 +116,25 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
             )
             insertAttributes(id, player.attributes)
             insertSkills(id, player.skills)
-            return player.copy(id = id)
+            val meleeInvId = insertPersonalItem(id, "sword", player.swordDurability, null)
+            val pistolInvId = insertPersonalItem(id, "pistol", player.pistolDurability, player.pistolLoaded)
+            val eq = game.shared.PlayerEquipment(meleeId = meleeInvId, pistolId = pistolInvId)
+            named.update(
+                "INSERT INTO player_equipment (player_id, melee_id, pistol_id, wardrobe) VALUES (:pid, :m, :p, :w)",
+                MapSqlParameterSource("pid", id).addValue("m", meleeInvId).addValue("p", pistolInvId).addValue("w", player.wardrobe),
+            )
+            return player.copy(id = id, equipment = eq)
         }
         named.update(
-            "UPDATE players SET username = :username, password_hash = :passwordHash, display_name = :displayName, email = :email, " +
-                "wardrobe = :wardrobe, pistol_loaded = :pistolLoaded, sword_durability = :swordDurability, pistol_durability = :pistolDurability WHERE id = :id",
+            "UPDATE players SET username = :username, password_hash = :passwordHash, display_name = :displayName, email = :email WHERE id = :id",
             MapSqlParameterSource("id", player.id)
                 .addValue("username", player.username).addValue("passwordHash", player.passwordHash)
-                .addValue("displayName", player.displayName).addValue("email", player.email)
-                .addValue("wardrobe", player.wardrobe).addValue("pistolLoaded", player.pistolLoaded)
-                .addValue("swordDurability", player.swordDurability).addValue("pistolDurability", player.pistolDurability),
+                .addValue("displayName", player.displayName).addValue("email", player.email),
         )
+        if (updateGear(player.id, player.wardrobe, player.pistolLoaded, player.swordDurability, player.pistolDurability) == 0) {
+            named.update("INSERT INTO player_equipment (player_id, wardrobe) VALUES (:pid, :w)",
+                MapSqlParameterSource("pid", player.id).addValue("w", player.wardrobe))
+        }
         val pid = MapSqlParameterSource("id", player.id)
         named.update("UPDATE player_position SET x = :x, y = :y, z = :z, yaw = :yaw WHERE player_id = :id",
             pid.addValue("x", player.x).addValue("y", player.y).addValue("z", player.z).addValue("yaw", player.yaw))
@@ -229,11 +242,42 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
 
     override fun updateGear(id: Long, wardrobe: Int, pistolLoaded: Boolean, swordDurability: Int, pistolDurability: Int): Int =
         named.update(
-            "UPDATE players SET wardrobe = :wardrobe, pistol_loaded = :pistolLoaded, sword_durability = :swordDurability, pistol_durability = :pistolDurability WHERE id = :id",
-            MapSqlParameterSource("id", id)
-                .addValue("wardrobe", wardrobe).addValue("pistolLoaded", pistolLoaded)
-                .addValue("swordDurability", swordDurability).addValue("pistolDurability", pistolDurability),
+            "UPDATE player_equipment SET wardrobe = :wardrobe WHERE player_id = :id",
+            MapSqlParameterSource("id", id).addValue("wardrobe", wardrobe),
         )
+
+    override fun saveEquipment(playerId: Long, equipment: game.shared.PlayerEquipment): Int = named.update(
+        """
+        UPDATE player_equipment SET
+            melee_id = :meleeId, pistol_id = :pistolId, head_id = :headId, shoulders_id = :shouldersId,
+            padding_id = :paddingId, chest_id = :chestId, wrists_id = :wristsId, hands_id = :handsId,
+            legs_id = :legsId, shins_id = :shinsId, feet_id = :feetId
+        WHERE player_id = :playerId
+        """.trimIndent(),
+        MapSqlParameterSource("playerId", playerId)
+            .addValue("meleeId", equipment.meleeId).addValue("pistolId", equipment.pistolId)
+            .addValue("headId", equipment.headId).addValue("shouldersId", equipment.shouldersId)
+            .addValue("paddingId", equipment.paddingId).addValue("chestId", equipment.chestId)
+            .addValue("wristsId", equipment.wristsId).addValue("handsId", equipment.handsId)
+            .addValue("legsId", equipment.legsId).addValue("shinsId", equipment.shinsId)
+            .addValue("feetId", equipment.feetId),
+    )
+
+    private fun insertPersonalItem(playerId: Long, type: String, durability: Int, loaded: Boolean?): Long {
+        val itemId = named.queryForObject(
+            "SELECT id FROM items WHERE type = :type ORDER BY id LIMIT 1",
+            MapSqlParameterSource("type", type),
+            Long::class.java,
+        ) ?: error("Missing catalog item $type")
+        val keyHolder = GeneratedKeyHolder()
+        named.update(
+            "INSERT INTO inventory (player_id, item_id, quantity, durability, loaded) VALUES (:pid, :itemId, 1, :dur, :loaded)",
+            MapSqlParameterSource("pid", playerId).addValue("itemId", itemId).addValue("dur", durability).addValue("loaded", loaded),
+            keyHolder,
+            arrayOf("id"),
+        )
+        return checkNotNull(keyHolder.key?.toLong()) { "Generated inventory id is null" }
+    }
 
     override fun updateAttributes(id: Long, attributes: PlayerAttributes): Int = saveAttributes(id, attributes)
 
@@ -253,6 +297,7 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
     private val playerMapper = RowMapper { r, _ ->
         val av = ATTR_COLS.map { r.getInt(it) }
         val sv = SKILL_COLS.map { r.getInt(it) }
+        fun optLong(col: String): Long? = r.getObject(col)?.let { (it as Number).toLong() }
         Player(
             id = r.getLong("id"),
             username = r.getString("username"),
@@ -294,6 +339,12 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
             armBleedRate = r.getFloat("arm_bleed_rate"),
             swordDurability = r.getInt("sword_durability"),
             pistolDurability = r.getInt("pistol_durability"),
+            equipment = game.shared.PlayerEquipment(
+                meleeId = optLong("melee_id"), pistolId = optLong("pistol_id"), headId = optLong("head_id"),
+                shouldersId = optLong("shoulders_id"), paddingId = optLong("padding_id"), chestId = optLong("chest_id"),
+                wristsId = optLong("wrists_id"), handsId = optLong("hands_id"), legsId = optLong("legs_id"),
+                shinsId = optLong("shins_id"), feetId = optLong("feet_id"),
+            ),
         )
     }
 

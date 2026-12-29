@@ -2,7 +2,7 @@ package game.shared
 
 object GameProtocol {
     const val PATH = "/game"
-    const val VERSION = 11
+    const val VERSION = 12
     const val TRADE_KEY_HEADER = "X-Game-Trade-Key"
     fun validTradeKey(value: String): Boolean = TRADE_KEY.matches(value)
     private val TRADE_KEY = Regex("[A-Za-z0-9_-]{8,48}")
@@ -93,6 +93,7 @@ object GameProtocol {
         "REPAIR $playerId ${weapon.name}"
 
     fun equipRequest(id: Long, weapon: Weapon) = "EQUIP $id ${weapon.name}"
+    fun equipItemRequest(playerId: Long, invId: Long): String = "EQUIP_ITEM $playerId $invId"
     fun reloadRequest(id: Long) = "RELOAD $id"
     fun fireRequest(id: Long, pitch: Float) = "FIRE $id ${CommandCodec.format(pitch)}"
 

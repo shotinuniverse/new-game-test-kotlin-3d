@@ -79,7 +79,7 @@ internal class RangedCombatSystem(
         val spreadFactor = Durability.spreadMultiplier(player.pistolDurability)
         player.pistolLoaded = false
         player.pistolDurability = Durability.wear(player.pistolDurability, Durability.PISTOL_SHOT_WEAR)
-        progressSystem.saveProgress(player)
+        persistPistolState(player)
         // Заряд расходуется в любом случае. Осечка не создаёт пулю, дым и выстрел;
         // повторный FIRE до перезарядки отклоняется до броска, поэтому не переигрывает исход.
         if (Flintlock.misfires(player.progress.skillLevel(Skill.PISTOLS), rolls.fireRoll())) {
@@ -101,12 +101,23 @@ internal class RangedCombatSystem(
             if (now < deadline) continue
             val round = inventory.ammo(player.id)
             if (!player.isDead && round != null) {
-                progressSystem.saveProgress(player.copy(pistolLoaded = true))
                 persistence.queueInventoryDelete(player.id, round)
                 inventories[player.id]?.remove(round)
                 player.pistolLoaded = true
+                persistPistolState(player)
             }
             player.reloadAt = null
+        }
+    }
+
+    private fun persistPistolState(player: SimPlayer) {
+        val item = player.equipment.pistolId?.let { pid -> inventories[player.id]?.firstOrNull { it.id == pid } }
+        if (item != null) {
+            item.durability = player.pistolDurability
+            item.loaded = player.pistolLoaded
+            persistence.markInventoryUpdate(player.id, item)
+        } else {
+            progressSystem.saveProgress(player)
         }
     }
 

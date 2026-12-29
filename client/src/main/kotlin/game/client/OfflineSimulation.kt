@@ -370,7 +370,7 @@ internal class OfflineSimulation(
                 val taken = player.takeDamage(damage) { reduced ->
                     val blocked = if (player.blocking && !entity.guardian) offlineGuard.absorb(reduced, player.yaw,
                         entity.position.x-player.position.x, entity.position.z-player.position.z, now, entity.windupAt,
-                        offlineProgress, player.stance) else 0
+                        offlineProgress, player.stance, weaponCanBlock = player.meleeWeaponCanBlock) else 0
                     if (blocked > 0) {
                         offlineSwordDurability = Durability.wear(offlineSwordDurability, Durability.PARRY_WEAR)
                         if (blocked == reduced) {

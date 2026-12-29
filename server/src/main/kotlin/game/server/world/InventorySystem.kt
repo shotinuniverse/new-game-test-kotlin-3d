@@ -21,24 +21,31 @@ internal class InventorySystem(
     private val persistence: WorldPersistence,
 ) {
     fun itemBonuses(playerId: Long) =
-        GameItems.bonusOfInstances(inventories[playerId].orEmpty().map { it.type to it.durability })
+        GameItems.bonusOfInstances(inventories[playerId].orEmpty().filter { it.type == GameItems.RING }.map { it.type to it.durability })
 
-    private fun activeSwordItem(playerId: Long): SimItem? =
-        inventories[playerId].orEmpty()
-            .filter { it.type == GameItems.SWORD }
-            .maxWithOrNull(compareBy<SimItem> { it.durability }.thenByDescending { it.id })
+    fun equippedMeleeItem(playerId: Long): SimItem? {
+        val player = presence.activePlayer(playerId) ?: return null
+        val id = player.equipment.meleeId ?: return null
+        return inventories[playerId].orEmpty().firstOrNull { it.id == id }
+    }
 
-    /** Износ клинка после удара или принятого блока: свой клинок и лучший запасной из рюкзака. */
-    fun wearSword(player: SimPlayer) {
+    fun equippedPistolItem(playerId: Long): SimItem? {
+        val player = presence.activePlayer(playerId) ?: return null
+        val id = player.equipment.pistolId ?: return null
+        return inventories[playerId].orEmpty().firstOrNull { it.id == id }
+    }
+
+    /** Изнашивается только выбранный клинок в руке; запасные мечи из рюкзака не трогаются. */
+    fun wearSword(player: SimPlayer, fixedInvId: Long? = player.equipment.meleeId) {
+        val item = fixedInvId?.let { id -> inventories[player.id].orEmpty().firstOrNull { it.id == id } }
+            ?: equippedMeleeItem(player.id)
         player.swordDurability = Durability.wear(player.swordDurability, Durability.SWORD_HIT_WEAR)
-        activeSwordItem(player.id)?.let { item ->
-            val next = Durability.wear(item.durability, Durability.SWORD_HIT_WEAR)
-            if (next != item.durability) {
-                item.durability = next
-                persistence.markInventoryUpdate(player.id, item)
-            }
+        if (item != null) {
+            item.durability = player.swordDurability
+            persistence.markInventoryUpdate(player.id, item)
+        } else {
+            progressSystem.saveProgress(player)
         }
-        progressSystem.saveProgress(player)
     }
 
     /** Использовать расходник (зелье) и сохранить восстановленное здоровье. */
@@ -86,6 +93,22 @@ internal class InventorySystem(
     fun takeItem(playerId: Long, invId: Long): SimItem? {
         val items = inventories[playerId] ?: return null
         val item = items.find { it.id == invId } ?: return null
+        val player = presence.activePlayer(playerId)
+        if (player != null) {
+            var eq = player.equipment
+            if (eq.meleeId == invId) {
+                eq = eq.copy(meleeId = null)
+                if (player.weapon == game.shared.Weapon.SWORD) player.weapon = game.shared.Weapon.HOLSTERED
+            }
+            if (eq.pistolId == invId) {
+                eq = eq.copy(pistolId = null)
+                if (player.weapon == game.shared.Weapon.PISTOL) player.weapon = game.shared.Weapon.HOLSTERED
+            }
+            if (eq != player.equipment) {
+                player.equipment = eq
+                persistence.markEquipment(playerId)
+            }
+        }
         persistence.queueInventoryDelete(playerId, item)
         items.remove(item)
         return item

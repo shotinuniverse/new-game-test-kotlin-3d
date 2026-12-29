@@ -6,10 +6,20 @@ import game.shared.Outfit
 import game.shared.WearSlot
 import java.awt.image.BufferedImage
 
-private val itemIcons = listOf(
-    GameItems.ARMOR, GameItems.SWORD, GameItems.POTION, GameItems.RING,
-    GameItems.PISTOL_AMMO, GameItems.BANDAGE, "book_locks", "book_horses", "book_infusions",
-).associateWith { "item-" + it.replace('_', '-') }
+private val itemIcons = mapOf(
+    GameItems.VEST to "item-vest",
+    GameItems.SWORD to "item-sword",
+    GameItems.KNIFE to "item-sword",
+    GameItems.AXE to "item-sword",
+    GameItems.DAGGER to "item-sword",
+    GameItems.PISTOL_AMMO to "item-pistol-ammo",
+    GameItems.POTION to "item-potion",
+    GameItems.RING to "item-ring",
+    GameItems.BANDAGE to "item-bandage",
+    "book_locks" to "item-book-locks",
+    "book_horses" to "item-book-horses",
+    "book_infusions" to "item-book-infusions",
+)
 
 internal fun itemIconKey(type: String): String? = itemIcons[type]
 
@@ -17,7 +27,7 @@ internal fun itemIconKey(type: String): String? = itemIcons[type]
 internal class InventoryArt(private val image: (String) -> BufferedImage?) {
     companion object {
         val keys = itemIcons.values + listOf("hud-leather-belt", "inventory-belt", "inventory-heroes",
-            "inventory-daily", "inventory-armor", "inventory-stealth", "hotbar-saber-broken", "hotbar-pistol-broken")
+            "inventory-daily", "inventory-stealth", "hotbar-saber-broken", "hotbar-pistol-broken")
     }
 
     fun draw(key: String, x: Float, y: Float, w: Float, h: Float,
@@ -35,8 +45,8 @@ internal class InventoryArt(private val image: (String) -> BufferedImage?) {
     }
 
     fun portrait(outfit: Outfit) {
-        val i = outfit.ordinal
-        draw("inventory-heroes", 466f, 53f, 168f, 336f, i / 3f, 0f, (i + 1) / 3f, 1f)
+        val column = if (outfit == Outfit.STEALTH) 2 else 0
+        draw("inventory-heroes", 466f, 53f, 168f, 336f, column / 3f, 0f, (column + 1) / 3f, 1f)
     }
 
     // The upper strip of the texture is the strap. The bottom left contains a single empty brass socket.

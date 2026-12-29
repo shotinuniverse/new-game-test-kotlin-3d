@@ -298,6 +298,11 @@ abstract class GameExchangeFixture {
                 writeHook(id)
                 dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(attributes = args[1] as game.server.entities.PlayerAttributes); 1 }
             }
+            "saveEquipment" -> {
+                val id = args!![0] as Long
+                val eq = args[1] as game.shared.PlayerEquipment
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(equipment = eq); 1 }
+            }
             "updateSkills" -> {
                 val id = args!![0] as Long
                 writeHook(id)
@@ -342,7 +347,7 @@ abstract class GameExchangeFixture {
     protected fun itemRepo(): ItemRepository = stub(ItemRepository::class.java) { method, args ->
         when (method) {
             "findAll" -> listOf(
-                Item(id = 1, name = "Броня", type = "armor", price = 100),
+                Item(id = 1, name = "Кожаный жилет", type = "leather_vest", price = 100),
                 Item(id = 2, name = "Меч", type = "sword", price = 150),
                 Item(id = 3, name = "Зелье здоровья", type = "potion", price = 50),
                 Item(id = 4, name = "Кольцо", type = "ring", price = 200),
@@ -374,11 +379,12 @@ abstract class GameExchangeFixture {
                 dbInventory.remove(id)
                 Unit
             }
-            "updateDurability" -> {
+            "updateWeaponState" -> {
                 val id = args!![0] as Long
                 val durability = args[1] as Int
+                val loaded = args[2] as Boolean?
                 val row = dbInventory[id] ?: return@stub 0
-                dbInventory[id] = row.copy(durability = durability)
+                dbInventory[id] = row.copy(durability = durability, loaded = loaded)
                 1
             }
             "findByPlayerId" -> dbInventory.values.filter { it.playerId == args!![0] as Long }
@@ -517,7 +523,8 @@ abstract class GameExchangeFixture {
             val scale = minOf(1f, 2.2f / distance)
             val x = here.x + dx * scale
             val z = here.z + dz * scale
-            exchange(GameProtocol.poseRequest(id, x, Terrain.walkingHeight(x,z), z, 0f))
+            val faceYaw = kotlin.math.atan2(creep.x - x, -(creep.z - z)).toFloat()
+            exchange(GameProtocol.poseRequest(id, x, Terrain.walkingHeight(x,z), z, faceYaw))
         }
         assertTrue(false) { "player did not enter creep attack range" }
     }

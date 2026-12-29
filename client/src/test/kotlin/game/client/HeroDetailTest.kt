@@ -35,7 +35,7 @@ class HeroDetailTest {
                 if(close) glOrtho(-.48,.48,.86,1.50,-4.0,4.0)
                 else glOrtho(-1.2,1.2,-.045,1.555,-4.0,4.0)
                 glMatrixMode(GL_MODELVIEW)
-                for((i,outfit) in listOf(Outfit.DAILY,Outfit.STEALTH,Outfit.ARMOR).withIndex()) {
+                for((i,outfit) in listOf(Outfit.DAILY,Outfit.STEALTH,Outfit.DAILY).withIndex()) {
                     glLoadIdentity()
                     glTranslatef((i-1)*(if(close) .32f else .8f),0f,0f)
                     glRotatef(-23f,0f,1f,0f)

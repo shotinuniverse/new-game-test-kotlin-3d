@@ -1,6 +1,7 @@
 package game.server.world.entities
 
 import game.shared.AdventureState
+import game.shared.PlayerEquipment
 import game.shared.CombatEvent
 import game.shared.CharacterProgress
 import game.shared.SwordGuard
@@ -42,6 +43,11 @@ internal data class SimPlayer(
     var swingStage: Int = 1,
     var swingLinked: Boolean = false,
     var swingLinking: Boolean = false,
+    var swingWeaponDef: game.shared.WeaponDefinition? = null,
+    var swingWeaponInvId: Long? = null,
+    var swingFromX: Float = 0f,
+    var swingFromZ: Float = 0f,
+    var swingStartYaw: Float = 0f,
     var paidSwingSerial: Long = -1L,
     var stamina: Float = StaminaRules.MAX,
     var exhausted: Boolean = false,
@@ -58,6 +64,8 @@ internal data class SimPlayer(
     var adventure: AdventureState = AdventureState(),
     var progress: CharacterProgress = CharacterProgress.START,
     var wardrobe: Wardrobe = Wardrobe(),
+    var equipment: PlayerEquipment = PlayerEquipment(),
+    var meleeType: String = game.shared.GameItems.SWORD,
     val combat: ArrayDeque<CombatEvent> = ArrayDeque(),
     var counterAt: Long? = null,
     var guardAt: Long? = null,

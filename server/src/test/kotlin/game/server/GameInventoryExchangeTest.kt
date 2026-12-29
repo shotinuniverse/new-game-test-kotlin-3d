@@ -128,7 +128,7 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
     fun `clothing changes are visible to others and survive login`() {
         val me = joinWithProgress()
         val other = snapshot(exchange("JOIN")).selfId
-        val look = game.shared.Wardrobe().select(game.shared.Outfit.ARMOR).toggle(game.shared.WearSlot.HANDS)
+        val look = game.shared.Wardrobe().select(game.shared.Outfit.STEALTH).toggle(game.shared.WearSlot.HANDS)
         assertEquals(look, exchange("DRESS $me ${look.code}").self().wardrobe)
         val seen = snapshot(exchange(GameProtocol.snapshotRequest(other)))
         assertEquals(look, seen.players.single { it.id == me }.wardrobe)
@@ -208,21 +208,21 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
             world.setItemDurabilityForTest(me, invId, 50)
         }
         val hit = snapshot(exchange(GameProtocol.attackRequest(me, creep.id)))
-        // 25 базового урона + 8 за поношенный меч = 33; свой клинок на 50 ед. даёт 33 * 0.85 = 28.
-        assertEquals(52, hit.entities.single { it.id == 1000L }.hp)
+        // Запасной меч из рюкзака не даёт бонуса к урону и не изнашивается: база 25 при прочности 50 -> 25*0.85 = 21.
+        assertEquals(59, hit.entities.single { it.id == 1000L }.hp)
         val worn = snapshot(exchange(GameProtocol.snapshotRequest(me)))
         assertEquals(49, worn.players.single { it.id == me }.swordDurability)
-        assertEquals(49, worn.inventory.single().durability)
+        assertEquals(50, worn.inventory.single().durability)
 
         exchange(GameProtocol.leaveRequest(me))
         world.awaitPersistence()
         val joined = snapshot(joinAs(me))
         assertEquals(49, joined.players.single { it.id == me }.swordDurability)
-        assertEquals(49, joined.inventory.single().durability)
+        assertEquals(50, joined.inventory.single().durability)
         world.clearPlayersForTest()
         val crashed = snapshot(joinAs(me))
         assertEquals(49, crashed.players.single { it.id == me }.swordDurability)
-        assertEquals(49, crashed.inventory.single().durability)
+        assertEquals(50, crashed.inventory.single().durability)
     }
 
     @Test

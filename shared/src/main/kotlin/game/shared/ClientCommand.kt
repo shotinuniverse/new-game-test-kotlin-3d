@@ -60,6 +60,8 @@ sealed class ClientCommand {
     ) : OfPlayer()
     data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
     data class Equip(override val playerId: Long, val weapon: Weapon) : OfPlayer()
+    /** Взять конкретный экземпляр предмета из рюкзака (invId > 0) или убрать оружие ближнего боя (invId = 0). */
+    data class EquipItem(override val playerId: Long, val invId: Long) : OfPlayer()
     data class Reload(override val playerId: Long) : OfPlayer()
     data class Fire(override val playerId: Long, val pitch: Float) : OfPlayer()
     data class Interact(override val playerId: Long, val targetId: Long) : OfPlayer()

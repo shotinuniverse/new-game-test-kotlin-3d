@@ -21,6 +21,7 @@ internal class PlayerMovementSystem(
     private val presence: PlayerPresence,
     private val currentClock: () -> GameClock,
     private val snapshot: (Long) -> WorldSnapshot,
+    private val canBlockWeapon: (SimPlayer) -> Boolean = { true },
 ) {
     private val clock get() = currentClock()
 
@@ -74,10 +75,11 @@ internal class PlayerMovementSystem(
         player.crouching = crouching && !mounted
         if (!player.blocking(now)) player.guard.update(false, now)
         // Во время уклонения нельзя поднять блок: сначала нужно закончить манёвр.
+        val canUseBlock = canBlockWeapon(player)
         val wantsBlock = blocking && !player.dodging(now) && !mounted
         // Поднятый блок отменяет ещё не разрешённый удар текущего взмаха.
         if (wantsBlock) player.cancelSwordSwing()
-        player.guardAt = if (wantsBlock && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD &&
+        player.guardAt = if (wantsBlock && canUseBlock && CombatRules.canBlock(player.progress) && player.weapon == Weapon.SWORD &&
             !Durability.isBroken(player.swordDurability) && now >= player.weaponReadyAt) now else null
         player.guard.update(player.guardAt != null, now)
         val elapsed = player.consumeMovementTime(now)

@@ -1544,6 +1544,9 @@ class GameWindow(
             val cost = Durability.repairCost(durability, entry?.price ?: 0)
             options += MenuOption("Починить (-$cost золота)") { repairItem(invId) }
         }
+        if (GameItems.isWeapon(type)) {
+            options += MenuOption("Взять в руку") { link?.equipItem(invId); menu = null }
+        }
         val sellPrice = entry?.let { Durability.sellPrice(it.price, if (GameItems.isWeapon(type)) durability else Durability.MAX) } ?: 0
         options += MenuOption("Продать (+$sellPrice золота)") { sellItem(invId) }
         options += MenuOption("Удалить") { dropItem(invId) }

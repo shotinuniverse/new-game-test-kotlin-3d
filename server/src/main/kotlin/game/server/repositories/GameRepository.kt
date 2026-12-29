@@ -19,7 +19,7 @@ interface PurchaseRequestRepository {
 interface InventoryRepository {
     fun findByPlayerId(playerId: Long): List<Inventory>
     fun save(inventory: Inventory): Inventory
-    fun updateDurability(id: Long, durability: Int): Int
+    fun updateWeaponState(id: Long, durability: Int, loaded: Boolean?): Int
     fun deleteById(id: Long)
 }
 

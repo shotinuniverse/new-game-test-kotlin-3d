@@ -54,6 +54,7 @@ class GameWorld(
     transactionManager: PlatformTransactionManager? = null,
     cache: GameCache? = null,
     internal val accounts: Accounts = Accounts(playerRepo, cache),
+    weaponCatalog: game.server.world.WeaponCatalog? = null,
 ) {
     private val clock get() = accounts.clock
 
@@ -106,6 +107,7 @@ class GameWorld(
         presence = presence,
         currentClock = { clock },
         snapshot = ::snapshot,
+        canBlockWeapon = { p -> game.shared.WeaponRules.canBlockWith(currentWeaponDef(p), p.progress) },
     )
 
     private val inventory = InventorySystem(
@@ -177,6 +179,16 @@ class GameWorld(
         creeps = state.creeps,
         watch = state.watch,
         snapshot = ::snapshot,
+        weaponDefFor = ::currentWeaponDef,
+    )
+
+    private val weaponCatalogRef = weaponCatalog
+    private val equipmentSystem = game.server.world.EquipmentSystem(
+        presence = presence,
+        inventories = state.inventories,
+        persistence = persistence,
+        snapshot = ::snapshot,
+        currentClock = { clock },
     )
 
     private val ranged = RangedCombatSystem(
@@ -410,10 +422,17 @@ class GameWorld(
     fun awaitPersistence(playerId: Long? = null) = persistence.await(playerId)
     fun flushPersistence() = persistence.flushPersistence()
 
+    private fun currentWeaponDef(player: game.server.world.entities.SimPlayer): game.shared.WeaponDefinition {
+        val defs = weaponCatalogRef?.all() ?: game.server.world.WeaponCatalog.DEFAULT_WEAPONS
+        return defs.firstOrNull { it.kind == player.meleeType } ?: defs.first { it.kind == "sword" }
+    }
+
     internal fun snapshot(selfId: Long): WorldSnapshot = WorldSnapshotFactory.create(
         selfId, clock.nanoTime(), clock.epochMillis(), state.players, state.creeps, state.watch,
         state.townResidents.snapshots() + state.animals.snapshots(), state.chest.snapshot(), state.inventories,
         events.combatStream, state.bullets, state.horses.values,
+        weapons = weaponCatalogRef?.all() ?: game.server.world.WeaponCatalog.DEFAULT_WEAPONS,
+        weaponsVersion = weaponCatalogRef?.version ?: game.server.world.WeaponCatalog.CATALOG_VERSION,
     )
 
     fun isJoined(playerId: Long): Boolean = locked { presence.isJoined(playerId) }
@@ -455,6 +474,8 @@ class GameWorld(
     fun swordLink(playerId: Long, respawnCount: Int): Boolean = locked { melee.swordLink(playerId, respawnCount) }
 
     fun equip(id: Long, weapon: Weapon): Outcome = locked { ranged.equip(id, weapon) }
+
+    fun equipItem(id: Long, invId: Long): Outcome = locked { equipmentSystem.equipItem(id, invId) }
 
     fun reload(id: Long): Outcome = locked { ranged.reload(id) }
 

@@ -93,6 +93,12 @@ internal object CommandCodec {
                 val weapon = Weapon.entries.firstOrNull { it.name == parts[2] } ?: return null
                 ClientCommand.Equip(id, weapon)
             }
+            "EQUIP_ITEM" -> {
+                if (parts.size != 3) return null
+                val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val invId = parts[2].toLongOrNull()?.takeIf { it >= 0 } ?: return null
+                ClientCommand.EquipItem(id, invId)
+            }
             "RELOAD" -> {
                 if (parts.size != 2) return null
                 ClientCommand.Reload(parts[1].toLongOrNull() ?: return null)

@@ -20,6 +20,8 @@ import game.shared.Terrain
 import game.shared.Weapon
 import game.shared.WorldRules
 import game.shared.WorldSnapshot
+import game.shared.WeaponDefinition
+import game.shared.WeaponRules
 
 internal object WorldSnapshotFactory {
     fun create(
@@ -35,6 +37,8 @@ internal object WorldSnapshotFactory {
         combatStream: String,
         bullets: List<FlyingShot>,
         horses: Collection<SimHorse>,
+        weapons: List<WeaponDefinition> = emptyList(),
+        weaponsVersion: Int = 1,
     ): WorldSnapshot = WorldSnapshot(
         selfId = selfId,
         players = players.values.map { player ->
@@ -48,7 +52,7 @@ internal object WorldSnapshotFactory {
                 wardrobe = player.wardrobe,
                 blocking = player.blocking(now),
                 bellQuest = player.bellQuest, laboratory = player.laboratory,
-                weapon = player.weapon, pistolLoaded = player.pistolLoaded,
+                weapon = player.weapon, meleeModelKey = weapons.firstOrNull { it.kind == player.meleeType }?.modelKey ?: WeaponRules.DEFAULT_MODEL_KEY, pistolLoaded = player.pistolLoaded,
                 reloadSeconds = player.reloadAt?.let { ((it - now) / 1_000_000_000f).coerceAtLeast(0f) } ?: 0f,
                 swordSkill = player.progress.skillLevel(Skill.ONE_HANDED),
                 swordSwing = player.swingSerial,
@@ -99,8 +103,14 @@ internal object WorldSnapshotFactory {
         } + residents,
         chests = listOf(chest),
         // Каталог лавки — всем, инвентарь — только тому, кто спросил
-        inventory = inventories[selfId]?.map { InventoryEntry(it.id, it.itemId, it.durability) } ?: emptyList(),
+        inventory = inventories[selfId]?.filter { item ->
+            val eq = players[selfId]?.equipment
+            item.id != eq?.meleeId && item.id != eq?.pistolId
+        }?.map { InventoryEntry(it.id, it.itemId, it.durability) } ?: emptyList(),
         adventure = players[selfId]?.let { it.adventure.snapshot() },
+        weapons = weapons,
+        weaponsVersion = weaponsVersion,
+        equipment = players[selfId]?.equipment,
         combat = players[selfId]?.combat?.toList().orEmpty(),
         combatStream = combatStream,
         progress = players[selfId]?.progress,

@@ -199,7 +199,7 @@ class Player {
      * не наберёт нужный запас или пока не отдышится.
      */
     fun spendAttackStamina(oneHandedSkillLevel: Int): Boolean {
-        val cost = CombatRules.meleeStaminaCost(oneHandedSkillLevel)
+        val cost = game.shared.WeaponRules.staminaCost(meleeWeaponWeightG, oneHandedSkillLevel)
         if (isDead || blocking || !StaminaRules.canPay(stamina, exhausted, cost)) return false
         stamina = (stamina - cost).coerceAtLeast(0f)
         exhausted = StaminaRules.exhaustionState(stamina, exhausted)
@@ -256,6 +256,10 @@ class Player {
     }
     private val model = SkeletalModel().apply { meshPreview = java.lang.Boolean.getBoolean("game.hero.preview") }
     var wardrobe by model::wardrobe
+    var meleeModelKey: String = game.shared.WeaponRules.DEFAULT_MODEL_KEY
+    var meleeWeaponBaseDamage: Int = 25
+    var meleeWeaponWeightG: Int = 1200
+    var meleeWeaponCanBlock: Boolean = true
 
     internal fun preview() {
         model.reset()
@@ -329,7 +333,7 @@ class Player {
                 // добавляет множитель ловкости и «Скрытности» поверх обычного удара.
                 val surprise = backstab(entity)
                 val hitKind = if (surprise != null) CombatKind.BACKSTAB else kind
-                val base = CombatRules.meleeDamage(level, damageBonus, skillBonus, if (surprise != null) CombatKind.HIT else kind)
+                val base = CombatRules.meleeDamage(level, damageBonus, skillBonus, if (surprise != null) CombatKind.HIT else kind, weaponBaseDamage = meleeWeaponBaseDamage)
                 val raw = if (surprise != null) (base * surprise).roundToInt().coerceAtLeast(base) else base
                 val scaled = if (weaponFactor >= 1f) raw else maxOf(1, (raw * weaponFactor).toInt())
                 val damage = StanceRules.outgoingDamage(scaled, stance)
@@ -423,6 +427,7 @@ class Player {
             jumpQueued = false
         }
         wardrobe = saved.wardrobe
+        meleeModelKey = saved.meleeModelKey
         swordSkill = saved.swordSkill
         stance = saved.stance
         wounds = saved.wounds
@@ -1115,7 +1120,7 @@ class Player {
                 val visibleWeapon = if (weapon == Weapon.HOLSTERED && drawLeft > 0f) previousWeapon else weapon
                 model.draw(drawRightHand = when (visibleWeapon) {
                     Weapon.PISTOL -> PistolModel::draw
-                    Weapon.SWORD -> SwordModel::draw
+                    Weapon.SWORD -> ({ MeleeWeaponRenderer.draw(meleeModelKey) })
                     Weapon.HOLSTERED -> null
                 }, swordGrip = visibleWeapon == Weapon.SWORD, pistolGrip = visibleWeapon == Weapon.PISTOL)
             }

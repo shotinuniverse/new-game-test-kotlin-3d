@@ -45,6 +45,10 @@ internal object SnapshotCodec {
         })
         require(snapshot.horses != null && snapshot.horses.none { it == null || it.id <= 0 || it.riderId < 0 || !finite(it.x, it.y, it.z, it.yaw) })
         require(snapshot.progress?.isValidSnapshot() != false) { "Invalid character progress" }
+        require(snapshot.weapons != null && snapshot.weapons.none { it == null || it.modelKey.isBlank() || it.weightG <= 0 })
+        require(snapshot.equipment?.let { eq ->
+            listOfNotNull(eq.meleeId, eq.pistolId, eq.headId, eq.shouldersId, eq.paddingId, eq.chestId, eq.wristsId, eq.handsId, eq.legsId, eq.shinsId, eq.feetId).any { id -> id <= 0L }
+        } != true)
     }
 
     private fun finite(vararg values: Float): Boolean = values.all { it.isFinite() }

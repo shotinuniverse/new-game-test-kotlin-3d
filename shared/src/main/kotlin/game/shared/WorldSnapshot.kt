@@ -19,6 +19,7 @@ data class PlayerSnapshot(
     val laboratory: Int = 0,
     val bellQuest: Int = 0,
     val weapon: Weapon = Weapon.SWORD,
+    val meleeModelKey: String = "builtin:sword",
     val pistolLoaded: Boolean = true,
     val reloadSeconds: Float = 0f,
     val swordSkill: Int = 0,
@@ -107,5 +108,9 @@ data class WorldSnapshot(
     val worldTimeMillis: Long? = null,
     val horses: List<HorseSnapshot> = emptyList(),
     val combatStream: String? = null,
+    val weapons: List<WeaponDefinition> = emptyList(),
+    val weaponsVersion: Int = 1,
+    /** Слоты экипировки и ссылки на inventory.id — только владельцу, как и список inventory. */
+    val equipment: PlayerEquipment? = null,
 )
 
