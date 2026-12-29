@@ -15,6 +15,18 @@ import kotlin.math.sin
 internal object MerchantPanel {
     private data class RepairChoice(val name: String, val durability: Int, val price: Int, val art: String, val action: () -> Unit)
 
+    private fun weaponHotbarIcon(type: String, durability: Int): String {
+        val base = when (type) {
+            GameItems.SWORD -> "hotbar-saber"
+            GameItems.PISTOL -> "hotbar-pistol"
+            GameItems.KNIFE -> "hotbar-knife"
+            GameItems.AXE -> "hotbar-axe"
+            GameItems.DAGGER -> "hotbar-dagger"
+            else -> return "item-sword"
+        }
+        return if (Durability.isBroken(durability)) "$base-broken" else base
+    }
+
     fun draw(w: Float, h: Float, gold: Int, pageIndex: Int, selection: Int, offset: Int, bagOffset: Int,
              catalog: List<ShopEntry>, inventory: List<InventoryEntry>, sword: Int, pistol: Int, objective: String?,
              control: (Float, Float, Float, Float, () -> Unit) -> Unit,
@@ -156,14 +168,14 @@ internal object MerchantPanel {
             }
             2 -> {
                 val choices = mutableListOf(
-                    RepairChoice("Свой меч", sword, Durability.BASE_SWORD_PRICE, "hotbar-saber") { repairGear(Weapon.SWORD) },
-                    RepairChoice("Свой пистолет", pistol, Durability.BASE_PISTOL_PRICE, "hotbar-pistol") { repairGear(Weapon.PISTOL) },
+                    RepairChoice("Свой меч", sword, Durability.BASE_SWORD_PRICE, weaponHotbarIcon(GameItems.SWORD, sword)) { repairGear(Weapon.SWORD) },
+                    RepairChoice("Свой пистолет", pistol, Durability.BASE_PISTOL_PRICE, weaponHotbarIcon(GameItems.PISTOL, pistol)) { repairGear(Weapon.PISTOL) },
                 )
                 inventory.forEach { item ->
                     val entry = catalog.find { it.itemId == item.itemId }
                     if (entry != null && GameItems.isWeapon(entry.type)) choices +=
                         RepairChoice("${entry.name} из рюкзака", item.durability, entry.price,
-                            if (entry.type == GameItems.SWORD) "hotbar-saber" else "hotbar-pistol") { repairItem(item.invId) }
+                            weaponHotbarIcon(entry.type, item.durability)) { repairItem(item.invId) }
                 }
                 val selectedIndex = selection.coerceIn(0, choices.lastIndex)
                 val selected = choices[selectedIndex]

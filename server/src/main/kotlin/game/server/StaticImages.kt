@@ -24,19 +24,21 @@ class StaticImages(private val jdbc: JdbcTemplate, private val cache: GameCache?
             "gold", "hud-leather-belt",
             "inventory-belt", "inventory-heroes", "inventory-daily", "inventory-stealth",
             "heart-hp", "lung-stamina", "wound-arm", "wound-leg", "bleeding-arm", "bleeding-leg",
-            "hotbar-saber", "hotbar-pistol", "hotbar-saber-broken", "hotbar-pistol-broken", "skills-atlas", "skills-revised-atlas",
-            "item-vest", "item-sword", "item-potion", "item-ring", "item-book-locks",
+            "hotbar-saber", "hotbar-pistol", "hotbar-saber-broken", "hotbar-pistol-broken",
+            "hotbar-knife", "hotbar-axe", "hotbar-dagger",
+            "hotbar-knife-broken", "hotbar-axe-broken", "hotbar-dagger-broken", "skills-atlas", "skills-revised-atlas",
+            "item-vest", "item-sword", "item-knife", "item-axe", "item-dagger", "item-potion", "item-ring", "item-book-locks",
             "item-book-horses", "item-book-infusions", "item-pistol-ammo", "item-bandage",
         )) {
             val image = checkNotNull(javaClass.getResourceAsStream("/static-images/$key.png")).use { it.readBytes() }
             val exists = jdbc.queryForObject("SELECT COUNT(*) FROM static_images WHERE image_key = ?", Int::class.java, key) ?: 0
             if (exists == 0) {
                 jdbc.update("INSERT INTO static_images (image_key, content_type, image_data) VALUES (?, ?, ?)", key, "image/png", image)
-            } else if (key.startsWith("item-") || key.endsWith("-broken")) {
+            } else if (key.startsWith("item-") || key.startsWith("hotbar-")) {
                 // Item art is bundled with the client/server release; refresh it so visual revisions reach existing H2 databases.
                 jdbc.update("UPDATE static_images SET content_type = ?, image_data = ? WHERE image_key = ?", "image/png", image, key)
             }
-            if (key.startsWith("item-") || key.endsWith("-broken")) cache?.removeStaticImage(key)
+            if (key.startsWith("item-") || key.startsWith("hotbar-")) cache?.removeStaticImage(key)
         }
     }
 }

@@ -9,9 +9,9 @@ import java.awt.image.BufferedImage
 private val itemIcons = mapOf(
     GameItems.VEST to "item-vest",
     GameItems.SWORD to "item-sword",
-    GameItems.KNIFE to "item-sword",
-    GameItems.AXE to "item-sword",
-    GameItems.DAGGER to "item-sword",
+    GameItems.KNIFE to "item-knife",
+    GameItems.AXE to "item-axe",
+    GameItems.DAGGER to "item-dagger",
     GameItems.PISTOL_AMMO to "item-pistol-ammo",
     GameItems.POTION to "item-potion",
     GameItems.RING to "item-ring",
@@ -27,7 +27,9 @@ internal fun itemIconKey(type: String): String? = itemIcons[type]
 internal class InventoryArt(private val image: (String) -> BufferedImage?) {
     companion object {
         val keys = itemIcons.values + listOf("hud-leather-belt", "inventory-belt", "inventory-heroes",
-            "inventory-daily", "inventory-stealth", "hotbar-saber-broken", "hotbar-pistol-broken")
+            "inventory-daily", "inventory-stealth", "hotbar-saber-broken", "hotbar-pistol-broken",
+            "hotbar-knife", "hotbar-axe", "hotbar-dagger",
+            "hotbar-knife-broken", "hotbar-axe-broken", "hotbar-dagger-broken")
     }
 
     fun draw(key: String, x: Float, y: Float, w: Float, h: Float,
