@@ -5,7 +5,20 @@ import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.Optional
 
+data class SessionState(
+    val playerId: Long,
+    val sessionToken: String?,
+    val sessionExpiresAt: Instant?,
+    val lastLogin: ZonedDateTime?,
+    val displayName: String,
+    val passwordHash: String,
+) {
+    fun hasLiveSession(now: Instant): Boolean = sessionToken != null && sessionExpiresAt?.isAfter(now) == true
+}
+
 interface PlayerRepository {
+    fun findSessionState(id: Long): SessionState?
+    fun findSessionByToken(token: String): SessionState?
     fun save(player: Player): Player
     fun findById(id: Long): Optional<Player>
     fun findByUsernameIgnoreCase(username: String): Player?

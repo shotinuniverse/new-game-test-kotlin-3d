@@ -35,6 +35,7 @@ class MigrationCompatibilityTest {
             "V19__weapon_durability.sql",
             "V20__player_attributes_and_skills.sql",
             "V21__session_expiry.sql",
+            "V22__decompose_players_state.sql",
         )) {
             assertSameBytes("db/migration/$name", "db/postgresql/$name")
         }
@@ -61,11 +62,12 @@ class MigrationCompatibilityTest {
             flyway(url, "classpath:db/migration", null).migrate()
             val after = checksums(url)
             assertEquals(applied, after.take(6))
-            assertEquals((7..21).map { it.toString() }, after.drop(6).map { it.first })
+            assertEquals((7..22).map { it.toString() }, after.drop(6).map { it.first })
             DriverManager.getConnection(url, "sa", "").use { conn ->
                 conn.createStatement().executeQuery("SELECT request_key FROM purchase_requests").close()
                 conn.createStatement().executeQuery("SELECT session_token, session_expires_at, learned_skills, quest_step, quest_count, laboratory, bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
                 conn.createStatement().executeQuery("SELECT durability FROM inventory").close()
+                conn.createStatement().executeQuery("SELECT s.session_token, pos.x, w.gold, v.hp, pr.xp, qs.quest_step, r.leg_wound FROM player_session s JOIN player_position pos ON pos.player_id = s.player_id JOIN player_wallet w ON w.player_id = s.player_id JOIN player_vitals v ON v.player_id = s.player_id JOIN player_progress pr ON pr.player_id = s.player_id JOIN player_quest_state qs ON qs.player_id = s.player_id JOIN player_wounds r ON r.player_id = s.player_id").close()
             }
         }
     }
@@ -80,10 +82,11 @@ class MigrationCompatibilityTest {
                 flyway(h2Url, "classpath:db/migration", "1").migrate()
                 assertEquals(checksums(h2Url).single(), checksums(postgresUrl).single())
                 flyway(postgresUrl, "classpath:db/postgresql", null).migrate()
-                assertEquals((1..21).map { it.toString() }, checksums(postgresUrl).map { it.first })
+                assertEquals((1..22).map { it.toString() }, checksums(postgresUrl).map { it.first })
                 DriverManager.getConnection(postgresUrl, "sa", "").use { conn ->
                     conn.createStatement().executeQuery("SELECT bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
                     conn.createStatement().executeQuery("SELECT durability FROM inventory").close()
+                conn.createStatement().executeQuery("SELECT s.session_token, pos.x, w.gold, v.hp, pr.xp, qs.quest_step, r.leg_wound FROM player_session s JOIN player_position pos ON pos.player_id = s.player_id JOIN player_wallet w ON w.player_id = s.player_id JOIN player_vitals v ON v.player_id = s.player_id JOIN player_progress pr ON pr.player_id = s.player_id JOIN player_quest_state qs ON qs.player_id = s.player_id JOIN player_wounds r ON r.player_id = s.player_id").close()
                     conn.createStatement().executeQuery("SELECT COUNT(*) FROM items").use { rows ->
                         assertTrue(rows.next())
                         assertEquals(9, rows.getInt(1))
@@ -118,4 +121,46 @@ class MigrationCompatibilityTest {
 
     private fun bytes(path: String): ByteArray =
         checkNotNull(javaClass.classLoader.getResourceAsStream(path)) { path }.use { it.readBytes() }
+    @Test
+    fun `v21 player columns are copied into component tables by v22`() {
+        val url = "jdbc:h2:mem:v22-backfill-${System.nanoTime()};MODE=MySQL;DB_CLOSE_DELAY=-1"
+        flyway(url, "classpath:db/migration", "21").migrate()
+        DriverManager.getConnection(url, "sa", "").use { conn ->
+            conn.createStatement().execute(
+                """INSERT INTO players (
+                    username, password_hash, display_name, gold, xp, level, hp, x, y, z, yaw,
+                    session_token, quest_step, quest_count, bell_quest, laboratory,
+                    leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate
+                ) VALUES ('migr', 'h', 'Migr', 77, 130, 2, 64, 5.5, 1.5, -3.25, 0.7, 'tok-v22', 3, 9, 2, 1, 1.5, 2.5, 3.5, 4.5, 0.5, 0.25)"""
+            )
+        }
+        flyway(url, "classpath:db/migration", null).migrate()
+        DriverManager.getConnection(url, "sa", "").use { conn ->
+            conn.createStatement().executeQuery(
+                """SELECT p.username, pos.x, pos.y, pos.z, pos.yaw, w.gold, v.hp, pr.level, pr.xp,
+                          qs.quest_step, qs.bell_quest, r.leg_wound, r.arm_bleed_rate, s.session_token
+                   FROM players p
+                   JOIN player_position pos ON pos.player_id = p.id
+                   JOIN player_wallet w ON w.player_id = p.id
+                   JOIN player_vitals v ON v.player_id = p.id
+                   JOIN player_progress pr ON pr.player_id = p.id
+                   JOIN player_quest_state qs ON qs.player_id = p.id
+                   JOIN player_wounds r ON r.player_id = p.id
+                   JOIN player_session s ON s.player_id = p.id"""
+            ).use { rs ->
+                assertTrue(rs.next())
+                assertEquals("migr", rs.getString(1))
+                assertEquals(5.5f, rs.getFloat(2))
+                assertEquals(77, rs.getInt(6))
+                assertEquals(64, rs.getInt(7))
+                assertEquals(2, rs.getInt(8))
+                assertEquals(130, rs.getInt(9))
+                assertEquals(3, rs.getInt(10))
+                assertEquals(1.5f, rs.getFloat(12))
+                assertEquals(0.25f, rs.getFloat(13))
+                assertEquals("tok-v22", rs.getString(14))
+                assertFalse(rs.next())
+            }
+        }
+    }
 }

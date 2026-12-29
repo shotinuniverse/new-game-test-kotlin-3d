@@ -99,7 +99,7 @@ class PersistenceLoadBenchmarkTest {
             posSamples[round] = System.nanoTime() - start
         }
         val posSql = if (isPg) sqlSummary() else emptyList()
-        val posCalls = if (isPg) statementCalls("update players%") else -1L
+        val posCalls = if (isPg) statementCalls("update player_position%") else -1L
 
         val dressSamples = LongArray(120)
         var dressFailures = 0
@@ -147,7 +147,7 @@ class PersistenceLoadBenchmarkTest {
         val report = buildString {
             appendLine("BENCH_RESULT profile=$label (24 игрока, синхронный flush вне замка мира)")
             appendLine("  position_checkpoint_24_players_ms p50=${p(posSamples, 50)} p95=${p(posSamples, 95)} p99=${p(posSamples, 99)}")
-            if (isPg) appendLine("  position_batch_update_players_calls=$posCalls (за 30 батчей)")
+            if (isPg) appendLine("  position_batch_update_position_calls=$posCalls (за 30 батчей)")
             appendLine("  dress_flush_ms p50=${p(dressSamples, 50)} p95=${p(dressSamples, 95)} p99=${p(dressSamples, 99)} failures=$dressFailures ${firstDressError?.take(160).orEmpty()}")
             if (isPg) {
                 appendLine("  dress_position_writes=$dressPosCalls (для 120 смен одежды)")

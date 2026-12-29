@@ -304,6 +304,8 @@ abstract class GameExchangeFixture {
                 dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(skills = args[1] as game.server.entities.PlayerSkills); 1 }
             }
             "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
+            "findSessionState" -> dbPlayers[args!![0] as Long]?.let(::playerSessionState)
+            "findSessionByToken" -> dbPlayers.values.firstOrNull { it.sessionToken == args!![0] }?.let(::playerSessionState)
             "saveSession" -> {
                 val id = args!![0] as Long
                 dbPlayers[id] = dbPlayers.getValue(id).copy(
@@ -599,3 +601,8 @@ abstract class GameExchangeFixture {
 
     private fun sq(value: Float) = value * value
 }
+
+internal fun playerSessionState(p: Player) = game.server.repositories.SessionState(
+    playerId = p.id, sessionToken = p.sessionToken, sessionExpiresAt = p.sessionExpiresAt,
+    lastLogin = p.lastLogin, displayName = p.displayName, passwordHash = p.passwordHash,
+)

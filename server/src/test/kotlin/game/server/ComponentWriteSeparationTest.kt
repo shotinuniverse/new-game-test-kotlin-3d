@@ -32,7 +32,7 @@ class ComponentWriteSeparationTest {
                 sessionToken = "sep-token", sessionExpiresAt = Instant.now().plusSeconds(3600),
             ),
         )
-        jdbc.update("UPDATE players SET x = 3, z = 4 WHERE id = ?", session.id)
+        jdbc.update("UPDATE player_position SET x = 3, z = 4 WHERE player_id = ?", session.id)
         val objects = Mockito.mock(WorldObjectRepository::class.java).also {
             Mockito.`when`(it.isOpen(1001L)).thenReturn(true)
         }
@@ -48,14 +48,14 @@ class ComponentWriteSeparationTest {
         world.setPose(session.id, 3.4f, 0f, 4.3f, 0f, null)
         world.dress(session.id, Wardrobe().toggle(WearSlot.HEAD))
         world.flushPersistence()
-        val row = jdbc.queryForMap("SELECT x, z, wardrobe FROM players WHERE id = ?", session.id)
+        val row = jdbc.queryForMap("SELECT pos.x, pos.z, p.wardrobe FROM player_position pos JOIN players p ON p.id = pos.player_id WHERE pos.player_id = ?", session.id)
         assertEquals(3f, (row["X"] as Number).toFloat(), 0.001f)
         assertEquals(4f, (row["Z"] as Number).toFloat(), 0.001f)
         assertEquals(Wardrobe().toggle(WearSlot.HEAD).code, (row["WARDROBE"] as Number).toInt())
         val memoryX = world.refresh(session.id)!!.players.single { it.id == session.id }.x
         world.locked { world.leave(session.id) }
         world.flushPersistence()
-        val afterLeave = jdbc.queryForMap("SELECT x FROM players WHERE id = ?", session.id)
+        val afterLeave = jdbc.queryForMap("SELECT x FROM player_position WHERE player_id = ?", session.id)
         assertEquals(memoryX.toDouble(), (afterLeave["X"] as Number).toDouble(), 0.001)
     }
 }

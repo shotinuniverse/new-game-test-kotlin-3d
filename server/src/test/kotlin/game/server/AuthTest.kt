@@ -260,6 +260,8 @@ class AuthTest {
                 saved
             }
             "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
+            "findSessionState" -> dbPlayers[args!![0] as Long]?.let(::playerSessionState)
+            "findSessionByToken" -> dbPlayers.values.firstOrNull { it.sessionToken == args!![0] }?.let(::playerSessionState)
             "findBySessionToken" -> dbPlayers.values.find { it.sessionToken == args!![0] }
             "findByUsernameIgnoreCase" -> dbPlayers.values.find {
                 it.username.equals(args!![0] as String, ignoreCase = true)

@@ -9,7 +9,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.support.GeneratedKeyHolder
 import org.springframework.stereotype.Repository
-import java.sql.ResultSet
+import org.springframework.transaction.annotation.Transactional
 import java.sql.Timestamp
 import java.time.Instant
 import java.time.ZoneOffset
@@ -21,10 +21,29 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
     private val named = NamedParameterJdbcTemplate(jdbc)
 
     private val selectSql = buildString {
-        append("SELECT p.*")
+        append(
+            "SELECT p.id, p.username, p.password_hash, p.display_name, p.email, p.created_at, " +
+                "p.wardrobe, p.pistol_loaded, p.sword_durability, p.pistol_durability, " +
+                "s.session_token, s.session_expires_at, s.last_login, " +
+                "w.gold, v.hp, pr.xp, pr.level, pr.learned_skills, " +
+                "q.quest_step, q.bell_quest, q.laboratory, q.quest_count, " +
+                "pos.x, pos.y, pos.z, pos.yaw, " +
+                "r.leg_wound, r.arm_wound, r.leg_bleed, r.arm_bleed, r.leg_bleed_rate, r.arm_bleed_rate",
+        )
         ATTR_COLS.forEach { append(", a.").append(it) }
-        SKILL_COLS.forEach { append(", s.").append(it) }
-        append(" FROM players p JOIN player_attributes a ON a.id = p.id JOIN player_skills s ON s.id = p.id")
+        SKILL_COLS.forEach { append(", sk.").append(it) }
+        append(
+            " FROM players p" +
+                " JOIN player_session s ON s.player_id = p.id" +
+                " JOIN player_wallet w ON w.player_id = p.id" +
+                " JOIN player_vitals v ON v.player_id = p.id" +
+                " JOIN player_progress pr ON pr.player_id = p.id" +
+                " JOIN player_quest_state q ON q.player_id = p.id" +
+                " JOIN player_position pos ON pos.player_id = p.id" +
+                " JOIN player_wounds r ON r.player_id = p.id" +
+                " JOIN player_attributes a ON a.id = p.id" +
+                " JOIN player_skills sk ON sk.id = p.id",
+        )
     }
 
     override fun findById(id: Long): Optional<Player> =
@@ -41,62 +60,103 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         ) ?: 0L) > 0L
 
     override fun findBySessionToken(sessionToken: String): Player? =
-        named.query("$selectSql WHERE p.session_token = :token", MapSqlParameterSource("token", sessionToken), playerMapper).firstOrNull()
+        named.query("$selectSql WHERE s.session_token = :token", MapSqlParameterSource("token", sessionToken), playerMapper).firstOrNull()
 
+    override fun findSessionState(id: Long): SessionState? =
+        named.query(SESSION_SELECT + " WHERE s.player_id = :id", MapSqlParameterSource("id", id), sessionMapper).firstOrNull()
+
+    override fun findSessionByToken(token: String): SessionState? =
+        named.query(SESSION_SELECT + " WHERE s.session_token = :token", MapSqlParameterSource("token", token), sessionMapper).firstOrNull()
+
+    @Transactional
     override fun save(player: Player): Player {
         if (player.id == 0L) {
             val keyHolder = GeneratedKeyHolder()
             named.update(
-                """
-                INSERT INTO players (
-                    username, password_hash, display_name, email, created_at, last_login,
-                    gold, xp, learned_skills, pistol_loaded, quest_step, bell_quest, laboratory,
-                    quest_count, wardrobe, level, hp, x, y, z, yaw, session_token, session_expires_at,
-                    leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate,
-                    sword_durability, pistol_durability
-                ) VALUES (
-                    :username, :passwordHash, :displayName, :email, :createdAt, :lastLogin,
-                    :gold, :xp, :learnedSkills, :pistolLoaded, :questStep, :bellQuest, :laboratory,
-                    :questCount, :wardrobe, :level, :hp, :x, :y, :z, :yaw, :sessionToken, :sessionExpiresAt,
-                    :legWound, :armWound, :legBleed, :armBleed, :legBleedRate, :armBleedRate,
-                    :swordDurability, :pistolDurability
-                )
-                """.trimIndent(),
-                params(player),
+                "INSERT INTO players (username, password_hash, display_name, email, created_at) " +
+                    "VALUES (:username, :passwordHash, :displayName, :email, :createdAt)",
+                MapSqlParameterSource()
+                    .addValue("username", player.username)
+                    .addValue("passwordHash", player.passwordHash)
+                    .addValue("displayName", player.displayName)
+                    .addValue("email", player.email)
+                    .addValue("createdAt", Timestamp.from(player.createdAt.toInstant())),
                 keyHolder,
                 arrayOf("id"),
             )
             val id = checkNotNull(keyHolder.key?.toLong()) { "Generated player id is null" }
-            upsertAttributes(id, player.attributes)
-            upsertSkills(id, player.skills)
+            val pid = MapSqlParameterSource("id", id)
+            named.update(
+                "INSERT INTO player_session (player_id, session_token, session_expires_at, last_login) VALUES (:id, :token, :expiresAt, :lastLogin)",
+                pid.addValue("token", player.sessionToken).addValue("expiresAt", player.sessionExpiresAt?.let(Timestamp::from))
+                    .addValue("lastLogin", player.lastLogin?.let { Timestamp.from(it.toInstant()) }),
+            )
+            named.update("INSERT INTO player_position (player_id, x, y, z, yaw) VALUES (:id, :x, :y, :z, :yaw)",
+                pid.addValue("x", player.x).addValue("y", player.y).addValue("z", player.z).addValue("yaw", player.yaw))
+            named.update("INSERT INTO player_vitals (player_id, hp) VALUES (:id, :hp)", pid.addValue("hp", player.hp))
+            named.update(
+                "INSERT INTO player_wounds (player_id, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate) " +
+                    "VALUES (:id, :lw, :aw, :lb, :ab, :lbr, :abr)",
+                pid.addValue("lw", player.legWound).addValue("aw", player.armWound)
+                    .addValue("lb", player.legBleed).addValue("ab", player.armBleed)
+                    .addValue("lbr", player.legBleedRate).addValue("abr", player.armBleedRate),
+            )
+            named.update("INSERT INTO player_wallet (player_id, gold) VALUES (:id, :gold)", pid.addValue("gold", player.gold))
+            named.update("INSERT INTO player_progress (player_id, level, xp, learned_skills) VALUES (:id, :level, :xp, :ls)",
+                pid.addValue("level", player.level).addValue("xp", player.xp).addValue("ls", player.learnedSkills))
+            named.update(
+                "INSERT INTO player_quest_state (player_id, quest_step, quest_count, bell_quest, laboratory) VALUES (:id, :qs, :qc, :bq, :lab)",
+                pid.addValue("qs", player.questStep).addValue("qc", player.questCount)
+                    .addValue("bq", player.bellQuest).addValue("lab", player.laboratory),
+            )
+            insertAttributes(id, player.attributes)
+            insertSkills(id, player.skills)
             return player.copy(id = id)
         }
         named.update(
-            """
-            UPDATE players SET
-                username = :username, password_hash = :passwordHash, display_name = :displayName, email = :email,
-                last_login = :lastLogin, gold = :gold, xp = :xp, learned_skills = :learnedSkills,
-                pistol_loaded = :pistolLoaded, quest_step = :questStep, bell_quest = :bellQuest,
-                laboratory = :laboratory, quest_count = :questCount, wardrobe = :wardrobe, level = :level,
-                hp = :hp, x = :x, y = :y, z = :z, yaw = :yaw,
-                leg_wound = :legWound, arm_wound = :armWound, leg_bleed = :legBleed, arm_bleed = :armBleed,
-                leg_bleed_rate = :legBleedRate, arm_bleed_rate = :armBleedRate,
-                sword_durability = :swordDurability, pistol_durability = :pistolDurability
-            WHERE id = :id
-            """.trimIndent(),
-            params(player).addValue("id", player.id),
+            "UPDATE players SET username = :username, password_hash = :passwordHash, display_name = :displayName, email = :email, " +
+                "wardrobe = :wardrobe, pistol_loaded = :pistolLoaded, sword_durability = :swordDurability, pistol_durability = :pistolDurability WHERE id = :id",
+            MapSqlParameterSource("id", player.id)
+                .addValue("username", player.username).addValue("passwordHash", player.passwordHash)
+                .addValue("displayName", player.displayName).addValue("email", player.email)
+                .addValue("wardrobe", player.wardrobe).addValue("pistolLoaded", player.pistolLoaded)
+                .addValue("swordDurability", player.swordDurability).addValue("pistolDurability", player.pistolDurability),
         )
-        upsertAttributes(player.id, player.attributes)
-        upsertSkills(player.id, player.skills)
+        val pid = MapSqlParameterSource("id", player.id)
+        named.update("UPDATE player_position SET x = :x, y = :y, z = :z, yaw = :yaw WHERE player_id = :id",
+            pid.addValue("x", player.x).addValue("y", player.y).addValue("z", player.z).addValue("yaw", player.yaw))
+        named.update("UPDATE player_vitals SET hp = :hp WHERE player_id = :id", pid.addValue("hp", player.hp))
+        updateWounds(player.id, player.legWound, player.armWound, player.legBleed, player.armBleed, player.legBleedRate, player.armBleedRate)
+        updateWallet(player.id, player.gold)
+        updateProgressValues(player.id, player.xp, player.level)
+        updateQuestState(player.id, player.questStep, player.questCount, player.bellQuest, player.laboratory)
+        if (saveAttributes(player.id, player.attributes) == 0) insertAttributes(player.id, player.attributes)
+        if (saveSkills(player.id, player.skills) == 0) insertSkills(player.id, player.skills)
         return player
     }
 
-    private fun upsertAttributes(id: Long, a: PlayerAttributes) {
-        if (saveAttributes(id, a) == 0) insertAttributes(id, a)
+    private fun saveAttributes(id: Long, a: PlayerAttributes): Int = named.update(
+        "UPDATE player_attributes SET ${ATTR_COLS.joinToString(", ") { "$it = :$it" }} WHERE id = :id",
+        attrParams(id, a),
+    )
+
+    private fun insertAttributes(id: Long, a: PlayerAttributes) {
+        named.update(
+            "INSERT INTO player_attributes (id, ${ATTR_COLS.joinToString(", ")}) VALUES (:id, ${ATTR_COLS.joinToString(", ") { ":$it" }})",
+            attrParams(id, a),
+        )
     }
 
-    private fun upsertSkills(id: Long, s: PlayerSkills) {
-        if (saveSkills(id, s) == 0) insertSkills(id, s)
+    private fun saveSkills(id: Long, s: PlayerSkills): Int = named.update(
+        "UPDATE player_skills SET ${SKILL_COLS.joinToString(", ") { "$it = :$it" }} WHERE id = :id",
+        skillParams(id, s),
+    )
+
+    private fun insertSkills(id: Long, s: PlayerSkills) {
+        named.update(
+            "INSERT INTO player_skills (id, ${SKILL_COLS.joinToString(", ")}) VALUES (:id, ${SKILL_COLS.joinToString(", ") { ":$it" }})",
+            skillParams(id, s),
+        )
     }
 
     private fun attrParams(id: Long, a: PlayerAttributes) = MapSqlParameterSource().apply {
@@ -109,36 +169,14 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         SKILL_COLS.zip(skillValues(s)).forEach { (col, value) -> addValue(col, value) }
     }
 
-    private fun saveAttributes(id: Long, a: PlayerAttributes): Int = named.update(
-        "UPDATE player_attributes SET ${ATTR_COLS.joinToString(", ") { "$it = :$it" }} WHERE id = :id",
-        attrParams(id, a),
-    )
-
-    private fun insertAttributes(id: Long, a: PlayerAttributes) {
-        val cols = ATTR_COLS.joinToString(", ")
-        val binds = ATTR_COLS.joinToString(", ") { ":$it" }
-        named.update("INSERT INTO player_attributes (id, $cols) VALUES (:id, $binds)", attrParams(id, a))
-    }
-
-    private fun saveSkills(id: Long, s: PlayerSkills): Int = named.update(
-        "UPDATE player_skills SET ${SKILL_COLS.joinToString(", ") { "$it = :$it" }} WHERE id = :id",
-        skillParams(id, s),
-    )
-
-    private fun insertSkills(id: Long, s: PlayerSkills) {
-        val cols = SKILL_COLS.joinToString(", ")
-        val binds = SKILL_COLS.joinToString(", ") { ":$it" }
-        named.update("INSERT INTO player_skills (id, $cols) VALUES (:id, $binds)", skillParams(id, s))
-    }
-
     override fun savePosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int = named.update(
-        "UPDATE players SET x = :x, y = :y, z = :z, yaw = :yaw WHERE id = :id",
+        "UPDATE player_position SET x = :x, y = :y, z = :z, yaw = :yaw WHERE player_id = :id",
         MapSqlParameterSource()
             .addValue("id", id).addValue("x", x).addValue("y", y).addValue("z", z).addValue("yaw", yaw),
     )
 
     override fun saveSession(id: Long, token: String, expiresAt: Instant, lastLogin: ZonedDateTime): Int = named.update(
-        "UPDATE players SET session_token = :token, session_expires_at = :expiresAt, last_login = :lastLogin WHERE id = :id",
+        "UPDATE player_session SET session_token = :token, session_expires_at = :expiresAt, last_login = :lastLogin WHERE player_id = :id",
         MapSqlParameterSource()
             .addValue("id", id)
             .addValue("token", token)
@@ -147,17 +185,17 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
     )
 
     override fun clearSession(token: String): Int = named.update(
-        "UPDATE players SET session_token = NULL, session_expires_at = NULL WHERE session_token = :token",
+        "UPDATE player_session SET session_token = NULL, session_expires_at = NULL WHERE session_token = :token",
         MapSqlParameterSource("token", token),
     )
 
     override fun updateWallet(id: Long, gold: Int): Int = named.update(
-        "UPDATE players SET gold = :gold WHERE id = :id",
+        "UPDATE player_wallet SET gold = :gold WHERE player_id = :id",
         MapSqlParameterSource("id", id).addValue("gold", gold),
     )
 
     override fun updateVitals(id: Long, hp: Int): Int = named.update(
-        "UPDATE players SET hp = :hp WHERE id = :id",
+        "UPDATE player_vitals SET hp = :hp WHERE player_id = :id",
         MapSqlParameterSource("id", id).addValue("hp", hp),
     )
 
@@ -166,9 +204,9 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         legBleedRate: Float, armBleedRate: Float,
     ): Int = named.update(
         """
-        UPDATE players SET leg_wound = :legWound, arm_wound = :armWound, leg_bleed = :legBleed,
+        UPDATE player_wounds SET leg_wound = :legWound, arm_wound = :armWound, leg_bleed = :legBleed,
             arm_bleed = :armBleed, leg_bleed_rate = :legBleedRate, arm_bleed_rate = :armBleedRate
-        WHERE id = :id
+        WHERE player_id = :id
         """.trimIndent(),
         MapSqlParameterSource("id", id)
             .addValue("legWound", legWound).addValue("armWound", armWound)
@@ -177,13 +215,13 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
     )
 
     override fun updateProgressValues(id: Long, xp: Int, level: Int): Int = named.update(
-        "UPDATE players SET xp = :xp, level = :level WHERE id = :id",
+        "UPDATE player_progress SET xp = :xp, level = :level WHERE player_id = :id",
         MapSqlParameterSource("id", id).addValue("xp", xp).addValue("level", level),
     )
 
     override fun updateQuestState(id: Long, questStep: Int, questCount: Int, bellQuest: Int, laboratory: Int): Int =
         named.update(
-            "UPDATE players SET quest_step = :questStep, quest_count = :questCount, bell_quest = :bellQuest, laboratory = :laboratory WHERE id = :id",
+            "UPDATE player_quest_state SET quest_step = :questStep, quest_count = :questCount, bell_quest = :bellQuest, laboratory = :laboratory WHERE player_id = :id",
             MapSqlParameterSource("id", id)
                 .addValue("questStep", questStep).addValue("questCount", questCount)
                 .addValue("bellQuest", bellQuest).addValue("laboratory", laboratory),
@@ -201,38 +239,16 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
 
     override fun updateSkills(id: Long, skills: PlayerSkills): Int = saveSkills(id, skills)
 
-    private fun params(p: Player) = MapSqlParameterSource()
-        .addValue("username", p.username)
-        .addValue("passwordHash", p.passwordHash)
-        .addValue("displayName", p.displayName)
-        .addValue("email", p.email)
-        .addValue("createdAt", Timestamp.from(p.createdAt.toInstant()))
-        .addValue("lastLogin", p.lastLogin?.let { Timestamp.from(it.toInstant()) })
-        .addValue("gold", p.gold)
-        .addValue("xp", p.xp)
-        .addValue("learnedSkills", p.learnedSkills)
-        .addValue("pistolLoaded", p.pistolLoaded)
-        .addValue("questStep", p.questStep)
-        .addValue("bellQuest", p.bellQuest)
-        .addValue("laboratory", p.laboratory)
-        .addValue("questCount", p.questCount)
-        .addValue("wardrobe", p.wardrobe)
-        .addValue("level", p.level)
-        .addValue("hp", p.hp)
-        .addValue("x", p.x)
-        .addValue("y", p.y)
-        .addValue("z", p.z)
-        .addValue("yaw", p.yaw)
-        .addValue("sessionToken", p.sessionToken)
-        .addValue("sessionExpiresAt", p.sessionExpiresAt?.let(Timestamp::from))
-        .addValue("legWound", p.legWound)
-        .addValue("armWound", p.armWound)
-        .addValue("legBleed", p.legBleed)
-        .addValue("armBleed", p.armBleed)
-        .addValue("legBleedRate", p.legBleedRate)
-        .addValue("armBleedRate", p.armBleedRate)
-        .addValue("swordDurability", p.swordDurability)
-        .addValue("pistolDurability", p.pistolDurability)
+    private val sessionMapper = RowMapper { r, _ ->
+        SessionState(
+            playerId = r.getLong("player_id"),
+            sessionToken = r.getString("session_token"),
+            sessionExpiresAt = r.getTimestamp("session_expires_at")?.toInstant(),
+            lastLogin = r.getTimestamp("last_login")?.let { ZonedDateTime.ofInstant(it.toInstant(), ZoneOffset.UTC) },
+            displayName = r.getString("display_name"),
+            passwordHash = r.getString("password_hash"),
+        )
+    }
 
     private val playerMapper = RowMapper { r, _ ->
         val av = ATTR_COLS.map { r.getInt(it) }
@@ -249,9 +265,7 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
             xp = r.getInt("xp"),
             learnedSkills = r.getInt("learned_skills"),
             pistolLoaded = r.getBoolean("pistol_loaded"),
-            attributes = PlayerAttributes(
-                av[0], av[1], av[2], av[3], av[4], av[5], av[6], av[7], av[8],
-            ),
+            attributes = PlayerAttributes(av[0], av[1], av[2], av[3], av[4], av[5], av[6], av[7], av[8]),
             skills = PlayerSkills(
                 sv[0], sv[1], sv[2], sv[3], sv[4], sv[5], sv[6], sv[7], sv[8], sv[9],
                 sv[10], sv[11], sv[12], sv[13], sv[14], sv[15], sv[16], sv[17], sv[18], sv[19],
@@ -284,6 +298,10 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
     }
 
     private companion object {
+        const val SESSION_SELECT =
+            "SELECT s.player_id, s.session_token, s.session_expires_at, s.last_login, p.display_name, p.password_hash " +
+                "FROM player_session s JOIN players p ON p.id = s.player_id"
+
         val ATTR_COLS = listOf(
             "strength", "dexterity", "intellect", "arcane_knowledge", "enlightenment", "charisma",
             "read_books", "conscience", "righteousness",

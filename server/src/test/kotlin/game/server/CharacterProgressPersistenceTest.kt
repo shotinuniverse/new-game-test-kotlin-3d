@@ -109,13 +109,13 @@ class CharacterProgressPersistenceTest {
         val world = newWorld()
         val player = joinAtChest(world, "chest-rejected")
         world.locked { assertInstanceOf(GameWorld.Outcome.Ok::class.java, world.interact(player.id, 1001L)) }
-        jdbc.execute("ALTER TABLE players ADD CONSTRAINT chest_reward_rejected CHECK (id <> ${player.id} OR gold = 0)")
+        jdbc.execute("ALTER TABLE player_wallet ADD CONSTRAINT chest_reward_rejected CHECK (player_id <> ${player.id} OR gold = 0)")
         try {
             assertThrows(org.springframework.dao.DataIntegrityViolationException::class.java) { world.flushPersistence() }
             assertEquals(false, objects.isOpen(1001L))
             assertEquals(0, players.findById(player.id).orElseThrow().gold)
         } finally {
-            jdbc.execute("ALTER TABLE players DROP CONSTRAINT chest_reward_rejected")
+            jdbc.execute("ALTER TABLE player_wallet DROP CONSTRAINT chest_reward_rejected")
         }
         try {
             world.awaitPersistence(player.id)
