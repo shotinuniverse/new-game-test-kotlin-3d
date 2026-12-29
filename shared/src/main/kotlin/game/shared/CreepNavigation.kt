@@ -4,7 +4,10 @@ import java.util.PriorityQueue
 import kotlin.math.*
 
 /** Ground navigation shared by the server and offline combat. */
-class CreepNavigation(private val allowed: (Float, Float) -> Boolean = { _, _ -> true }) {
+class CreepNavigation(
+    private val allowed: (Float, Float) -> Boolean = { _, _ -> true },
+    private val cityWorld: Boolean = false,
+) {
     private data class Cell(val x: Int, val z: Int)
     private data class Candidate(val cell: Cell, val cost: Int, val score: Int)
     private var goal: Cell? = null
@@ -20,7 +23,9 @@ class CreepNavigation(private val allowed: (Float, Float) -> Boolean = { _, _ ->
         return (1..steps).all { step ->
             val px = x+(tx-x)*step/steps
             val pz = z+(tz-z)*step/steps
-            allowed(px, pz) && abs(px) <= WorldCollision.MAP_LIMIT && abs(pz) <= WorldCollision.MAP_LIMIT &&
+            allowed(px, pz) && if (cityWorld) abs(px) <= CityMovement.LIMIT &&
+                abs(pz) <= CityMovement.LIMIT && CityBuildings.canStand(px,pz)
+            else abs(px) <= WorldCollision.MAP_LIMIT && abs(pz) <= WorldCollision.MAP_LIMIT &&
                 !WorldCollision.blocked(px,Terrain.walkingHeight(px,pz),pz)
         }
     }

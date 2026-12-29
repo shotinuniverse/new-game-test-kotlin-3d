@@ -20,6 +20,7 @@ import game.shared.Terrain
 import game.shared.Weapon
 import game.shared.WorldRules
 import game.shared.WorldSnapshot
+import game.shared.SiteProfile
 
 internal class InteractionSystem(
     private val progressSystem: PlayerProgressSystem,
@@ -33,6 +34,7 @@ internal class InteractionSystem(
     private val chest: ChestState,
     private val snapshot: (Long) -> WorldSnapshot,
     private val persistence: WorldPersistence,
+    private val sites: SiteProfile = SiteProfile.LEGACY,
 ) {
     private val clock get() = currentClock()
 
@@ -41,7 +43,7 @@ internal class InteractionSystem(
         if (player.isDead) return Outcome.Refused("Player is dead")
         watch.firstOrNull { it.id == targetId }?.let { guard ->
             if (guard.target != playerId || guard.warnings < 3 || guard.hostile ||
-                player.distanceSquaredTo(guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z) > 9f)
+                player.distanceSquaredTo(guard.x,guard.ground(),guard.z) > 9f)
                 return Outcome.Refused("Задержание недоступно")
             player.resetSwordSwing()
             player.weapon = Weapon.HOLSTERED
@@ -59,7 +61,7 @@ internal class InteractionSystem(
         }
         creeps.firstOrNull { it.slot.id == targetId }?.let { corpse ->
             if (!corpse.isDead) return Outcome.Refused("Противник ещё жив")
-            if (player.distanceSquaredTo(corpse.x, Terrain.walkingHeight(corpse.x,corpse.z),corpse.z) > WorldRules.INTERACTION_RANGE)
+            if (player.distanceSquaredTo(corpse.x, corpse.ground(),corpse.z) > WorldRules.INTERACTION_RANGE)
                 return Outcome.Refused("Тело слишком далеко")
             if (corpse.looted) return Outcome.Refused("Тело уже обыскано")
             val type = if (corpse.bandit) GameItems.PISTOL_AMMO else GameItems.POTION
@@ -74,7 +76,7 @@ internal class InteractionSystem(
             return Outcome.Ok(snapshot(playerId))
         }
         if (targetId == GameItems.MERCHANT_ID) {
-            if (!GameItems.isNearMerchant(player.x, player.z) || kotlin.math.abs(player.y) > WorldRules.INTERACTION_RANGE) {
+            if (!sites.merchant(player.x, player.y, player.z)) {
                 return Outcome.Refused("Торговец слишком далеко")
             }
             val talk = AdventureRules.talkToMerchant(player.adventure, player.progress)
@@ -84,7 +86,10 @@ internal class InteractionSystem(
             return Outcome.Ok(snapshot(playerId))
         }
         QuestInteraction.find(targetId)?.let { target ->
-            if (!target.near(player.x, player.y, player.z)) return Outcome.Refused("Слишком далеко")
+            if (sites == SiteProfile.CITY && target !is Laboratory.Station) return Outcome.Refused("Объект недоступен")
+            val near = if (target is Laboratory.Station) sites.station(target,player.x,player.y,player.z)
+                else target.near(player.x, player.y, player.z)
+            if (!near) return Outcome.Refused("Слишком далеко")
             val stage = when (target) {
                 is BellQuest.Target -> player.bellQuest
                 is Laboratory.Station -> player.laboratory
@@ -107,6 +112,7 @@ internal class InteractionSystem(
             return Outcome.Ok(snapshot(playerId))
         }
         if (targetId != chest.location.id) return Outcome.Refused("Unknown chest")
+        if (sites == SiteProfile.CITY) return Outcome.Refused("Объект недоступен")
         val range = WorldRules.INTERACTION_RANGE
         if (player.distanceSquaredTo(chest.location.x, chest.location.y, chest.location.z) > range * range) {
             return Outcome.Refused("Chest is out of reach")

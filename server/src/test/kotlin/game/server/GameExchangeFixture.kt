@@ -236,6 +236,14 @@ abstract class GameExchangeFixture {
                 )
                 1
             }
+            "saveCityPosition" -> {
+                val id = args!![0] as Long
+                dbPlayers[id] = dbPlayers.getValue(id).copy(
+                    cityX = args[1] as Float, cityY = args[2] as Float,
+                    cityZ = args[3] as Float, cityYaw = args[4] as Float,
+                )
+                1
+            }
             "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
             "saveSession" -> {
                 val id = args!![0] as Long

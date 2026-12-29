@@ -1,6 +1,8 @@
 package game.server.world.entities
 
 import game.shared.Terrain
+import game.shared.CityTerrain
+import game.shared.CityBuildings
 import game.shared.CreepNavigation
 import game.shared.Laboratory
 import game.shared.CreepCamp
@@ -10,12 +12,12 @@ import game.shared.ShotPoint
 import game.shared.BanditArms
 import kotlin.math.atan2
 
-internal class SimCreep(val slot: CreepCamp.Spawn) : Positioned {
+internal class SimCreep(val slot: CreepCamp.Spawn, val cityWorld: Boolean = false) : Positioned {
     var revision = 0L
     var respawnAt = 0L
     var looted = false
     var lootGold = 0
-    val navigation = CreepNavigation()
+    val navigation = CreepNavigation(cityWorld = cityWorld)
     var x = slot.x
     var z = slot.z
     var yaw = 0f
@@ -24,7 +26,8 @@ internal class SimCreep(val slot: CreepCamp.Spawn) : Positioned {
     var staggerUntil = Long.MIN_VALUE
     var arms = BanditArms()
     var hp = maxHp
-    override fun feet() = ShotPoint(x, Terrain.walkingHeight(x, z), z)
+    fun ground() = if (cityWorld) CityTerrain.walkingHeight(x,z) else Terrain.walkingHeight(x,z)
+    override fun feet() = ShotPoint(x, ground(), z)
     val isDead get() = hp == 0
     var lastAttackAt: Long? = null
     var diedAt = 0L

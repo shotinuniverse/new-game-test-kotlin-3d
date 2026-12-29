@@ -6,6 +6,9 @@ import org.lwjgl.opengl.GL11.*
 import kotlin.math.*
 
 internal class Residents {
+    var cityWorld = false
+    private fun ground(x: Float,z: Float) =
+        if (cityWorld) CityTerrain.walkingHeight(x,z) else Terrain.walkingHeight(x,z)
     private data class Stop(val time: Int, val x: Float, val z: Float)
     // Mirror the route across the avenue. Repeated points are stops for conversation or errands.
     private val route = listOf(
@@ -55,8 +58,22 @@ internal class Residents {
     private var lastWeaponAlarm = Double.NEGATIVE_INFINITY
     private var serverGuards = false
     private var serverCivilians = false
+    fun clearSnapshots() {
+        serverGuards = false
+        serverCivilians = false
+        previousUpdate = null
+        people.forEach {
+            it.receivedPosition = false
+            it.civilianInitialized = false
+            it.returningToRoute = false
+            it.fleeUntil = 0.0
+            it.navigation.reset()
+        }
+    }
     fun applyCivilians(saved: List<EntitySnapshot>) {
         serverCivilians = true
+        val ids = saved.mapTo(hashSetOf()) { it.id }
+        people.forEachIndexed { i,p -> if (!p.guard && 2200L+i !in ids) p.receivedPosition = false }
         saved.forEach { state ->
             people.getOrNull((state.id - 2200L).toInt())?.takeIf { !it.guard }?.let { p ->
                 if (!p.receivedPosition) p.pos.set(state.x,state.y,state.z)
@@ -77,8 +94,11 @@ internal class Residents {
     }
     fun applyGuards(guards: List<EntitySnapshot>, seconds: Double = System.currentTimeMillis()/1000.0) {
         serverGuards = true
+        val ids = guards.mapTo(hashSetOf()) { it.id }
+        val firstId = if (cityWorld) 2300L else 2100L
+        people.forEachIndexed { i,p -> if (p.guard && firstId+i-6 !in ids) p.receivedPosition = false }
         guards.forEach { saved ->
-            people.getOrNull(6+(saved.id-2100).toInt())?.takeIf { it.guard }?.let {
+            people.getOrNull(6+(saved.id-firstId).toInt())?.takeIf { it.guard }?.let {
                 if (!it.receivedPosition) {
                     it.pos.set(saved.x,saved.y,saved.z)
                 } else if (it.lastGuardPosition.distanceSquared(saved.x,saved.y,saved.z) > 0.000001f) {
@@ -128,6 +148,18 @@ internal class Residents {
     )
     private var previousUpdate: Double? = null
 
+    private fun approachSnapshot(p: Citizen, dt: Float) {
+        val fraction = 1f - exp(-14f * dt)
+        if (cityWorld) {
+            val (x,z) = interpolateCityActor(p.pos.x,p.pos.z,p.guardTarget.x,p.guardTarget.z,fraction)
+            p.pos.x = x; p.pos.z = z
+        } else {
+            p.pos.x += (p.guardTarget.x - p.pos.x) * fraction
+            p.pos.z += (p.guardTarget.z - p.pos.z) * fraction
+        }
+        p.pos.y = ground(p.pos.x,p.pos.z)
+    }
+
     fun update(seconds: Double, listener: Vector3f? = null, armedPlayers: List<Vector3f> = emptyList()) {
         val dt = previousUpdate?.let { (seconds - it).toFloat().coerceIn(0f, 0.1f) } ?: 0f
         previousUpdate = seconds
@@ -136,14 +168,12 @@ internal class Residents {
                 if (serverGuards) {
                     val beforeX = p.pos.x
                     val beforeZ = p.pos.z
-                    val fraction = 1f - exp(-14f * dt)
-                    p.pos.x += (p.guardTarget.x - p.pos.x) * fraction
-                    p.pos.z += (p.guardTarget.z - p.pos.z) * fraction
+                    approachSnapshot(p,dt)
                     if (p.pos.distanceSquared(p.guardTarget.x,p.pos.y,p.guardTarget.z) < 0.000025f) {
                         p.pos.x = p.guardTarget.x
                         p.pos.z = p.guardTarget.z
                     }
-                    p.pos.y = Terrain.walkingHeight(p.pos.x,p.pos.z)
+                    p.pos.y = ground(p.pos.x,p.pos.z)
                     p.walking = seconds < p.movingUntil
                     if (p.walking) p.stridePhase += hypot(p.pos.x-beforeX,p.pos.z-beforeZ) * 6f
                     p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
@@ -162,10 +192,7 @@ internal class Residents {
             }
             if (serverCivilians) {
                 val beforeX = p.pos.x; val beforeZ = p.pos.z
-                val fraction = 1f - exp(-14f * dt)
-                p.pos.x += (p.guardTarget.x-p.pos.x)*fraction
-                p.pos.z += (p.guardTarget.z-p.pos.z)*fraction
-                p.pos.y = Terrain.walkingHeight(p.pos.x,p.pos.z)
+                approachSnapshot(p,dt)
                 if (p.walking) p.stridePhase += hypot(p.pos.x-beforeX,p.pos.z-beforeZ)*6f
                 return@forEachIndexed
             }
@@ -249,14 +276,20 @@ internal class Residents {
         }
     }
 
-    fun nearest(eye: Vector3f) = people.minByOrNull { it.pos.distanceSquared(eye) }
+    private fun visible(p: Citizen) = if (p.guard) !serverGuards || p.receivedPosition
+        else !serverCivilians || p.receivedPosition
+
+    fun nearest(eye: Vector3f, cityWorld: Boolean = false) = people.filter(::visible).minByOrNull { it.pos.distanceSquared(eye) }
         ?.takeIf { it.pos.distanceSquared(eye) < 5f && (1..5).none { step ->
             val f = step/6f
-            WorldCollision.blocked(eye.x+(it.pos.x-eye.x)*f,0f,eye.z+(it.pos.z-eye.z)*f)
+            val x = eye.x+(it.pos.x-eye.x)*f
+            val z = eye.z+(it.pos.z-eye.z)*f
+            if (cityWorld) !CityBuildings.canStand(x,z,0f) else WorldCollision.blocked(x,0f,z)
         } }
 
     fun draw(time: Float, drawCivilians: Boolean = true, view: org.joml.Matrix4f? = null) {
         people.forEachIndexed { i, p ->
+            if (!visible(p)) return@forEachIndexed
             if (view!=null && !view.testSphere(p.pos.x,p.pos.y+1f,p.pos.z,1.65f)) return@forEachIndexed
             if (!p.guard && !drawCivilians) return@forEachIndexed
             glPushMatrix()
@@ -316,4 +349,14 @@ internal class Residents {
             } finally { glPopMatrix() }
         }
     }
+}
+
+/** Snap across a corner or a distant correction to the authoritative position.
+ * Rendering must never run the simulation's A* search on the GL thread. */
+internal fun interpolateCityActor(x: Float, z: Float, tx: Float, tz: Float, fraction: Float): Pair<Float,Float> {
+    if (!CityBuildings.canStand(tx,tz)) return x to z
+    val dx=tx-x
+    val dz=tz-z
+    if (hypot(dx,dz)>4f || !CityRoutes.clearLine(CityPoint(x,z),CityPoint(tx,tz))) return tx to tz
+    return (x+dx*fraction.coerceIn(0f,1f)) to (z+dz*fraction.coerceIn(0f,1f))
 }
