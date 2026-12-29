@@ -107,6 +107,12 @@ internal object WorldSnapshotFactory {
             val eq = players[selfId]?.equipment
             item.id != eq?.meleeId && item.id != eq?.pistolId
         }?.map { InventoryEntry(it.id, it.itemId, it.durability) } ?: emptyList(),
+        equippedInventory = run {
+            val eq = players[selfId]?.equipment
+            val ids = setOfNotNull(eq?.meleeId, eq?.pistolId)
+            inventories[selfId].orEmpty().filter { it.id in ids }
+                .map { InventoryEntry(it.id, it.itemId, it.durability) }
+        },
         adventure = players[selfId]?.let { it.adventure.snapshot() },
         weapons = weapons,
         weaponsVersion = weaponsVersion,

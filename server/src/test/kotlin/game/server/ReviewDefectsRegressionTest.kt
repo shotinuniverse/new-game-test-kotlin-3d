@@ -157,7 +157,7 @@ class ReviewDefectsRegressionTest {
         world.setGearDurabilityForTest(s.playerId, sword = 50)
         val meleeInv = meleeTestInvId(s.playerId)!!
         assertTrue(world.drop(s.playerId, meleeInv) is GameWorld.Outcome.Ok)
-        val result = world.repair(s.playerId, weapon = Weapon.SWORD)
+        val result = world.repair(s.playerId, meleeInv)
         assertTrue(result is GameWorld.Outcome.Refused)
         assertEquals(500, self(world, s.playerId).gold)
         world.flushPersistence()
@@ -193,5 +193,76 @@ class ReviewDefectsRegressionTest {
         assertEquals(0, world.pendingDirtyProgressCountForTest())
         world.flushPersistence()
         assertEquals(0, world.pendingDirtyProgressCountForTest())
+    }
+
+    @Test
+    fun `8 clothing equip validates slot and double wear and takeItem clears chest reference`() {
+        val world = newWorld(AtomicLong(1_000_000_000L))
+        val s = world.accounts.register("rv${++seq}_${System.nanoTime() % 1000000}", "secret123")
+        val vestItemId = jdbc.queryForObject("SELECT id FROM items WHERE type = 'leather_vest'", Long::class.java)!!
+        val potionItemId = jdbc.queryForObject("SELECT id FROM items WHERE type = 'potion'", Long::class.java)!!
+        val vest = inventoryRepo.save(Inventory(playerId = s.playerId, itemId = vestItemId, durability = 80))
+        val potion = inventoryRepo.save(Inventory(playerId = s.playerId, itemId = potionItemId, durability = 100))
+        joinOk(world, s.playerId, s.token)
+
+        assertTrue(world.equipItem(s.playerId, potion.id) is GameWorld.Outcome.Refused)
+        assertTrue(world.equipItem(s.playerId, vest.id) is GameWorld.Outcome.Ok)
+        assertEquals(vest.id, world.refresh(s.playerId)!!.equipment?.chestId)
+        assertTrue(world.equipItem(s.playerId, vest.id) is GameWorld.Outcome.Refused)
+
+        assertTrue(world.drop(s.playerId, vest.id) is GameWorld.Outcome.Ok)
+        assertNull(world.refresh(s.playerId)!!.equipment?.chestId)
+        world.flushPersistence()
+        assertEquals(0, jdbc.queryForObject(
+            "SELECT COUNT(*) FROM player_equipment WHERE player_id = ? AND chest_id IS NOT NULL", Int::class.java, s.playerId,
+        ))
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM inventory WHERE id = ?", Int::class.java, vest.id))
+    }
+
+    @Test
+    fun `9 equip item 0 cancels pistol reload without consuming ammo`() {
+        val time = AtomicLong(1_000_000_000L)
+        val world = newWorld(time)
+        val s = world.accounts.register("rv${++seq}_${System.nanoTime() % 1000000}", "secret123")
+        val pistolId = jdbc.queryForObject("SELECT pistol_id FROM player_equipment WHERE player_id = ?", Long::class.java, s.playerId)!!
+        jdbc.update("UPDATE inventory SET loaded = FALSE WHERE id = ?", pistolId)
+        val ammoItemId = jdbc.queryForObject("SELECT id FROM items WHERE type = 'pistol_ammo'", Long::class.java)!!
+        val ammoRow = inventoryRepo.save(Inventory(playerId = s.playerId, itemId = ammoItemId, durability = 100))
+        joinOk(world, s.playerId, s.token)
+        assertTrue(world.equip(s.playerId, Weapon.PISTOL) is GameWorld.Outcome.Ok)
+        time.addAndGet(2_000_000_000L)
+        assertTrue(world.reload(s.playerId) is GameWorld.Outcome.Ok)
+        assertTrue(self(world, s.playerId).reloadSeconds > 0f)
+
+        assertTrue(world.equipItem(s.playerId, 0L) is GameWorld.Outcome.Ok)
+        assertEquals(0f, self(world, s.playerId).reloadSeconds, 0.001f)
+        time.addAndGet(10_000_000_000L)
+        world.locked { world.updateWorld() }
+        world.flushPersistence()
+        assertEquals(0f, self(world, s.playerId).reloadSeconds, 0.001f)
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM inventory WHERE id = ?", Int::class.java, ammoRow.id))
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM inventory WHERE id = ? AND loaded = TRUE", Int::class.java, pistolId))
+    }
+
+    @Test
+    fun `10 repairing equipped knife uses its own shop price even by inventory id`() {
+        val world = newWorld(AtomicLong(1_000_000_000L))
+        val s = world.accounts.register("rv${++seq}_${System.nanoTime() % 1000000}", "secret123")
+        jdbc.update("UPDATE player_wallet SET gold = 500 WHERE player_id = ?", s.playerId)
+        jdbc.update("UPDATE player_position SET x = ?, z = ? WHERE player_id = ?", GameItems.MERCHANT_X, GameItems.MERCHANT_Z - 1.1f, s.playerId)
+        val knifeItemId = jdbc.queryForObject("SELECT id FROM items WHERE type = 'knife'", Long::class.java)!!
+        val knife = inventoryRepo.save(Inventory(playerId = s.playerId, itemId = knifeItemId, durability = 0))
+        joinOk(world, s.playerId, s.token)
+        assertEquals(GameItems.MERCHANT_X, self(world, s.playerId).x, 0.01f)
+        assertEquals(GameItems.MERCHANT_Z - 1.1f, self(world, s.playerId).z, 0.01f)
+
+        assertTrue(world.equipItem(s.playerId, knife.id) is GameWorld.Outcome.Ok)
+        assertEquals(0, self(world, s.playerId).swordDurability)
+        val repairResult = world.repair(s.playerId, knife.id)
+        assertTrue(repairResult is GameWorld.Outcome.Ok, repairResult.toString())
+        val knifePrice = jdbc.queryForObject("SELECT price FROM items WHERE id = ?", Int::class.java, knifeItemId)!!
+        val expectedCost = game.shared.Durability.repairCost(0, knifePrice)
+        assertEquals(500 - expectedCost, self(world, s.playerId).gold)
+        assertEquals(100, self(world, s.playerId).swordDurability)
     }
 }

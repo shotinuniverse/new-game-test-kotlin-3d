@@ -41,6 +41,32 @@ data class PlayerEquipment(
         meleeId, pistolId, headId, shouldersId, paddingId, chestId,
         wristsId, handsId, legsId, shinsId, feetId,
     ).contains(invId)
+
+    fun withSlot(slot: WearSlot, invId: Long?): PlayerEquipment = when (slot) {
+        WearSlot.HEAD -> copy(headId = invId)
+        WearSlot.SHOULDERS -> copy(shouldersId = invId)
+        WearSlot.PADDING -> copy(paddingId = invId)
+        WearSlot.CHEST -> copy(chestId = invId)
+        WearSlot.WRISTS -> copy(wristsId = invId)
+        WearSlot.HANDS -> copy(handsId = invId)
+        WearSlot.LEGS -> copy(legsId = invId)
+        WearSlot.SHINS -> copy(shinsId = invId)
+        WearSlot.FEET -> copy(feetId = invId)
+    }
+
+    fun withoutInstance(invId: Long): PlayerEquipment = PlayerEquipment(
+        meleeId = meleeId?.takeUnless { it == invId },
+        pistolId = pistolId?.takeUnless { it == invId },
+        headId = headId?.takeUnless { it == invId },
+        shouldersId = shouldersId?.takeUnless { it == invId },
+        paddingId = paddingId?.takeUnless { it == invId },
+        chestId = chestId?.takeUnless { it == invId },
+        wristsId = wristsId?.takeUnless { it == invId },
+        handsId = handsId?.takeUnless { it == invId },
+        legsId = legsId?.takeUnless { it == invId },
+        shinsId = shinsId?.takeUnless { it == invId },
+        feetId = feetId?.takeUnless { it == invId },
+    )
 }
 
 object WeaponRules {

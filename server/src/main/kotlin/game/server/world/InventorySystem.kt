@@ -92,15 +92,11 @@ internal class InventorySystem(
         val item = items.find { it.id == invId } ?: return null
         val player = presence.activePlayer(playerId)
         if (player != null) {
-            var eq = player.equipment
-            if (eq.meleeId == invId) {
-                eq = eq.copy(meleeId = null)
-                if (player.weapon == game.shared.Weapon.SWORD) player.weapon = game.shared.Weapon.HOLSTERED
-            }
-            if (eq.pistolId == invId) {
-                eq = eq.copy(pistolId = null)
-                if (player.weapon == game.shared.Weapon.PISTOL) player.weapon = game.shared.Weapon.HOLSTERED
-            }
+            val eq = player.equipment.withoutInstance(invId)
+            if (eq.meleeId != player.equipment.meleeId && player.weapon == game.shared.Weapon.SWORD)
+                player.weapon = game.shared.Weapon.HOLSTERED
+            if (eq.pistolId != player.equipment.pistolId && player.weapon == game.shared.Weapon.PISTOL)
+                player.weapon = game.shared.Weapon.HOLSTERED
             if (player.reloadPistolInvId == invId) {
                 player.reloadAt = null
                 player.reloadPistolInvId = null

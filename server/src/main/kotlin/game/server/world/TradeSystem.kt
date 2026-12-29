@@ -8,7 +8,6 @@ import game.server.repositories.PurchaseRequestRepository
 import game.server.world.entities.SimItem
 import game.shared.Durability
 import game.shared.GameItems
-import game.shared.Weapon
 import game.shared.WorldSnapshot
 
 internal class TradeSystem(
@@ -76,32 +75,11 @@ internal class TradeSystem(
         return Outcome.Ok(snapshot(playerId))
     }
 
-    /**
-     * Ремонт у мастера: торговец чинит конкретный экземпляр из рюкзака или
-     * собственное оружие героя. Цена растёт с недостающей прочностью.
-     */
-    fun repair(playerId: Long, invId: Long? = null, weapon: Weapon? = null): Outcome {
+    /** Ремонт у мастера: чинится только конкретный экземпляр inventory по его каталожной цене. */
+    fun repair(playerId: Long, invId: Long): Outcome {
         val player = presence.activePlayer(playerId) ?: return Outcome.Refused("Unknown player")
         if (player.isDead) return Outcome.Refused("Player is dead")
         if (!GameItems.isNearMerchant(player.x, player.z)) return Outcome.Refused("Мастер слишком далеко")
-        if (weapon != null) {
-            val equipped = when (weapon) {
-                Weapon.SWORD -> inventory.equippedMeleeItem(playerId)
-                Weapon.PISTOL -> inventory.equippedPistolItem(playerId)
-                Weapon.HOLSTERED -> null
-            } ?: return Outcome.Refused("Это оружие сейчас не надето — ремонтировать нечего")
-            if (equipped.durability >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")
-            val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
-            val cost = Durability.repairCost(equipped.durability, basePrice)
-            if (cost <= 0) return Outcome.Refused("Ремонт недоступен")
-            if (player.gold < cost) return Outcome.Refused("Не хватает золота")
-            player.gold -= cost
-            equipped.durability = Durability.MAX
-            if (weapon == Weapon.SWORD) player.swordDurability = Durability.MAX else player.pistolDurability = Durability.MAX
-            persistence.markInventoryUpdate(playerId, equipped)
-            progressSystem.saveProgress(player)
-            return Outcome.Ok(snapshot(playerId))
-        }
         val item = inventories[playerId]?.find { it.id == invId } ?: return Outcome.Refused("No such item")
         if (!GameItems.isWeapon(item.type)) return Outcome.Refused("Это не оружие")
         if (item.durability >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")

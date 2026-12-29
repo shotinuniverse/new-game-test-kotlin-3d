@@ -4,6 +4,7 @@ import game.shared.GameItems
 import game.shared.Durability
 import game.shared.Outfit
 import game.shared.WearSlot
+import game.shared.WorldSnapshot
 import java.awt.image.BufferedImage
 
 private val itemIcons = mapOf(
@@ -22,6 +23,35 @@ private val itemIcons = mapOf(
 )
 
 internal fun itemIconKey(type: String): String? = itemIcons[type]
+
+internal fun hotbarWeaponIcon(type: String, durability: Int): String? {
+    val base = when (type) {
+        GameItems.SWORD -> "hotbar-saber"
+        GameItems.PISTOL -> "hotbar-pistol"
+        GameItems.KNIFE -> "hotbar-knife"
+        GameItems.AXE -> "hotbar-axe"
+        GameItems.DAGGER -> "hotbar-dagger"
+        else -> return null
+    }
+    return if (Durability.isBroken(durability)) "$base-broken" else base
+}
+
+internal data class BeltWeapon(val invId: Long, val type: String, val icon: String, val durability: Int)
+
+/** Иконка и прочность слотов 0/1 одного снапшота: equipment -> invId -> экземпляр -> тип. */
+internal fun beltWeapon(snapshot: WorldSnapshot?, index: Int, sword: Int, pistol: Int): BeltWeapon? {
+    if (index !in 0..1) return null
+    if (snapshot == null) {
+        return if (index == 0) BeltWeapon(0L, GameItems.SWORD, hotbarWeaponIcon(GameItems.SWORD, sword)!!, sword)
+        else BeltWeapon(0L, GameItems.PISTOL, hotbarWeaponIcon(GameItems.PISTOL, pistol)!!, pistol)
+    }
+    val invId = (if (index == 0) snapshot.equipment?.meleeId else snapshot.equipment?.pistolId) ?: return null
+    val row = (snapshot.equippedInventory.orEmpty() + snapshot.inventory).firstOrNull { it.invId == invId } ?: return null
+    val type = snapshot.shop.firstOrNull { it.itemId == row.itemId }?.type
+        ?: snapshot.weapons.firstOrNull { it.itemId == row.itemId }?.kind ?: return null
+    val icon = hotbarWeaponIcon(type, row.durability) ?: return null
+    return BeltWeapon(row.invId, type, icon, row.durability)
+}
 
 /** All textures are drawn on the GL thread. Packaged art is also available before the first HTTP response. */
 internal class InventoryArt(private val image: (String) -> BufferedImage?) {
@@ -59,17 +89,13 @@ internal class InventoryArt(private val image: (String) -> BufferedImage?) {
         draw("inventory-belt", x, y, size, size, 0f, 216f / 416f, 200f / 1536f, 1f)
 
     fun slot(belt: QuickBelt, index: Int, x: Float, y: Float, size: Float, key: String,
-             selected: Boolean, sword: Int, pistol: Int, compact: Boolean = false) {
+             selected: Boolean, sword: Int, pistol: Int, compact: Boolean = false,
+             snapshot: WorldSnapshot? = null) {
         val type = belt[index]
         val count = if (type == null || index !in QuickBelt.pockets) null else belt.supply(type)?.rows?.size ?: 0
-        val broken = when (index) {
-            0 -> Durability.isBroken(sword)
-            1 -> Durability.isBroken(pistol)
-            else -> false
-        }
+        val weapon = if (index < 2) beltWeapon(snapshot, index, sword, pistol) else null
         val icon = when (index) {
-            0 -> if (broken) "hotbar-saber-broken" else "hotbar-saber"
-            1 -> if (broken) "hotbar-pistol-broken" else "hotbar-pistol"
+            0, 1 -> weapon?.icon
             else -> type?.let(::itemIconKey)
         }
         socket(x,y,size)
@@ -87,12 +113,11 @@ internal class InventoryArt(private val image: (String) -> BufferedImage?) {
             Ui.roundedRect(left - 3f, top, width + 6f, Ui.textHeight(font), 0.12f, 0.05f, 0.02f, 0.85f, 3f)
             Ui.text(label, left, top - 1f, font, 1f, 0.91f, 0.68f)
         }
-        if (index < 2) {
-            val durability = if (index == 0) sword else pistol
-            if (compact) DurabilityHud.drawFrame(x + inset, y + inset, size - 2 * inset, durability, type, 2f)
-            else if (durability < 100) {
-                val color = DurabilityHud.color(durability)
-                Ui.rect(x + inset, y + size - inset - 3f, (size - 2 * inset) * durability / 100f, 3f,
+        if (index < 2 && weapon != null) {
+            if (compact) DurabilityHud.drawFrame(x + inset, y + inset, size - 2 * inset, weapon.durability, weapon.type, 2f)
+            else if (weapon.durability < 100) {
+                val color = DurabilityHud.color(weapon.durability)
+                Ui.rect(x + inset, y + size - inset - 3f, (size - 2 * inset) * weapon.durability / 100f, 3f,
                     color[0], color[1], color[2], 1f)
             }
         }

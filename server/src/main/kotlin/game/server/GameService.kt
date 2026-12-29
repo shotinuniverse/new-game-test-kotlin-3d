@@ -165,9 +165,7 @@ class GameService(private val world: GameWorld) {
                 is ClientCommand.Use -> outcome(request.playerId, world.use(request.playerId, request.invId))
                 is ClientCommand.Sell -> outcome(request.playerId, world.sell(request.playerId, request.invId))
                 is ClientCommand.Drop -> outcome(request.playerId, world.drop(request.playerId, request.invId))
-                is ClientCommand.Repair -> outcome(
-                    request.playerId, world.repair(request.playerId, request.invId, request.weapon),
-                )
+                is ClientCommand.Repair -> outcome(request.playerId, world.repair(request.playerId, request.invId))
                 is ClientCommand.Leave -> {
                     if (!world.leave(request.playerId)) {
                         return@locked Handled.Raw(Reply.Text(HttpStatus.BAD_REQUEST, "Unknown player"))

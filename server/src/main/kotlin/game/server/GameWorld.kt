@@ -514,8 +514,8 @@ class GameWorld(
 
     fun drop(playerId: Long, invId: Long): Outcome = locked { inventory.drop(playerId, invId) }
 
-    fun repair(playerId: Long, invId: Long? = null, weapon: Weapon? = null): Outcome =
-        locked { trade.repair(playerId, invId, weapon) }
+    fun repair(playerId: Long, invId: Long): Outcome =
+        locked { trade.repair(playerId, invId) }
 
     fun leave(playerId: Long): Boolean = locked { sessions.leave(playerId) }
 

@@ -43,6 +43,10 @@ object GameItems {
 
     fun isMeleeWeapon(type: String): Boolean = type in MELEE_TYPES
     fun isWeapon(type: String): Boolean = isMeleeWeapon(type) || type == PISTOL
+    fun wearSlotOf(type: String): WearSlot? = when (type) {
+        VEST -> WearSlot.CHEST
+        else -> null
+    }
 
     fun statsOf(type: String, durability: Int): Stats = statsOf(type)
 

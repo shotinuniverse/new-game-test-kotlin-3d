@@ -277,9 +277,10 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         val armor = buyItem(1)
         val sword = buyItem(2)
         world.locked { world.setGearDurabilityForTest(id, sword = 60) }
+        val equippedSword = world.refresh(id)!!.equipment!!.meleeId!!
         for (command in listOf(
             GameProtocol.useRequest(id, potion), GameProtocol.sellRequest(id, armor),
-            GameProtocol.dropRequest(id, sword), GameProtocol.repairGearRequest(id, Weapon.SWORD),
+            GameProtocol.dropRequest(id, sword), GameProtocol.repairRequest(id, equippedSword),
         )) {
             val release = CountDownLatch(1)
             blockPlayerSave = release

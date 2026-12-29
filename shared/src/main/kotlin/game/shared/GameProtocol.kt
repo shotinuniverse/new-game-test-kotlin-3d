@@ -89,9 +89,6 @@ object GameProtocol {
 
     fun repairRequest(playerId: Long, invId: Long): String = "REPAIR $playerId $invId"
 
-    fun repairGearRequest(playerId: Long, weapon: Weapon): String =
-        "REPAIR $playerId ${weapon.name}"
-
     fun equipRequest(id: Long, weapon: Weapon) = "EQUIP $id ${weapon.name}"
     fun equipItemRequest(playerId: Long, invId: Long): String = "EQUIP_ITEM $playerId $invId"
     fun reloadRequest(id: Long) = "RELOAD $id"

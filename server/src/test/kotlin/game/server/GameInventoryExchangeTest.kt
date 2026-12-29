@@ -275,7 +275,8 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
         assertEquals(4, joined.players.single { it.id == me }.pistolDurability)
 
         enterShop(me)
-        val sword = snapshot(exchange(GameProtocol.repairGearRequest(me, Weapon.SWORD)))
+        val meleeInvId = joined.equipment!!.meleeId!!
+        val sword = snapshot(exchange(GameProtocol.repairRequest(me, meleeInvId)))
         assertEquals(Durability.MAX, sword.players.single { it.id == me }.swordDurability)
         assertEquals(262, sword.players.single { it.id == me }.gold)
 
@@ -284,9 +285,10 @@ class GameInventoryExchangeTest : GameExchangeFixture() {
         val shot = snapshot(exchange("FIRE $me 0"))
         assertEquals(2, shot.players.single { it.id == me }.pistolDurability)
         assertTrue(shot.projectiles.isNotEmpty())
-        val pistol = snapshot(exchange(GameProtocol.repairGearRequest(me, Weapon.PISTOL)))
+        val pistolInvId = shot.equipment!!.pistolId!!
+        val pistol = snapshot(exchange(GameProtocol.repairRequest(me, pistolInvId)))
         assertEquals(Durability.MAX, pistol.players.single { it.id == me }.pistolDurability)
-        assertEquals(203, pistol.players.single { it.id == me }.gold)
+        assertEquals(139, pistol.players.single { it.id == me }.gold)
 
         world.locked { world.setGearDurabilityForTest(me, sword = 0, pistol = 0) }
         refuse("ATTACK $me")

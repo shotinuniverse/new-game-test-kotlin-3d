@@ -64,6 +64,8 @@ internal class EquipmentSystem(
                 player.equipment = player.equipment.copy(meleeId = null)
                 persistence.markEquipment(playerId)
             }
+            player.reloadAt = null
+            player.reloadPistolInvId = null
             player.resetSwordSwing()
             player.weapon = Weapon.HOLSTERED
             player.guardAt = null
@@ -73,7 +75,13 @@ internal class EquipmentSystem(
         val item = inventories[playerId]?.firstOrNull { it.id == invId }
             ?: return Outcome.Refused("Нет такого предмета")
         if (item.id <= 0L) return Outcome.Refused("Предмет ещё не сохранён")
+        val wearSlot = GameItems.wearSlotOf(item.type)
         when {
+            wearSlot != null -> {
+                if (player.equipment.hasInstance(invId)) return Outcome.Refused("Этот предмет уже надет")
+                player.equipment = player.equipment.withSlot(wearSlot, item.id)
+                persistence.markEquipment(playerId)
+            }
             GameItems.isMeleeWeapon(item.type) -> {
                 linkMelee(player, item)
                 switchHand(player, Weapon.SWORD)
@@ -82,7 +90,7 @@ internal class EquipmentSystem(
                 linkPistol(player, item)
                 switchHand(player, Weapon.PISTOL)
             }
-            else -> return Outcome.Refused("Этот предмет нельзя взять в руку")
+            else -> return Outcome.Refused("Этот предмет нельзя экипировать")
         }
         return Outcome.Ok(snapshot(playerId))
     }

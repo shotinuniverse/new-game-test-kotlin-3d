@@ -37,6 +37,7 @@ internal object SnapshotCodec {
         require(snapshot.entities != null && snapshot.entities.none { it == null || it.type == null || it.weapon == null || !finite(it.x, it.y, it.z, it.yaw, it.attackProgress) })
         require(snapshot.shop != null && snapshot.shop.none { it == null || it.type == null || it.name == null })
         require(snapshot.inventory != null && snapshot.inventory.none { it == null })
+        require(snapshot.equippedInventory?.none { it == null } != false)
         require(snapshot.chests != null && snapshot.chests.none { it == null || !finite(it.x, it.y, it.z) })
         require(snapshot.combat != null && snapshot.combat.none { it == null || it.kind == null })
         require(snapshot.projectiles != null && snapshot.projectiles.none {

@@ -18,7 +18,8 @@ internal fun insertFullV21Player(conn: Connection): Long {
             username, password_hash, display_name, gold, xp, level, hp, x, y, z, yaw,
             session_token, session_expires_at, quest_step, quest_count, bell_quest, laboratory,
             wardrobe, pistol_loaded, leg_wound, arm_wound, sword_durability, pistol_durability
-        ) VALUES (?, ?, ?, 180, 140, 2, 77, 3.25, 0.0, -4.5, 0.6, NULL, NULL, 2, 5, 1, 0, ?, FALSE, 0, 0, 73, 61)
+        ) VALUES (?, ?, ?, 180, 140, 2, 77, 3.25, 0.0, -4.5, 0.6, 'legacy-active-session-token',
+            TIMESTAMP '2030-01-02 03:04:05', 2, 5, 1, 0, ?, FALSE, 0, 0, 73, 61)
         """.trimIndent(),
     ).use { ps ->
         ps.setString(1, LEGACY_TEST_USERNAME)

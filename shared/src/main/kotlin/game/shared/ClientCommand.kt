@@ -52,12 +52,8 @@ sealed class ClientCommand {
     data class Sell(override val playerId: Long, val invId: Long) : OfPlayer()
     /** Выбросить предмет без возврата золота. */
     data class Drop(override val playerId: Long, val invId: Long) : OfPlayer()
-    /** Починить оружие у мастера: конкретный предмет инвентаря или собственное оружие героя. */
-    data class Repair(
-        override val playerId: Long,
-        val invId: Long? = null,
-        val weapon: Weapon? = null,
-    ) : OfPlayer()
+    /** Починить конкретный экземпляр оружия у мастера. */
+    data class Repair(override val playerId: Long, val invId: Long) : OfPlayer()
     data class Attack(override val playerId: Long, val targetId: Long? = null) : OfPlayer()
     data class Equip(override val playerId: Long, val weapon: Weapon) : OfPlayer()
     /** Взять конкретный экземпляр предмета из рюкзака (invId > 0) или убрать оружие ближнего боя (invId = 0). */

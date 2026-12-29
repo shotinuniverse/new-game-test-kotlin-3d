@@ -35,10 +35,52 @@ class LegacyV21UpgradeEndToEndTest {
         val url = "jdbc:h2:mem:legacy_v21_e2e_${System.nanoTime()};MODE=MySQL;DB_CLOSE_DELAY=-1"
         Flyway.configure().dataSource(url, "sa", "").locations("classpath:db/migration").target("21").load().migrate()
         val playerId = DriverManager.getConnection(url, "sa", "").use(::insertFullV21Player)
+        val (armorInvId, spareSwordInvId, _) = DriverManager.getConnection(url, "sa", "").use { conn ->
+            fun itemId(type: String): Long = conn.prepareStatement("SELECT id FROM items WHERE type = ?").use { ps ->
+                ps.setString(1, type)
+                ps.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+            }
+            fun addInv(itemType: String, slot: Int, durability: Int): Long =
+                conn.prepareStatement(
+                    "INSERT INTO inventory (player_id, item_id, quantity, slot, durability) VALUES (?, ?, 1, ?, ?)",
+                    java.sql.Statement.RETURN_GENERATED_KEYS,
+                ).use { ps ->
+                    ps.setLong(1, playerId); ps.setLong(2, itemId(itemType))
+                    ps.setInt(3, slot); ps.setInt(4, durability)
+                    ps.executeUpdate()
+                    ps.generatedKeys.use { rs -> rs.next(); rs.getLong(1) }
+                }
+            Triple(addInv("armor", 6, 37), addInv("sword", 4, 55), addInv("potion", 8, 100))
+        }
         Flyway.configure().dataSource(url, "sa", "").locations("classpath:db/migration").load().migrate()
 
         val ds = DriverManagerDataSource(url, "sa", "")
         val jt = JdbcTemplate(ds)
+        assertEquals("legacy-active-session-token",
+            jt.queryForObject("SELECT session_token FROM player_session WHERE player_id = ?", String::class.java, playerId))
+        assertNotNull(jt.queryForObject("SELECT session_expires_at FROM player_session WHERE player_id = ?", java.sql.Timestamp::class.java, playerId))
+        assertEquals(5, jt.queryForObject("SELECT COUNT(*) FROM inventory WHERE player_id = ?", Int::class.java, playerId))
+        assertEquals(55, jt.queryForObject("SELECT durability FROM inventory WHERE id = ?", Int::class.java, spareSwordInvId))
+        assertEquals(37, jt.queryForObject("SELECT durability FROM inventory WHERE id = ?", Int::class.java, armorInvId))
+        assertEquals("leather_vest", jt.queryForObject(
+            "SELECT i.type FROM inventory v JOIN items i ON i.id = v.item_id WHERE v.id = ?", String::class.java, armorInvId,
+        ))
+        assertEquals(2, jt.queryForObject(
+            "SELECT COUNT(*) FROM inventory v JOIN items i ON i.id = v.item_id WHERE v.player_id = ? AND i.type = 'sword'",
+            Int::class.java, playerId,
+        ))
+        val presetColumns = listOf(
+            "head_worn", "shoulders_worn", "padding_worn", "chest_worn", "wrists_worn",
+            "hands_worn", "legs_worn", "shins_worn", "feet_worn",
+        )
+        val expectedPreset = Wardrobe(LEGACY_ARMOR_SELECTOR_MASK and 3.inv())
+        for ((outfitName, outfit) in listOf("DAILY" to Outfit.DAILY, "STEALTH" to Outfit.STEALTH)) {
+            presetColumns.forEachIndexed { idx, col ->
+                assertEquals(expectedPreset.select(outfit).wearing(WearSlot.entries[idx]),
+                    jt.queryForObject("SELECT $col FROM player_outfit_preset WHERE player_id = ? AND outfit = '$outfitName'", Boolean::class.java, playerId),
+                    "$outfitName $col")
+            }
+        }
         assertEquals(6, jt.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE LOWER(table_name) = 'players'", Int::class.java))
         assertEquals(11, jt.queryForObject(
             "SELECT COUNT(*) FROM information_schema.columns WHERE LOWER(table_name) = 'player_equipment' AND LOWER(column_name) <> 'player_id'", Int::class.java,
