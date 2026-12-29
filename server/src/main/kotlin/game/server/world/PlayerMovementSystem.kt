@@ -3,6 +3,9 @@ package game.server.world
 import game.server.GameClock
 import game.server.world.entities.SimPlayer
 import game.shared.CombatRules
+import game.shared.CityMovement
+import game.shared.CityTerrain
+import game.shared.SiteProfile
 import game.shared.Durability
 import game.shared.HorseRules
 import game.shared.StaminaRules
@@ -21,8 +24,19 @@ internal class PlayerMovementSystem(
     private val presence: PlayerPresence,
     private val currentClock: () -> GameClock,
     private val snapshot: (Long) -> WorldSnapshot,
+    private val sites: SiteProfile = SiteProfile.LEGACY,
 ) {
     private val clock get() = currentClock()
+    private fun ground(x: Float, z: Float) =
+        if (sites == SiteProfile.CITY) CityTerrain.walkingHeight(x,z) else Terrain.walkingHeight(x,z)
+
+    private fun resolve(
+        x: Float, y: Float, z: Float, nx: Float, ny: Float, nz: Float, dt: Float,
+        budget: WorldCollision.PoseBudget? = null,
+        speed: Float = WorldCollision.MAX_HORIZONTAL_SPEED,
+    ) = if (sites == SiteProfile.CITY)
+        CityMovement.resolvePose(x,y,z,nx,ny,nz,dt,budget,speed)
+    else WorldCollision.resolvePose(x,y,z,nx,ny,nz,dt,budget,speed)
 
     fun move(playerId: Long, forward: Int, strafe: Int, turn: Int): WorldSnapshot? {
         val player = presence.activePlayer(playerId) ?: return null
@@ -36,11 +50,12 @@ internal class PlayerMovementSystem(
         val step = WorldCollision.WALK_SPEED * WoundRules.speedFactor(player.wounds) * dt / length
         val nx = player.x + (sin(yaw) * forward + cos(yaw) * strafe) * step
         val nz = player.z + (-cos(yaw) * forward + sin(yaw) * strafe) * step
-        val grounded = player.y <= Terrain.walkingHeight(player.x, player.z) + 0.02f
+        val grounded = player.y <= ground(player.x, player.z) + 0.02f
         fun walk(x: Float, z: Float): Triple<Float, Float, Float> {
-            val ground = Terrain.walkingHeight(x.coerceIn(-LIMIT, LIMIT), z.coerceIn(-LIMIT, LIMIT))
+            val limit = if (sites == SiteProfile.CITY) CityMovement.LIMIT else LIMIT
+            val ground = ground(x.coerceIn(-limit, limit), z.coerceIn(-limit, limit))
             val y = if (grounded) ground else maxOf(player.y, ground)
-            return WorldCollision.resolvePose(player.x, player.y, player.z, x, y, z, dt)
+            return resolve(player.x, player.y, player.z, x, y, z, dt)
         }
         var next = walk(nx, nz)
         // Slide along a wall only when the diagonal step cannot advance.
@@ -84,7 +99,7 @@ internal class PlayerMovementSystem(
         val fromX = player.x
         val fromZ = player.z
         player.galloping = galloping && mounted
-        val (nx, ny, nz) = WorldCollision.resolvePose(
+        val (nx, ny, nz) = resolve(
             player.x, player.y, player.z, x, y, z, elapsed, player.poseBudget,
             if (mounted) HorseRules.maxHorizontalSpeed(player.galloping)
             else WoundRules.maxHorizontalSpeed(player.wounds),
@@ -132,7 +147,10 @@ internal class PlayerMovementSystem(
         val swingAge = player.lastSwingAt?.let { now - it }
         if (swingAge != null && swingAge < ATTACK_COOLDOWN_NANOS - DODGE_NETWORK_ALLOWANCE_NANOS) return snapshot(playerId)
         if (now + DODGE_NETWORK_ALLOWANCE_NANOS < player.dodgeReadyAt) return snapshot(playerId)
-        if (!WorldCollision.grounded(player.x, player.y, player.z, DODGE_GROUND_TOLERANCE)) return snapshot(playerId)
+        val grounded = if (sites == SiteProfile.CITY)
+            CityMovement.grounded(player.x,player.y,player.z,DODGE_GROUND_TOLERANCE)
+        else WorldCollision.grounded(player.x, player.y, player.z, DODGE_GROUND_TOLERANCE)
+        if (!grounded) return snapshot(playerId)
         if (!StaminaRules.canDodge(player.stamina, player.exhausted)) return snapshot(playerId)
 
         val back = if (forward == 0 && strafe == 0) -1 else forward

@@ -56,7 +56,7 @@ class GameProtocolHorseTest {
         assertTrue(back.galloping)
         assertEquals(0L, parsed.players.first { it.id == 2L }.ridingHorseId)
         assertEquals(listOf(savior, ridden), parsed.horses)
-        assertEquals(11, GameProtocol.VERSION)
+        assertEquals(12, GameProtocol.VERSION)
     }
 
     @Test

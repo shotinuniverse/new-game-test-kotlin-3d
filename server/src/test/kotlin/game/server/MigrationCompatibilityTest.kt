@@ -35,6 +35,7 @@ class MigrationCompatibilityTest {
             "V19__weapon_durability.sql",
             "V20__player_attributes_and_skills.sql",
             "V21__session_expiry.sql",
+            "V22__city_position.sql",
         )) {
             assertSameBytes("db/migration/$name", "db/postgresql/$name")
         }
@@ -61,7 +62,7 @@ class MigrationCompatibilityTest {
             flyway(url, "classpath:db/migration", null).migrate()
             val after = checksums(url)
             assertEquals(applied, after.take(6))
-            assertEquals((7..21).map { it.toString() }, after.drop(6).map { it.first })
+            assertEquals((7..22).map { it.toString() }, after.drop(6).map { it.first })
             DriverManager.getConnection(url, "sa", "").use { conn ->
                 conn.createStatement().executeQuery("SELECT request_key FROM purchase_requests").close()
                 conn.createStatement().executeQuery("SELECT session_token, session_expires_at, learned_skills, quest_step, quest_count, laboratory, bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
@@ -80,7 +81,7 @@ class MigrationCompatibilityTest {
                 flyway(h2Url, "classpath:db/migration", "1").migrate()
                 assertEquals(checksums(h2Url).single(), checksums(postgresUrl).single())
                 flyway(postgresUrl, "classpath:db/postgresql", null).migrate()
-                assertEquals((1..21).map { it.toString() }, checksums(postgresUrl).map { it.first })
+                assertEquals((1..22).map { it.toString() }, checksums(postgresUrl).map { it.first })
                 DriverManager.getConnection(postgresUrl, "sa", "").use { conn ->
                     conn.createStatement().executeQuery("SELECT bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
                     conn.createStatement().executeQuery("SELECT durability FROM inventory").close()

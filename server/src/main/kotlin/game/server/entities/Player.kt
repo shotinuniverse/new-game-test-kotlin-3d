@@ -56,4 +56,8 @@ data class Player(
     @Column(name = "arm_bleed_rate", nullable = false) val armBleedRate: Float = 0f,
     @Column(name = "sword_durability", nullable = false) val swordDurability: Int = Durability.MAX,
     @Column(name = "pistol_durability", nullable = false) val pistolDurability: Int = Durability.MAX,
+    @Column(name = "city_x") val cityX: Float? = null,
+    @Column(name = "city_y") val cityY: Float? = null,
+    @Column(name = "city_z") val cityZ: Float? = null,
+    @Column(name = "city_yaw") val cityYaw: Float? = null,
 )

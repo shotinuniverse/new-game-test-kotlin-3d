@@ -80,7 +80,7 @@ internal object WorldSnapshotFactory {
         entities = creeps.map { creep ->
             EntitySnapshot(
                 id = creep.slot.id,
-                x = creep.x, y = Terrain.walkingHeight(creep.x, creep.z), z = creep.z, yaw = creep.yaw,
+                x = creep.x, y = creep.ground(), z = creep.z, yaw = creep.yaw,
                 type = if (creep.bandit) Flintlock.BANDIT_TYPE else WorldRules.CREEP_TYPE,
                 hp = creep.hp, maxHp = creep.maxHp,
                 isDead = creep.isDead,
@@ -90,7 +90,7 @@ internal object WorldSnapshotFactory {
                     (1f - (creep.strikeAt!! - now) / CombatRules.WINDUP_NANOS.toFloat()).coerceIn(0f, 1f) else -1f,
             )
         } + watch.map { guard ->
-            EntitySnapshot(guard.id,guard.x,Terrain.walkingHeight(guard.x,guard.z),guard.z,
+            EntitySnapshot(guard.id,guard.x,guard.ground(),guard.z,
                 guard.yaw,WorldRules.CITY_GUARD_TYPE,guard.warnings,3,
                 windup = guard.target == selfId,
                 weapon = if (guard.warnings >= 3) Weapon.SWORD else Weapon.HOLSTERED,

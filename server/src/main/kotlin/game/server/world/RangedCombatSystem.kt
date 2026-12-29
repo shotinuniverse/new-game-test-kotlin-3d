@@ -21,6 +21,7 @@ import game.shared.StanceRules
 import game.shared.Weapon
 import game.shared.WorldSnapshot
 import game.shared.WoundRules
+import game.shared.SiteProfile
 
 internal class RangedCombatSystem(
     private val progressSystem: PlayerProgressSystem,
@@ -39,6 +40,7 @@ internal class RangedCombatSystem(
     private val bullets: MutableList<FlyingShot>,
     private val snapshot: (Long) -> WorldSnapshot,
     private val persistence: WorldPersistence,
+    private val sites: SiteProfile = SiteProfile.LEGACY,
 ) {
     private val clock get() = currentClock()
 
@@ -117,7 +119,7 @@ internal class RangedCombatSystem(
     ) {
         val muzzle = Flintlock.muzzle(feet)
         townResidents.shot(muzzle, clock.nanoTime())
-        bullets += FlyingShot(Flintlock.fire(muzzle, yaw, pitch, spread), shooter, stance, damageFactor)
+        bullets += FlyingShot(Flintlock.fire(muzzle, yaw, pitch, spread, cityWorld = sites == SiteProfile.CITY), shooter, stance, damageFactor)
         for (observer in players.values) {
             if (observer.feet().distanceSquared(muzzle) < 28f * 28f)
                 events.record(observer, CombatKind.SHOT, 0, muzzle.x, muzzle.y, muzzle.z)

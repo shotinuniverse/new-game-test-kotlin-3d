@@ -16,6 +16,11 @@ interface PlayerRepository : JpaRepository<Player, Long> {
     @Query("update Player p set p.x = :x, p.y = :y, p.z = :z, p.yaw = :yaw where p.id = :id")
     fun savePosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int
 
+    @Transactional
+    @Modifying
+    @Query("update Player p set p.cityX = :x, p.cityY = :y, p.cityZ = :z, p.cityYaw = :yaw where p.id = :id")
+    fun saveCityPosition(id: Long, x: Float, y: Float, z: Float, yaw: Float): Int
+
     // Логин нечувствителен к регистру: «Bob» и «bob» — один аккаунт
     fun findByUsernameIgnoreCase(username: String): Player?
     fun existsByUsernameIgnoreCase(username: String): Boolean

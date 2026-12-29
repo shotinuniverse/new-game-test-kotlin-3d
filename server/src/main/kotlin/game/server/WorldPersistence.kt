@@ -19,6 +19,7 @@ import game.server.repositories.WorldObjectRepository
 import game.shared.CharacterProgress
 import game.server.entities.withProgress
 import game.shared.Durability
+import game.shared.SiteProfile
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.ZonedDateTime
 
@@ -33,6 +34,7 @@ internal class WorldPersistence(
     private val purchaseRepo: PurchaseRequestRepository,
     private val objectRepo: WorldObjectRepository,
     private val transactions: TransactionTemplate?,
+    private val sites: SiteProfile = SiteProfile.LEGACY,
 ) {
     private val persistOwnerLocks = Array(256) { Any() }
     private val signal = Object()
@@ -445,7 +447,10 @@ internal class WorldPersistence(
                 check(job.chestOwner != row.id) { "Missing player for chest reward owner ${row.id}" }
                 continue
             }
-            playerRepo.save(dbPlayer.withProgress(row.characterProgress).copy(
+            val positioned = if (sites == SiteProfile.CITY)
+                dbPlayer.copy(cityX = row.x, cityY = row.y, cityZ = row.z, cityYaw = row.yaw)
+            else dbPlayer.copy(x = row.x, y = row.y, z = row.z, yaw = row.yaw)
+            playerRepo.save(positioned.withProgress(row.characterProgress).copy(
                 gold = row.gold,
                 xp = row.xp,
                 pistolLoaded = row.pistolLoaded,
@@ -464,14 +469,11 @@ internal class WorldPersistence(
                 laboratory = row.laboratory,
                 level = row.level,
                 hp = row.hp,
-                x = row.x,
-                y = row.y,
-                z = row.z,
-                yaw = row.yaw,
             ))
         }
         for (row in job.positions) {
-            playerRepo.savePosition(row.id, row.x, row.y, row.z, row.yaw)
+            if (sites == SiteProfile.CITY) playerRepo.saveCityPosition(row.id,row.x,row.y,row.z,row.yaw)
+            else playerRepo.savePosition(row.id, row.x, row.y, row.z, row.yaw)
         }
         for (insert in job.inserts) {
             val saved = inventoryRepo.save(Inventory(

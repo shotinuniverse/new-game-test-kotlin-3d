@@ -44,8 +44,8 @@ object Flintlock {
     const val WET_MISFIRE_BONUS = 0.15f
     const val MAX_MISFIRE_CHANCE = 0.35f
 
-    fun bladeClear(attacker: ShotPoint, target: ShotPoint) =
-        clearLine(muzzle(attacker), target.copy(y = target.y + 1.05f))
+    fun bladeClear(attacker: ShotPoint, target: ShotPoint, cityWorld: Boolean = false) =
+        clearLine(muzzle(attacker), target.copy(y = target.y + 1.05f), cityWorld)
 
     // Тело не должно перекрывать ствол ближайшего дерева, иначе разбойник застревает в коллизии.
     val bandit = CreepCamp.Spawn(1005L, -23f, -5.8f)
@@ -78,35 +78,36 @@ object Flintlock {
 
     fun muzzle(feet: ShotPoint) = feet.copy(y = feet.y + MUZZLE_HEIGHT)
 
-    private fun solid(p: ShotPoint): Boolean =
-        p.y < Terrain.height(p.x, p.z) || WorldCollision.nearbyObstacles(p.x, p.z).any {
+    private fun solid(p: ShotPoint, cityWorld: Boolean): Boolean =
+        if (cityWorld) p.y < CityTerrain.height(p.x,p.z) || CityBuildings.blocked(p.x,p.z,0f,p.y)
+        else p.y < Terrain.height(p.x, p.z) || WorldCollision.nearbyObstacles(p.x, p.z).any {
             p.x >= it.minX && p.x <= it.maxX && p.y >= it.minY && p.y <= it.maxY && p.z >= it.minZ && p.z <= it.maxZ
         }
 
-    fun clearLine(from: ShotPoint, to: ShotPoint): Boolean {
+    fun clearLine(from: ShotPoint, to: ShotPoint, cityWorld: Boolean = false): Boolean {
         val steps = kotlin.math.ceil(sqrt(from.distanceSquared(to)) / 0.08f).toInt().coerceAtLeast(1)
         return (1..steps).none { index ->
             val t = index.toFloat() / steps
-            solid(ShotPoint(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, from.z + (to.z - from.z) * t))
+            solid(ShotPoint(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, from.z + (to.z - from.z) * t),cityWorld)
         }
     }
 
     fun pitch(from: ShotPoint, to: ShotPoint) =
         atan2(to.y - from.y, hypot(to.x - from.x, to.z - from.z)).coerceIn(-MAX_PITCH, MAX_PITCH)
 
-    fun fire(origin: ShotPoint, yaw: Float, pitch: Float, spread: Float, random: Random = Random.Default): Projectile {
+    fun fire(origin: ShotPoint, yaw: Float, pitch: Float, spread: Float, random: Random = Random.Default, cityWorld: Boolean = false): Projectile {
         val angle = random.nextFloat() * (2f * kotlin.math.PI.toFloat())
         val radius = sqrt(random.nextFloat()) * spread
         val directionYaw = yaw + cos(angle) * radius
         val directionPitch = (pitch + sin(angle) * radius).coerceIn(-MAX_PITCH, MAX_PITCH)
         val horizontal = cos(directionPitch) * SPEED
         return Projectile(origin, ShotPoint(sin(directionYaw) * horizontal, sin(directionPitch) * SPEED,
-            -cos(directionYaw) * horizontal))
+            -cos(directionYaw) * horizontal), cityWorld)
     }
 
     data class Impact(val point: ShotPoint, val elapsed: Float, val targetId: Long?)
 
-    class Projectile internal constructor(private val origin: ShotPoint, private val velocity: ShotPoint) {
+    class Projectile internal constructor(private val origin: ShotPoint, private val velocity: ShotPoint, private val cityWorld: Boolean = false) {
         private var elapsed = 0f
         private var available = 0f
         private var point = origin
@@ -120,7 +121,7 @@ object Flintlock {
                 available -= STEP
                 elapsed = minOf(elapsed + STEP, MAX_SECONDS)
                 point = at(elapsed)
-                val wall = solid(point)
+                val wall = solid(point,cityWorld)
                 val target = if (wall) null else targets.firstOrNull { it.contains(point) }
                 if (wall || target != null || elapsed == MAX_SECONDS) {
                     finished = true

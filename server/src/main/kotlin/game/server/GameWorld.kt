@@ -62,10 +62,11 @@ class GameWorld(
     private val transactions = transactionTemplate ?: transactionManager?.let { TransactionTemplate(it) }
     private val lock = Any()
 
-    private val state = WorldState()
+    private val sites = WorldProfile.read()
+    private val state = WorldState(sites)
 
     private val persistence = WorldPersistence(
-        lock, state.players, state.chest.location.id, playerRepo, movementLogRepo, inventoryRepo, purchaseRepo, objectRepo, transactions,
+        lock, state.players, state.chest.location.id, playerRepo, movementLogRepo, inventoryRepo, purchaseRepo, objectRepo, transactions, sites,
     )
 
     private val presence = PlayerPresence(
@@ -97,6 +98,7 @@ class GameWorld(
         progressSystem = progressSystem,
         events = events,
         players = state.players,
+        sites = sites,
     )
 
     private val movement = PlayerMovementSystem(
@@ -106,6 +108,7 @@ class GameWorld(
         presence = presence,
         currentClock = { clock },
         snapshot = ::snapshot,
+        sites = sites,
     )
 
     private val inventory = InventorySystem(
@@ -132,6 +135,7 @@ class GameWorld(
         purchaseRepo = purchaseRepo,
         persistence = persistence,
         lock = lock,
+        sites = sites,
     )
 
     private val creepCombat = CreepCombat(
@@ -153,6 +157,7 @@ class GameWorld(
         chest = state.chest,
         snapshot = ::snapshot,
         persistence = persistence,
+        sites = sites,
     )
 
     private val rolls = CombatRolls()
@@ -196,6 +201,7 @@ class GameWorld(
         bullets = state.bullets,
         snapshot = ::snapshot,
         persistence = persistence,
+        sites = sites,
     )
 
     private val watchSystem = WatchSystem(
@@ -232,6 +238,7 @@ class GameWorld(
         accounts = accounts,
         persistence = persistence,
         lock = lock,
+        sites = sites,
     )
 
     private var lastPositionSaveAt: Long? = null
@@ -305,10 +312,12 @@ class GameWorld(
         lastTickAt = now
         state.townResidents.update(now, clock.epochMillis() / 1000.0, dt,
             state.players.values.filter { !it.isDead && presence.sessionIsActive(it,now) && it.weapon != Weapon.HOLSTERED }.map { it.feet() })
-        state.animals.update(dt)
+        if (sites == game.shared.SiteProfile.LEGACY) {
+            state.animals.update(dt)
+        }
+        watchSystem.updateWatch(now,dt)
         ranged.advanceShots(now, dt)
         creepSystem.updateCreeps(now, dt)
-        watchSystem.updateWatch(now,dt)
     }
 
     /** Старые строки лога движения удаляются не чаще раза в час, уже вне замка мира. */
@@ -412,9 +421,18 @@ class GameWorld(
 
     internal fun snapshot(selfId: Long): WorldSnapshot = WorldSnapshotFactory.create(
         selfId, clock.nanoTime(), clock.epochMillis(), state.players, state.creeps, state.watch,
-        state.townResidents.snapshots() + state.animals.snapshots(), state.chest.snapshot(), state.inventories,
+        if (sites == game.shared.SiteProfile.CITY) state.townResidents.snapshots()
+        else state.townResidents.snapshots() + state.animals.snapshots(), state.chest.snapshot(), state.inventories,
         events.combatStream, state.bullets, state.horses.values,
-    )
+    ).let { frame ->
+        if (sites != game.shared.SiteProfile.CITY) frame.copy(siteProfile = sites)
+        else {
+            val observer = state.players[selfId]
+            frame.copy(siteProfile = sites, chests = emptyList(), entities = frame.entities.filter {
+                observer != null && kotlin.math.hypot(it.x-observer.x,it.z-observer.z) <= 180f
+            })
+        }
+    }
 
     fun isJoined(playerId: Long): Boolean = locked { presence.isJoined(playerId) }
 

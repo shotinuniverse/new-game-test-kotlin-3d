@@ -107,5 +107,6 @@ data class WorldSnapshot(
     val worldTimeMillis: Long? = null,
     val horses: List<HorseSnapshot> = emptyList(),
     val combatStream: String? = null,
+    val siteProfile: SiteProfile = SiteProfile.LEGACY,
 )
 
