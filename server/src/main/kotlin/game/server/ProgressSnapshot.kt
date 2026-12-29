@@ -22,9 +22,6 @@ internal data class ProgressSnapshot(
     val bellQuest: Int,
     val laboratory: Int,
     val wardrobe: Int,
-    val pistolLoaded: Boolean,
-    val swordDurability: Int,
-    val pistolDurability: Int,
     val attributes: PlayerAttributes,
     val skills: PlayerSkills,
 ) {
@@ -41,9 +38,7 @@ internal data class ProgressSnapshot(
         if (questStep != previous.questStep || questCount != previous.questCount ||
             bellQuest != previous.bellQuest || laboratory != previous.laboratory
         ) mask = mask or MASK_QUEST
-        if (wardrobe != previous.wardrobe || pistolLoaded != previous.pistolLoaded ||
-            swordDurability != previous.swordDurability || pistolDurability != previous.pistolDurability
-        ) mask = mask or MASK_GEAR
+        if (wardrobe != previous.wardrobe) mask = mask or MASK_WARDROBE
         if (attributes != previous.attributes) mask = mask or MASK_ATTRIBUTES
         if (skills != previous.skills) mask = mask or MASK_SKILLS
         return mask
@@ -55,7 +50,7 @@ internal data class ProgressSnapshot(
         const val MASK_WOUNDS = 1 shl 2
         const val MASK_PROGRESS = 1 shl 3
         const val MASK_QUEST = 1 shl 4
-        const val MASK_GEAR = 1 shl 5
+        const val MASK_WARDROBE = 1 shl 5
         const val MASK_ATTRIBUTES = 1 shl 6
         const val MASK_SKILLS = 1 shl 7
         const val MASK_ALL = 255
@@ -76,9 +71,6 @@ internal data class ProgressSnapshot(
             bellQuest = p.bellQuest,
             laboratory = p.laboratory,
             wardrobe = p.wardrobe.code,
-            pistolLoaded = p.pistolLoaded,
-            swordDurability = game.shared.Durability.clamp(p.swordDurability),
-            pistolDurability = game.shared.Durability.clamp(p.pistolDurability),
             attributes = PlayerAttributes.from(p.progress),
             skills = PlayerSkills.from(p.progress),
         )
@@ -99,9 +91,6 @@ internal data class ProgressSnapshot(
             bellQuest = p.bellQuest,
             laboratory = p.laboratory,
             wardrobe = p.wardrobe,
-            pistolLoaded = p.pistolLoaded,
-            swordDurability = p.swordDurability,
-            pistolDurability = p.pistolDurability,
             attributes = p.attributes,
             skills = p.skills,
         )

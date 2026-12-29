@@ -58,10 +58,10 @@ internal class PlayerSessionSystem(
 
         // Инвентарь игрока из базы; бонусы к характеристикам выводятся из его предметов
         val itemsForSale = catalog.shopItems()
-        val items = inventoryRepo.findByPlayerId(dbPlayer.id).mapNotNull { row ->
-            itemsForSale.find { it.id == row.itemId }?.let {
-                SimItem(row.id, it.id, it.type, Durability.clamp(row.durability), row.loaded ?: true)
-            }
+        val items = inventoryRepo.findByPlayerId(dbPlayer.id).map { row ->
+            val type = row.itemType ?: itemsForSale.firstOrNull { it.id == row.itemId }?.type
+                ?: throw IllegalStateException("Missing item type for inventory row ${row.id} item ${row.itemId}")
+            SimItem(row.id, row.itemId, type, Durability.clamp(row.durability), row.loaded ?: true)
         }.toMutableList()
         return accounts.withCurrentSession(dbPlayer.id, session) { expiresAt ->
             if (expiresAt == null) JoinResult.Unauthorized
@@ -125,6 +125,7 @@ internal class PlayerSessionSystem(
             gold = dbPlayer.gold,
             xp = dbPlayer.xp,
             level = dbPlayer.level,
+            weapon = if (equippedMelee != null) game.shared.Weapon.SWORD else game.shared.Weapon.HOLSTERED,
             isDead = hp == 0,
             respawnTimer = if (hp == 0) Leveling.RESPAWN_SECONDS else 0f,
             diedAt = now,

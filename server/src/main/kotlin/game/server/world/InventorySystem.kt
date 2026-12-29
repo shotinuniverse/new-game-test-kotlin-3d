@@ -37,15 +37,12 @@ internal class InventorySystem(
 
     /** Изнашивается только выбранный клинок в руке; запасные мечи из рюкзака не трогаются. */
     fun wearSword(player: SimPlayer, fixedInvId: Long? = player.equipment.meleeId) {
-        val item = fixedInvId?.let { id -> inventories[player.id].orEmpty().firstOrNull { it.id == id } }
-            ?: equippedMeleeItem(player.id)
-        player.swordDurability = Durability.wear(player.swordDurability, Durability.SWORD_HIT_WEAR)
-        if (item != null) {
-            item.durability = player.swordDurability
-            persistence.markInventoryUpdate(player.id, item)
-        } else {
-            progressSystem.saveProgress(player)
-        }
+        val id = fixedInvId ?: player.equipment.meleeId ?: return
+        val item = inventories[player.id].orEmpty().firstOrNull { it.id == id } ?: return
+        val next = Durability.wear(item.durability, Durability.SWORD_HIT_WEAR)
+        item.durability = next
+        player.swordDurability = next
+        persistence.markInventoryUpdate(player.id, item)
     }
 
     /** Использовать расходник (зелье) и сохранить восстановленное здоровье. */
@@ -103,6 +100,10 @@ internal class InventorySystem(
             if (eq.pistolId == invId) {
                 eq = eq.copy(pistolId = null)
                 if (player.weapon == game.shared.Weapon.PISTOL) player.weapon = game.shared.Weapon.HOLSTERED
+            }
+            if (player.reloadPistolInvId == invId) {
+                player.reloadAt = null
+                player.reloadPistolInvId = null
             }
             if (eq != player.equipment) {
                 player.equipment = eq

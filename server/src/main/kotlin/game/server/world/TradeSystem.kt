@@ -89,34 +89,16 @@ internal class TradeSystem(
                 Weapon.SWORD -> inventory.equippedMeleeItem(playerId)
                 Weapon.PISTOL -> inventory.equippedPistolItem(playerId)
                 Weapon.HOLSTERED -> null
-            }
-            if (equipped != null) {
-                if (equipped.durability >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")
-                val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
-                val cost = Durability.repairCost(equipped.durability, basePrice)
-                if (player.gold < cost) return Outcome.Refused("Не хватает золота")
-                player.gold -= cost
-                equipped.durability = Durability.MAX
-                if (weapon == Weapon.SWORD) player.swordDurability = Durability.MAX else player.pistolDurability = Durability.MAX
-                persistence.markInventoryUpdate(playerId, equipped)
-                progressSystem.saveProgress(player)
-                return Outcome.Ok(snapshot(playerId))
-            }
-            val current = when (weapon) {
-                Weapon.SWORD -> player.swordDurability
-                Weapon.PISTOL -> player.pistolDurability
-                Weapon.HOLSTERED -> return Outcome.Refused("Неизвестное оружие")
-            }
-            if (current >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")
+            } ?: return Outcome.Refused("Это оружие сейчас не надето — ремонтировать нечего")
+            if (equipped.durability >= Durability.MAX) return Outcome.Refused("Оружие уже исправно")
             val basePrice = if (weapon == Weapon.SWORD) Durability.BASE_SWORD_PRICE else Durability.BASE_PISTOL_PRICE
-            val cost = Durability.repairCost(current, basePrice)
+            val cost = Durability.repairCost(equipped.durability, basePrice)
+            if (cost <= 0) return Outcome.Refused("Ремонт недоступен")
             if (player.gold < cost) return Outcome.Refused("Не хватает золота")
             player.gold -= cost
-            when (weapon) {
-                Weapon.SWORD -> player.swordDurability = Durability.MAX
-                Weapon.PISTOL -> player.pistolDurability = Durability.MAX
-                Weapon.HOLSTERED -> Unit
-            }
+            equipped.durability = Durability.MAX
+            if (weapon == Weapon.SWORD) player.swordDurability = Durability.MAX else player.pistolDurability = Durability.MAX
+            persistence.markInventoryUpdate(playerId, equipped)
             progressSystem.saveProgress(player)
             return Outcome.Ok(snapshot(playerId))
         }

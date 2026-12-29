@@ -48,10 +48,10 @@ class ComponentWriteSeparationTest {
         world.setPose(session.id, 3.4f, 0f, 4.3f, 0f, null)
         world.dress(session.id, Wardrobe().toggle(WearSlot.HEAD))
         world.flushPersistence()
-        val row = jdbc.queryForMap("SELECT pos.x, pos.z, pe.wardrobe FROM player_position pos JOIN player_equipment pe ON pe.player_id = pos.player_id WHERE pos.player_id = ?", session.id)
+        val row = jdbc.queryForMap("SELECT pos.x, pos.z, pop.head_worn FROM player_position pos JOIN player_outfit_preset pop ON pop.player_id = pos.player_id AND pop.outfit = 'DAILY' WHERE pos.player_id = ?", session.id)
         assertEquals(3f, (row["X"] as Number).toFloat(), 0.001f)
         assertEquals(4f, (row["Z"] as Number).toFloat(), 0.001f)
-        assertEquals(Wardrobe().toggle(WearSlot.HEAD).code, (row["WARDROBE"] as Number).toInt())
+        assertEquals(false, row["HEAD_WORN"])
         val memoryX = world.refresh(session.id)!!.players.single { it.id == session.id }.x
         world.locked { world.leave(session.id) }
         world.flushPersistence()

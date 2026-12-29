@@ -35,7 +35,7 @@ interface PlayerRepository {
     ): Int
     fun updateProgressValues(id: Long, xp: Int, level: Int): Int
     fun updateQuestState(id: Long, questStep: Int, questCount: Int, bellQuest: Int, laboratory: Int): Int
-    fun updateGear(id: Long, wardrobe: Int, pistolLoaded: Boolean, swordDurability: Int, pistolDurability: Int): Int
+    fun saveOutfitPresets(playerId: Long, wardrobeCode: Int): Int
     fun saveEquipment(playerId: Long, equipment: game.shared.PlayerEquipment): Int
     fun updateAttributes(id: Long, attributes: game.server.entities.PlayerAttributes): Int
     fun updateSkills(id: Long, skills: game.server.entities.PlayerSkills): Int

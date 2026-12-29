@@ -37,6 +37,7 @@ internal class MeleeCombatSystem(
     private val watch: List<WatchGuard>,
     private val snapshot: (Long) -> WorldSnapshot,
     private val weaponDefFor: (SimPlayer) -> WeaponDefinition = { WeaponCatalog.DEFAULT_WEAPONS.first() },
+    private val hasEquippedMelee: (SimPlayer) -> Boolean = { true },
 ) {
     private val clock get() = currentClock()
 
@@ -146,7 +147,7 @@ internal class MeleeCombatSystem(
             val fixedDef = player.swingWeaponDef ?: weaponDefFor(player)
             val fixedInvId = player.swingWeaponInvId
             player.cancelSwordSwing()
-            if (player.isDead || player.weapon != Weapon.SWORD || player.dodging(now) || player.blocking(now) ||
+            if (player.isDead || player.weapon != Weapon.SWORD || !hasEquippedMelee(player) || player.dodging(now) || player.blocking(now) ||
                 player.swingSerial != serial || player.lastHitSwingSerial == serial) continue
             if (fixedInvId != null && player.equipment.meleeId != fixedInvId) continue
             if (player.lastAttackAt?.let { now - it < ATTACK_COOLDOWN_NANOS - CombatRules.NETWORK_ALLOWANCE } == true) continue
@@ -160,7 +161,7 @@ internal class MeleeCombatSystem(
         val now = clock.nanoTime()
         vitals.updateStamina(attacker, now)
         if (attacker.isDead || attacker.ridingHorseId != 0L ||
-            attacker.weapon != Weapon.SWORD || Durability.isBroken(attacker.swordDurability) ||
+            attacker.weapon != Weapon.SWORD || !hasEquippedMelee(attacker) || Durability.isBroken(attacker.swordDurability) ||
             now < attacker.weaponReadyAt ||
             attacker.blocking(now) || attacker.dodging(now)) return false
         watch.filter { it.target == playerId && it.warnings >= 3 }.forEach { it.hostile = true }
@@ -215,7 +216,7 @@ internal class MeleeCombatSystem(
         val now = clock.nanoTime()
         vitals.updateStamina(player, now)
         if (player.isDead || player.ridingHorseId != 0L ||
-            player.respawnCount != respawnCount || player.weapon != Weapon.SWORD ||
+            player.respawnCount != respawnCount || player.weapon != Weapon.SWORD || !hasEquippedMelee(player) ||
             Durability.isBroken(player.swordDurability) ||
             now < player.weaponReadyAt || player.blocking(now) || player.dodging(now)) return false
         val age = player.lastSwingAt?.let { now - it }

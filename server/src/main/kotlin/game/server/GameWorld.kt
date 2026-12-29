@@ -180,6 +180,7 @@ class GameWorld(
         watch = state.watch,
         snapshot = ::snapshot,
         weaponDefFor = ::currentWeaponDef,
+        hasEquippedMelee = { p -> inventory.equippedMeleeItem(p.id) != null },
     )
 
     private val weaponCatalogRef = weaponCatalog
@@ -256,6 +257,7 @@ class GameWorld(
     fun preloadPersistent() {
         val storedCreeps = if (!state.creepsLoaded) objectRepo.creeps().orEmpty() else emptyList()
         catalog.shopItems()
+        weaponCatalogRef?.all()
         val storedChest = state.chest.open ?: objectRepo.isOpen(state.chest.location.id)
         synchronized(lock) {
             if (!state.creepsLoaded) {
@@ -389,9 +391,16 @@ class GameWorld(
 
     internal fun setGearDurabilityForTest(playerId: Long, sword: Int? = null, pistol: Int? = null) {
         val player = state.players[playerId] ?: return
-        if (sword != null) player.swordDurability = Durability.clamp(sword)
-        if (pistol != null) player.pistolDurability = Durability.clamp(pistol)
-        progressSystem.saveProgress(player)
+        if (sword != null) {
+            val item = inventory.equippedMeleeItem(playerId)
+            player.swordDurability = Durability.clamp(sword)
+            if (item != null) { item.durability = player.swordDurability; persistence.markInventoryUpdate(playerId, item) }
+        }
+        if (pistol != null) {
+            val item = inventory.equippedPistolItem(playerId)
+            player.pistolDurability = Durability.clamp(pistol)
+            if (item != null) { item.durability = player.pistolDurability; persistence.markInventoryUpdate(playerId, item) }
+        }
     }
 
     internal fun setItemDurabilityForTest(playerId: Long, invId: Long, durability: Int) {
@@ -422,8 +431,10 @@ class GameWorld(
     fun awaitPersistence(playerId: Long? = null) = persistence.await(playerId)
     fun flushPersistence() = persistence.flushPersistence()
 
+    internal fun pendingDirtyProgressCountForTest(): Int = persistence.pendingDirtyProgressCountForTest()
+
     private fun currentWeaponDef(player: game.server.world.entities.SimPlayer): game.shared.WeaponDefinition {
-        val defs = weaponCatalogRef?.all() ?: game.server.world.WeaponCatalog.DEFAULT_WEAPONS
+        val defs = weaponCatalogRef?.peek() ?: game.server.world.WeaponCatalog.DEFAULT_WEAPONS
         return defs.firstOrNull { it.kind == player.meleeType } ?: defs.first { it.kind == "sword" }
     }
 
@@ -431,7 +442,7 @@ class GameWorld(
         selfId, clock.nanoTime(), clock.epochMillis(), state.players, state.creeps, state.watch,
         state.townResidents.snapshots() + state.animals.snapshots(), state.chest.snapshot(), state.inventories,
         events.combatStream, state.bullets, state.horses.values,
-        weapons = weaponCatalogRef?.all() ?: game.server.world.WeaponCatalog.DEFAULT_WEAPONS,
+        weapons = weaponCatalogRef?.peek() ?: game.server.world.WeaponCatalog.DEFAULT_WEAPONS,
         weaponsVersion = weaponCatalogRef?.version ?: game.server.world.WeaponCatalog.CATALOG_VERSION,
     )
 
@@ -473,9 +484,15 @@ class GameWorld(
 
     fun swordLink(playerId: Long, respawnCount: Int): Boolean = locked { melee.swordLink(playerId, respawnCount) }
 
-    fun equip(id: Long, weapon: Weapon): Outcome = locked { ranged.equip(id, weapon) }
+    fun equip(id: Long, weapon: Weapon): Outcome {
+        weaponCatalogRef?.all()
+        return locked { equipmentSystem.equipHand(id, weapon) }
+    }
 
-    fun equipItem(id: Long, invId: Long): Outcome = locked { equipmentSystem.equipItem(id, invId) }
+    fun equipItem(id: Long, invId: Long): Outcome {
+        weaponCatalogRef?.all()
+        return locked { equipmentSystem.equipItem(id, invId) }
+    }
 
     fun reload(id: Long): Outcome = locked { ranged.reload(id) }
 

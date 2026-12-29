@@ -16,6 +16,9 @@ class WeaponCatalog(private val jdbc: JdbcTemplate) {
         cached ?: load().also { cached = it }
     }
 
+    /** Уже загруженный список без обращения к БД — безопасно вызывать под замком мира. */
+    fun peek(): List<WeaponDefinition>? = cached
+
     fun byItemId(itemId: Long): WeaponDefinition? = all().firstOrNull { it.itemId == itemId }
 
     fun byKind(kind: String): WeaponDefinition = all().firstOrNull { it.kind == kind }

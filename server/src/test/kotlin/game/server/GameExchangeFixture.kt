@@ -216,6 +216,27 @@ abstract class GameExchangeFixture {
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
 
     // Мир без базы: репозиторий хранит игроков в карте, записи о движении никуда не уходят
+    private val provisionedPersonalGear = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
+    /** Зеркалит контракт реальной БД: у каждого игрока есть личные строки в inventory и ссылки в player_equipment. */
+    private fun withPersonalGear(row: Player): Player {
+        if (row.id == 0L) return row
+        if (!provisionedPersonalGear.add(row.id)) return dbPlayers[row.id] ?: row
+        val swordInvId = nextInvId.incrementAndGet()
+        val pistolInvId = nextInvId.incrementAndGet()
+        dbInventory[swordInvId] = Inventory(id = swordInvId, playerId = row.id, itemId = 2, durability = Durability.clamp(row.swordDurability))
+        dbInventory[pistolInvId] = Inventory(id = pistolInvId, playerId = row.id, itemId = 8, durability = Durability.clamp(row.pistolDurability), loaded = row.pistolLoaded)
+        val updated = row.copy(equipment = game.shared.PlayerEquipment(meleeId = swordInvId, pistolId = pistolInvId))
+        dbPlayers[row.id] = updated
+        return updated
+    }
+
+    /** Видимый рюкзак: строки inventory, не занимающие слоты player_equipment. */
+    protected fun bagInventoryOf(playerId: Long? = null): List<Inventory> {
+        val equippedIds = dbPlayers.values.flatMap { listOfNotNull(it.equipment.meleeId, it.equipment.pistolId) }.toSet()
+        return dbInventory.values.filter { it.id !in equippedIds && (playerId == null || it.playerId == playerId) }
+    }
+
     protected fun playerRepo(): PlayerRepository {
         val writeHook: (Long) -> Unit = { id ->
             if (failPlayerSave) error("db down")
@@ -235,7 +256,7 @@ abstract class GameExchangeFixture {
                 }
                 val saved = if (player.id == 0L) player.copy(id = nextPlayerId.incrementAndGet()) else player
                 dbPlayers[saved.id] = saved
-                saved
+                withPersonalGear(saved)
             }
             "savePosition" -> {
                 val id = args!![0] as Long
@@ -283,15 +304,10 @@ abstract class GameExchangeFixture {
                     ); 1
                 }
             }
-            "updateGear" -> {
+            "saveOutfitPresets" -> {
                 val id = args!![0] as Long
                 writeHook(id)
-                dbPlayers.getValue(id).let { row ->
-                    dbPlayers[id] = row.copy(
-                        wardrobe = args[1] as Int, pistolLoaded = args[2] as Boolean,
-                        swordDurability = args[3] as Int, pistolDurability = args[4] as Int,
-                    ); 1
-                }
+                dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(wardrobe = (args[1] as Int)); 1 }
             }
             "updateAttributes" -> {
                 val id = args!![0] as Long
@@ -308,7 +324,7 @@ abstract class GameExchangeFixture {
                 writeHook(id)
                 dbPlayers.getValue(id).let { dbPlayers[id] = it.copy(skills = args[1] as game.server.entities.PlayerSkills); 1 }
             }
-            "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long])
+            "findById" -> java.util.Optional.ofNullable(dbPlayers[args!![0] as Long]?.let(::withPersonalGear))
             "findSessionState" -> dbPlayers[args!![0] as Long]?.let(::playerSessionState)
             "findSessionByToken" -> dbPlayers.values.firstOrNull { it.sessionToken == args!![0] }?.let(::playerSessionState)
             "saveSession" -> {
@@ -320,10 +336,10 @@ abstract class GameExchangeFixture {
                 )
                 1
             }
-            "findBySessionToken" -> dbPlayers.values.find { it.sessionToken == args!![0] }
+            "findBySessionToken" -> dbPlayers.values.find { it.sessionToken == args!![0] }?.let(::withPersonalGear)
             "findByUsernameIgnoreCase" -> dbPlayers.values.find {
                 it.username.equals(args!![0] as String, ignoreCase = true)
-            }
+            }?.let(::withPersonalGear)
             "existsByUsernameIgnoreCase" -> dbPlayers.values.any {
                 it.username.equals(args!![0] as String, ignoreCase = true)
             }
@@ -354,6 +370,10 @@ abstract class GameExchangeFixture {
                 Item(id = 5, name = "Наставление о строении замков", type = "book_locks", price = 60),
                 Item(id = 6, name = "Пуля для пистолета", type = GameItems.PISTOL_AMMO, price = 5),
                 Item(id = 7, name = "Бинт", type = GameItems.BANDAGE, price = 20),
+                Item(id = 8, name = "Кремнёвый пистолет", type = GameItems.PISTOL, price = 250),
+                Item(id = 10, name = "Кухонный нож Н2", type = GameItems.KNIFE, price = 40),
+                Item(id = 11, name = "Одноручный топор Т1", type = GameItems.AXE, price = 90),
+                Item(id = 12, name = "Кинжал К3", type = GameItems.DAGGER, price = 120),
             )
             else -> error("$method is not stubbed: ${args?.contentToString()}")
         }

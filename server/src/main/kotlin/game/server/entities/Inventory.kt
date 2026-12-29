@@ -12,4 +12,5 @@ data class Inventory(
     val durability: Int = Durability.MAX,
     val loaded: Boolean? = null,
     val obtainedAt: ZonedDateTime = ZonedDateTime.now(),
+    val itemType: String? = null,
 )

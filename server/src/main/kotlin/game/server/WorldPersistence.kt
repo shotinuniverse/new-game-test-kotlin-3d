@@ -64,6 +64,8 @@ internal class WorldPersistence(
 
     fun markEquipment(owner: Long) { dirtyEquipment += owner }
 
+    internal fun pendingDirtyProgressCountForTest(): Int = locked { dirtyProgress.size }
+
     fun markProgress(owner: Long) {
         dirtyProgress += owner
     }
@@ -396,7 +398,9 @@ internal class WorldPersistence(
         val deletes = pendingInventoryDeletes.filter { it.first == owner }
         val updates = pendingInventoryUpdates.values.filter { it.owner == owner }
         val purchases = pendingPurchases.filter { it.id.playerId == owner }
-        if (position != null) {
+        // Снимаем признаки ДО возможного раннего выхода: иначе при нулевой маске или мёртвом игроке они залипают.
+        if (wasDirtyProgress) dirtyProgress.remove(owner)
+        if (checkpointDue && owner in dirtyPositions) {
             dirtyPositions.remove(owner)
             if (dirtyPositions.isEmpty()) positionCheckpointDue = false
         }
@@ -405,7 +409,6 @@ internal class WorldPersistence(
             updates.isEmpty() && purchases.isEmpty() && equipmentPair == null) {
             return null
         }
-        if (wasDirtyProgress) dirtyProgress.remove(owner)
         pendingCreeps.entries.removeAll { it.value.first == owner }
         val leaving = if (departedPlayer != null) {
             departed.removeAll { it.id == owner }
@@ -473,8 +476,8 @@ internal class WorldPersistence(
             if (mask and ProgressSnapshot.MASK_QUEST != 0) {
                 playerRepo.updateQuestState(row.id, s.questStep, s.questCount, s.bellQuest, s.laboratory)
             }
-            if (mask and ProgressSnapshot.MASK_GEAR != 0) {
-                playerRepo.updateGear(row.id, s.wardrobe, s.pistolLoaded, s.swordDurability, s.pistolDurability)
+            if (mask and ProgressSnapshot.MASK_WARDROBE != 0) {
+                playerRepo.saveOutfitPresets(row.id, s.wardrobe)
             }
             if (mask and ProgressSnapshot.MASK_ATTRIBUTES != 0) playerRepo.updateAttributes(row.id, s.attributes)
             if (mask and ProgressSnapshot.MASK_SKILLS != 0) playerRepo.updateSkills(row.id, s.skills)

@@ -37,6 +37,9 @@ class MigrationCompatibilityTest {
             "V21__session_expiry.sql",
             "V22__decompose_players_state.sql",
             "V23__weapons_and_equipment.sql",
+            "V24__weapon_shop_prices.sql",
+            "V25__outfit_presets.sql",
+            "V26__drop_legacy_player_columns.sql",
         )) {
             assertSameBytes("db/migration/$name", "db/postgresql/$name")
         }
@@ -63,13 +66,13 @@ class MigrationCompatibilityTest {
             flyway(url, "classpath:db/migration", null).migrate()
             val after = checksums(url)
             assertEquals(applied, after.take(6))
-            assertEquals((7..23).map { it.toString() }, after.drop(6).map { it.first })
+            assertEquals((7..26).map { it.toString() }, after.drop(6).map { it.first })
             DriverManager.getConnection(url, "sa", "").use { conn ->
                 conn.createStatement().executeQuery("SELECT request_key FROM purchase_requests").close()
-                conn.createStatement().executeQuery("SELECT session_token, session_expires_at, learned_skills, quest_step, quest_count, laboratory, bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
+                conn.createStatement().executeQuery("SELECT session_token, session_expires_at FROM player_session").close()
                 conn.createStatement().executeQuery("SELECT durability FROM inventory").close()
                     conn.createStatement().executeQuery("SELECT item_id, weight_g, can_block, model_key FROM weapons").close()
-                    conn.createStatement().executeQuery("SELECT melee_id, pistol_id, chest_id, wardrobe FROM player_equipment").close()
+                    conn.createStatement().executeQuery("SELECT melee_id, pistol_id, chest_id FROM player_equipment").close()
                 conn.createStatement().executeQuery("SELECT s.session_token, pos.x, w.gold, v.hp, pr.xp, qs.quest_step, r.leg_wound FROM player_session s JOIN player_position pos ON pos.player_id = s.player_id JOIN player_wallet w ON w.player_id = s.player_id JOIN player_vitals v ON v.player_id = s.player_id JOIN player_progress pr ON pr.player_id = s.player_id JOIN player_quest_state qs ON qs.player_id = s.player_id JOIN player_wounds r ON r.player_id = s.player_id").close()
             }
         }
@@ -85,12 +88,12 @@ class MigrationCompatibilityTest {
                 flyway(h2Url, "classpath:db/migration", "1").migrate()
                 assertEquals(checksums(h2Url).single(), checksums(postgresUrl).single())
                 flyway(postgresUrl, "classpath:db/postgresql", null).migrate()
-                assertEquals((1..23).map { it.toString() }, checksums(postgresUrl).map { it.first })
+                assertEquals((1..26).map { it.toString() }, checksums(postgresUrl).map { it.first })
                 DriverManager.getConnection(postgresUrl, "sa", "").use { conn ->
-                    conn.createStatement().executeQuery("SELECT bell_quest, pistol_loaded, leg_wound, arm_wound, leg_bleed, arm_bleed, leg_bleed_rate, arm_bleed_rate, sword_durability, pistol_durability FROM players").close()
+                    conn.createStatement().executeQuery("SELECT bell_quest FROM player_quest_state").close()
                     conn.createStatement().executeQuery("SELECT durability FROM inventory").close()
                     conn.createStatement().executeQuery("SELECT item_id, weight_g, can_block, model_key FROM weapons").close()
-                    conn.createStatement().executeQuery("SELECT melee_id, pistol_id, chest_id, wardrobe FROM player_equipment").close()
+                    conn.createStatement().executeQuery("SELECT melee_id, pistol_id, chest_id FROM player_equipment").close()
                 conn.createStatement().executeQuery("SELECT s.session_token, pos.x, w.gold, v.hp, pr.xp, qs.quest_step, r.leg_wound FROM player_session s JOIN player_position pos ON pos.player_id = s.player_id JOIN player_wallet w ON w.player_id = s.player_id JOIN player_vitals v ON v.player_id = s.player_id JOIN player_progress pr ON pr.player_id = s.player_id JOIN player_quest_state qs ON qs.player_id = s.player_id JOIN player_wounds r ON r.player_id = s.player_id").close()
                     conn.createStatement().executeQuery("SELECT COUNT(*) FROM items").use { rows ->
                         assertTrue(rows.next())

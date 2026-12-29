@@ -23,8 +23,8 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
     private val selectSql = buildString {
         append(
             "SELECT p.id, p.username, p.password_hash, p.display_name, p.email, p.created_at, " +
-                "pe.wardrobe AS wardrobe, COALESCE(pi.loaded, p.pistol_loaded) AS pistol_loaded, " +
-                "COALESCE(mi.durability, p.sword_durability) AS sword_durability, COALESCE(pi.durability, p.pistol_durability) AS pistol_durability, " +
+                "COALESCE(pi.loaded, TRUE) AS pistol_loaded, " +
+                "COALESCE(mi.durability, 100) AS sword_durability, COALESCE(pi.durability, 100) AS pistol_durability, " +
                 "pe.melee_id, pe.pistol_id, pe.head_id, pe.shoulders_id, pe.padding_id, pe.chest_id, pe.wrists_id, pe.hands_id, pe.legs_id, pe.shins_id, pe.feet_id, " +
                 "s.session_token, s.session_expires_at, s.last_login, " +
                 "w.gold, v.hp, pr.xp, pr.level, pr.learned_skills, " +
@@ -34,9 +34,14 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         )
         ATTR_COLS.forEach { append(", a.").append(it) }
         SKILL_COLS.forEach { append(", sk.").append(it) }
+        SLOT_NAMES.forEach { append(", pd.").append(it).append(" AS d_").append(it) }
+        SLOT_NAMES.forEach { append(", ps.").append(it).append(" AS s_").append(it) }
+        append(", pd.is_active AS d_active, ps.is_active AS s_active")
         append(
             " FROM players p" +
                 " JOIN player_equipment pe ON pe.player_id = p.id" +
+                " LEFT JOIN player_outfit_preset pd ON pd.player_id = p.id AND pd.outfit = 'DAILY'" +
+                " LEFT JOIN player_outfit_preset ps ON ps.player_id = p.id AND ps.outfit = 'STEALTH'" +
                 " LEFT JOIN inventory mi ON mi.id = pe.melee_id" +
                 " LEFT JOIN inventory pi ON pi.id = pe.pistol_id" +
                 " JOIN player_session s ON s.player_id = p.id" +
@@ -120,9 +125,10 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
             val pistolInvId = insertPersonalItem(id, "pistol", player.pistolDurability, player.pistolLoaded)
             val eq = game.shared.PlayerEquipment(meleeId = meleeInvId, pistolId = pistolInvId)
             named.update(
-                "INSERT INTO player_equipment (player_id, melee_id, pistol_id, wardrobe) VALUES (:pid, :m, :p, :w)",
-                MapSqlParameterSource("pid", id).addValue("m", meleeInvId).addValue("p", pistolInvId).addValue("w", player.wardrobe),
+                "INSERT INTO player_equipment (player_id, melee_id, pistol_id) VALUES (:pid, :m, :p)",
+                MapSqlParameterSource("pid", id).addValue("m", meleeInvId).addValue("p", pistolInvId),
             )
+            saveOutfitPresets(id, player.wardrobe)
             return player.copy(id = id, equipment = eq)
         }
         named.update(
@@ -131,10 +137,7 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
                 .addValue("username", player.username).addValue("passwordHash", player.passwordHash)
                 .addValue("displayName", player.displayName).addValue("email", player.email),
         )
-        if (updateGear(player.id, player.wardrobe, player.pistolLoaded, player.swordDurability, player.pistolDurability) == 0) {
-            named.update("INSERT INTO player_equipment (player_id, wardrobe) VALUES (:pid, :w)",
-                MapSqlParameterSource("pid", player.id).addValue("w", player.wardrobe))
-        }
+        saveOutfitPresets(player.id, player.wardrobe)
         val pid = MapSqlParameterSource("id", player.id)
         named.update("UPDATE player_position SET x = :x, y = :y, z = :z, yaw = :yaw WHERE player_id = :id",
             pid.addValue("x", player.x).addValue("y", player.y).addValue("z", player.z).addValue("yaw", player.yaw))
@@ -240,11 +243,37 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
                 .addValue("bellQuest", bellQuest).addValue("laboratory", laboratory),
         )
 
-    override fun updateGear(id: Long, wardrobe: Int, pistolLoaded: Boolean, swordDurability: Int, pistolDurability: Int): Int =
-        named.update(
-            "UPDATE player_equipment SET wardrobe = :wardrobe WHERE player_id = :id",
-            MapSqlParameterSource("id", id).addValue("wardrobe", wardrobe),
-        )
+    override fun saveOutfitPresets(playerId: Long, wardrobeCode: Int): Int {
+        val wardrobe = game.shared.Wardrobe(wardrobeCode)
+        var written = 0
+        for (outfit in listOf(game.shared.Outfit.DAILY, game.shared.Outfit.STEALTH)) {
+            val view = wardrobe.select(outfit)
+            written += upsertPreset(playerId, outfit.name, view, wardrobe.outfit == outfit)
+        }
+        return written
+    }
+
+    private fun upsertPreset(playerId: Long, outfitName: String, view: game.shared.Wardrobe, active: Boolean): Int {
+        val params = MapSqlParameterSource("pid", playerId).addValue("outfit", outfitName).addValue("active", active)
+        SLOT_NAMES.forEachIndexed { idx, col -> params.addValue(col, view.wearing(game.shared.WearSlot.entries[idx])) }
+        val setSql = SLOT_NAMES.joinToString(", ") { "$it = :$it" } + ", is_active = :active"
+        val updated = named.update("UPDATE player_outfit_preset SET $setSql WHERE player_id = :pid AND outfit = :outfit", params)
+        if (updated > 0) return updated
+        val cols = SLOT_NAMES.joinToString(", ") + ", is_active"
+        val vals = SLOT_NAMES.joinToString(", ") { ":$it" } + ", :active"
+        return named.update("INSERT INTO player_outfit_preset (player_id, outfit, $cols) VALUES (:pid, :outfit, $vals)", params)
+    }
+
+    private fun wardrobeFromPresets(r: java.sql.ResultSet): game.shared.Wardrobe {
+        var dBits = 0
+        var sBits = 0
+        SLOT_NAMES.forEachIndexed { idx, col ->
+            if (!r.getBoolean("d_$col")) dBits = dBits or (1 shl idx)
+            if (!r.getBoolean("s_$col")) sBits = sBits or (1 shl idx)
+        }
+        val sel = if (r.getBoolean("s_active")) 2 else 0
+        return game.shared.Wardrobe(sel or (dBits shl 2) or (sBits shl 20))
+    }
 
     override fun saveEquipment(playerId: Long, equipment: game.shared.PlayerEquipment): Int = named.update(
         """
@@ -322,7 +351,7 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
             bellQuest = r.getInt("bell_quest"),
             laboratory = r.getInt("laboratory"),
             questCount = r.getInt("quest_count"),
-            wardrobe = r.getInt("wardrobe"),
+            wardrobe = wardrobeFromPresets(r).code,
             level = r.getInt("level"),
             hp = r.getInt("hp"),
             x = r.getFloat("x"),
@@ -356,6 +385,10 @@ class JdbcPlayerRepository(jdbc: JdbcTemplate) : PlayerRepository {
         val ATTR_COLS = listOf(
             "strength", "dexterity", "intellect", "arcane_knowledge", "enlightenment", "charisma",
             "read_books", "conscience", "righteousness",
+        )
+        val SLOT_NAMES = listOf(
+            "head_worn", "shoulders_worn", "padding_worn", "chest_worn", "wrists_worn",
+            "hands_worn", "legs_worn", "shins_worn", "feet_worn",
         )
         val SKILL_COLS = listOf(
             "one_handed", "one_handed_xp", "one_handed_reserve",

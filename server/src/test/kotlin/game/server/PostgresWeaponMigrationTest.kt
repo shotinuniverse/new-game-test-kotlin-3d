@@ -1,16 +1,20 @@
 package game.server
 
-import game.server.repositories.InventoryRepository
-import game.server.repositories.ItemRepository
-import game.server.repositories.MovementLogRepository
+import game.server.auth.Accounts
+import game.server.repositories.JdbcInventoryRepository
+import game.server.repositories.JdbcItemRepository
+import game.server.repositories.JdbcMovementLogRepository
+import game.server.repositories.JdbcPlayerRepository
+import game.server.repositories.JdbcPurchaseRequestRepository
 import game.server.repositories.PlayerRepository
-import game.server.repositories.PurchaseRequestRepository
 import game.server.repositories.WorldObjectRepository
 import game.server.world.WeaponCatalog
-import game.shared.GameItems
+import game.shared.Outfit
+import game.shared.Wardrobe
+import game.shared.WearSlot
 import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -19,6 +23,8 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.PlatformTransactionManager
@@ -32,10 +38,10 @@ import java.sql.DriverManager
 class PostgresWeaponMigrationTest {
     @Autowired private lateinit var jdbc: JdbcTemplate
     @Autowired private lateinit var playerRepo: PlayerRepository
-    @Autowired private lateinit var inventoryRepo: InventoryRepository
-    @Autowired private lateinit var itemRepo: ItemRepository
-    @Autowired private lateinit var movementRepo: MovementLogRepository
-    @Autowired private lateinit var purchaseRepo: PurchaseRequestRepository
+    @Autowired private lateinit var inventoryRepo: game.server.repositories.InventoryRepository
+    @Autowired private lateinit var itemRepo: game.server.repositories.ItemRepository
+    @Autowired private lateinit var movementRepo: game.server.repositories.MovementLogRepository
+    @Autowired private lateinit var purchaseRepo: game.server.repositories.PurchaseRequestRepository
     @Autowired private lateinit var objectRepo: WorldObjectRepository
     @Autowired private lateinit var weaponCatalog: WeaponCatalog
     @Autowired private lateinit var transactionManager: PlatformTransactionManager
@@ -54,9 +60,10 @@ class PostgresWeaponMigrationTest {
     }
 
     @Test
-    fun `clean postgres schema v23 and composite foreign keys reject foreign items in equipment slots`() {
+    fun `clean postgres schema v26 and composite foreign keys reject foreign items in equipment slots`() {
         val version = jdbc.queryForObject("SELECT MAX(version::int) FROM flyway_schema_history WHERE success = TRUE AND version ~ '^[0-9]+$'", Int::class.java)
-        assertEquals(23, version)
+        assertEquals(26, version)
+        assertEquals(6, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'players'", Int::class.java))
         assertEquals(5, weaponCatalog.all().size)
 
         val world = GameWorld(
@@ -69,62 +76,66 @@ class PostgresWeaponMigrationTest {
         assertTrue(world.join(b.playerId, b.token) is GameWorld.JoinResult.Ok)
 
         val bPistol = jdbc.queryForObject("SELECT pistol_id FROM player_equipment WHERE player_id = ?", Long::class.java, b.playerId)!!
-        // Составной FK (player_id, melee_id) -> inventory(player_id, id) не даёт сослаться на вещь игрока B.
         assertThrows(DataIntegrityViolationException::class.java) {
             jdbc.update("UPDATE player_equipment SET melee_id = ? WHERE player_id = ?", bPistol, a.playerId)
         }
-        // Подделанная прямая ссылка вне слота (тестовый SELECT проверяет владельца отдельно) — серверная команда отказывает.
         assertTrue(world.equipItem(a.playerId, bPistol) is GameWorld.Outcome.Refused)
     }
 
     @Test
-    fun `upgrade from v22 to v23 on real postgres copies durability charge and outfit flags`() {
-        val hostUrl = System.getenv("GAME_PG_TEST_ADMIN_URL") ?: "jdbc:postgresql://127.0.0.1:55432/postgres"
+    fun `postgres legacy v21 full player passes v21 to v26 and repository login load save reload`() {
+        val adminUrl = System.getenv("GAME_PG_TEST_ADMIN_URL") ?: "jdbc:postgresql://127.0.0.1:55432/postgres"
         val user = System.getenv("GAME_PG_TEST_USER") ?: "postgres"
         val password = System.getenv("GAME_PG_TEST_PASSWORD") ?: ""
         val dbName = "pgup_${System.nanoTime()}"
-        DriverManager.getConnection(hostUrl, user, password).use { conn ->
-            conn.createStatement().execute("CREATE DATABASE $dbName")
-        }
+        DriverManager.getConnection(adminUrl, user, password).use { it.createStatement().execute("CREATE DATABASE $dbName") }
         try {
-            val url = hostUrl.substringBeforeLast('/') + "/$dbName"
+            val url = adminUrl.substringBeforeLast('/') + "/$dbName"
             val loc = "classpath:db/postgresql"
-            Flyway.configure().dataSource(url, user, password).locations(loc).target("22").load().migrate()
-            // Битовая маска: селектор ARMOR=1, снят HEAD в DAILY (shift 2 -> бит 2) и HANDS в STEALTH (shift 20 -> бит 25).
-            val legacyCode = 1 or (1 shl 2) or (1 shl (20 + 6))
-            DriverManager.getConnection(url, user, password).use { conn ->
-                conn.createStatement().execute(
-                    """INSERT INTO players (username, password_hash, display_name, sword_durability, pistol_durability, pistol_loaded, wardrobe, gold, hp)
-                       VALUES ('legacy_pg', 'h', 'Legacy', 73, 61, FALSE, $legacyCode, 40, 80)"""
-                )
-            }
+            Flyway.configure().dataSource(url, user, password).locations(loc).target("21").load().migrate()
+            val playerId = DriverManager.getConnection(url, user, password).use(::insertFullV21Player)
             Flyway.configure().dataSource(url, user, password).locations(loc).load().migrate()
-            DriverManager.getConnection(url, user, password).use { conn ->
-                conn.createStatement().executeQuery(
-                    """SELECT pe.wardrobe, v.durability, pi.durability, pi.loaded
-                       FROM player_equipment pe
-                       JOIN inventory v ON v.id = pe.melee_id
-                       JOIN inventory pi ON pi.id = pe.pistol_id"""
-                ).use { rs ->
-                    assertTrue(rs.next())
-                    val wardrobe = rs.getInt(1)
-                    assertEquals(0, wardrobe and 3)
-                    assertEquals(1 shl 2, wardrobe and (1 shl 2))
-                    assertEquals(1 shl (20 + 6), wardrobe and (1 shl (20 + 6)))
-                    assertEquals(73, rs.getInt(2))
-                    assertEquals(61, rs.getInt(3))
-                    assertEquals(false, rs.getBoolean(4))
-                    assertNotNull(wardrobe)
-                }
-                conn.createStatement().executeQuery("SELECT COUNT(*) FROM inventory").use { rs ->
-                    rs.next()
-                    assertEquals(2, rs.getInt(1))
-                }
-            }
+
+            val ds = DriverManagerDataSource(url, user, password)
+            val jt = JdbcTemplate(ds)
+            assertEquals(6, jt.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'players'", Int::class.java))
+            val repo1 = JdbcPlayerRepository(jt)
+            val accounts = Accounts(repo1)
+            val login = accounts.login(LEGACY_TEST_USERNAME, LEGACY_TEST_PASSWORD)
+            val invRepo = JdbcInventoryRepository(jt)
+            val knifeItemId = jt.queryForObject("SELECT id FROM items WHERE type = 'knife'", Long::class.java)!!
+            val knifeRow = invRepo.save(game.server.entities.Inventory(playerId = playerId, itemId = knifeItemId, durability = 95))
+
+            fun newWorld(repo: PlayerRepository) = GameWorld(
+                repo, JdbcMovementLogRepository(jt), JdbcItemRepository(jt), invRepo, JdbcPurchaseRequestRepository(jt),
+                WorldObjectRepository(jt), transactionManager = DataSourceTransactionManager(ds),
+                accounts = Accounts(repo), weaponCatalog = WeaponCatalog(jt),
+            )
+            val world = newWorld(repo1)
+            assertTrue(world.join(playerId, login.token) is GameWorld.JoinResult.Ok)
+            val self0 = world.refresh(playerId)!!.players.single { it.id == playerId }
+            assertEquals(73, self0.swordDurability)
+            assertEquals(61, self0.pistolDurability)
+            assertFalse(self0.pistolLoaded)
+            assertEquals(Outfit.DAILY, self0.wardrobe.outfit)
+            assertFalse(self0.wardrobe.wearing(WearSlot.HEAD))
+            assertFalse(self0.wardrobe.select(Outfit.STEALTH).wearing(WearSlot.HANDS))
+
+            assertTrue(world.equipItem(playerId, knifeRow.id) is GameWorld.Outcome.Ok)
+            assertTrue(world.dress(playerId, Wardrobe(0).toggle(WearSlot.HANDS)) is GameWorld.Outcome.Ok)
+            world.locked { world.leave(playerId) }
+            world.flushPersistence()
+
+            val repo2 = JdbcPlayerRepository(jt)
+            val world2 = newWorld(repo2)
+            assertTrue(world2.join(playerId, login.token) is GameWorld.JoinResult.Ok)
+            assertEquals("H2", world2.refresh(playerId)!!.players.single { it.id == playerId }.meleeModelKey)
+            assertEquals(knifeRow.id, world2.refresh(playerId)!!.equipment?.meleeId)
+            assertFalse(world2.refresh(playerId)!!.players.single { it.id == playerId }.wardrobe.wearing(WearSlot.HANDS))
+            val knifeDur = jt.queryForObject("SELECT durability FROM inventory WHERE id = ?", Int::class.java, knifeRow.id)
+            assertEquals(95, knifeDur)
         } finally {
-            DriverManager.getConnection(hostUrl, user, password).use { conn ->
-                conn.createStatement().execute("DROP DATABASE $dbName WITH (FORCE)")
-            }
+            DriverManager.getConnection(adminUrl, user, password).use { it.createStatement().execute("DROP DATABASE $dbName WITH (FORCE)") }
         }
     }
 }

@@ -79,6 +79,7 @@ internal data class SimPlayer(
     var weapon: Weapon = Weapon.SWORD,
     var pistolLoaded: Boolean = true,
     var reloadAt: Long? = null,
+    var reloadPistolInvId: Long? = null,
     var weaponReadyAt: Long = Long.MIN_VALUE,
     var wounds: Wounds = Wounds.NONE,
     var woundsAt: Long = 0L,

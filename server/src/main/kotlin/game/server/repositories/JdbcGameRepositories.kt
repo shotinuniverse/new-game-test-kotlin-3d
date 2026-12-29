@@ -68,12 +68,13 @@ class JdbcInventoryRepository(jdbc: JdbcTemplate) : InventoryRepository {
             slot = r.getObject("slot")?.let { (it as Number).toInt() },
             durability = r.getInt("durability"),
             loaded = r.getObject("loaded") as Boolean?,
+            itemType = r.getString("item_type"),
             obtainedAt = ZonedDateTime.ofInstant(r.getTimestamp("obtained_at").toInstant(), ZoneOffset.UTC),
         )
     }
 
     override fun findByPlayerId(playerId: Long): List<Inventory> = named.query(
-        "SELECT id, player_id, item_id, quantity, slot, durability, loaded, obtained_at FROM inventory WHERE player_id = :playerId ORDER BY id",
+        "SELECT i.id, i.player_id, i.item_id, i.quantity, i.slot, i.durability, i.loaded, i.obtained_at, it.type AS item_type FROM inventory i JOIN items it ON it.id = i.item_id WHERE i.player_id = :playerId ORDER BY i.id",
         MapSqlParameterSource("playerId", playerId),
         mapper,
     )
