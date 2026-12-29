@@ -1,0 +1,61 @@
+{
+  "hero": {
+    "file": "notes/hero-model/realistic-02/prototype.blend",
+    "source": "Blender Human Base Meshes 1.4.1 / Body Male - Realistic / local study 02",
+    "reference": "notes/hero-model/fit-sketch-v3.png",
+    "status": "static fitting, not approved for export",
+    "body": "Realistic Male | lean noble study",
+    "shirt": "Undershirt",
+    "parts": {
+      "Undershirt": 1,
+      "High waist": 1,
+      "Drawers": 1
+    },
+    "rig_target": 46
+  },
+  "hero_rig": {
+    "file": "notes/hero-model/final/game-ready.blend",
+    "source": "Blender Human Base Meshes 1.4.1 + realistic-03 portrait, fitted leg skeleton + spineMid/chestUpper (48 bones), refined cotton fit",
+    "reference": "notes/hero-underwear-turnaround.png",
+    "status": "integrated underwear preview GLB; 48-bone final game-ready.blend with hair cards and native locomotion clips",
+    "body": "HeroBody",
+    "shirt": "Undershirt",
+    "parts": {
+      "Undershirt": 1,
+      "High waist": 1,
+      "Drawers": 1
+    },
+    "rig": true,
+    "rig_target": 48
+  },
+  "cat": {
+    "file": "client/src/main/resources/meshes/cat-animated.glb",
+    "source": "Graceful Tabby / 8thsensecreator, see .bb/skills/game-3d-assets/references/cat-pipeline.md",
+    "license": "Recheck original terms before reuse",
+    "status": "runtime",
+    "rig": true,
+    "clips_min": 4
+  },
+  "horse": {
+    "file": "client/src/main/resources/meshes/bay.glb",
+    "source": "client/src/main/resources/meshes/ATTRIBUTION.md",
+    "status": "runtime",
+    "anchors": [
+      "Seat"
+    ],
+    "frame_mesh": "Object_121",
+    "license": "CC BY 4.0 / henrysteve973",
+    "client_scale": 0.097
+  },
+  "black": {
+    "file": "client/src/main/resources/meshes/black.glb",
+    "source": "client/src/main/resources/meshes/ATTRIBUTION.md",
+    "status": "runtime",
+    "anchors": [
+      "Seat"
+    ],
+    "frame_mesh": "Object_121",
+    "license": "CC BY 4.0 / henrysteve973",
+    "client_scale": 0.097
+  }
+}

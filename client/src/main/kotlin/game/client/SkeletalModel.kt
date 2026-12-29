@@ -56,6 +56,15 @@ class SkeletalModel {
     /** Opt-in preview of the separately authored investigator study. */
     var drapePreview = java.lang.Boolean.getBoolean("game.hero.drape")
     var investigatorEnabled = true
+    /** Keep skinned hip joints at the pelvis when previewing a continuous body. */
+    internal var pinSkinnedHipJoints = false
+    internal var nativeLocomotionClip: String? = null
+    internal var nativeLocomotionPhase: Float = 0f
+    internal var investigatorResource = when {
+        java.lang.Boolean.getBoolean("game.hero.nobleman.underwear") -> "/meshes/hero-nobleman-underwear-preview.glb"
+        java.lang.Boolean.getBoolean("game.hero.nobleman") -> "/meshes/hero-nobleman-preview.glb"
+        else -> "/meshes/hero_investigator.glb"
+    }
 
     init {
         place(root, null, 0f, 0.54f)
@@ -84,6 +93,7 @@ class SkeletalModel {
     }
 
     fun reset() {
+        nativeLocomotionClip = null
         for (bone in bones) {
             bone.animRot.zero()
             bone.animPos.zero()
@@ -98,7 +108,7 @@ class SkeletalModel {
             return
         }
         if (investigatorEnabled && wardrobe.outfit == game.shared.Outfit.DAILY && wardrobe.count == 9 && !meshPreview) {
-            drawInvestigator(drawRightHand, "/meshes/hero_investigator.glb", -.238f, .914f, .084f, swordGrip, pistolGrip)
+            drawInvestigator(drawRightHand, investigatorResource, -.238f, .914f, .084f, swordGrip, pistolGrip)
             return
         }
         if (meshPreview && wardrobe.outfit == game.shared.Outfit.DAILY && wardrobe.count == 9) {
@@ -157,6 +167,19 @@ class SkeletalModel {
         val gripFrame = Quaternionf().rotateY(-.419f).rotateX(1.5707963f)
         val byName = bones.associateBy { it.name }
         val scale = .716f
+        val nativeClip = nativeLocomotionClip
+        if (resource == "/meshes/hero-nobleman-underwear-preview.glb" && nativeClip != null &&
+            drawRightHand == null && !swordGrip && !pistolGrip) {
+            val phaseNorm = ((nativeLocomotionPhase / (2f * Math.PI.toFloat())) % 1f + 1f) % 1f
+            glPushMatrix()
+            try {
+                glScalef(scale, scale, scale)
+                GlbModels.drawCycle(resource, nativeClip, phaseNorm, "root", null, 0f, 0f) { _, _ -> }
+            } finally {
+                glPopMatrix()
+            }
+            return
+        }
         glPushMatrix()
         try {
             glScalef(scale,scale,scale)
@@ -197,7 +220,9 @@ class SkeletalModel {
                     val orientation = bind.getUnnormalizedRotation(Quaternionf())
                     val inverse = Quaternionf(orientation).invert()
                     val p = inverse.transform(Vector3f(bone.animPos.x,bone.animPos.y,bone.animPos.z))
-                    local.translate(p.x/scale,p.y/scale,p.z/scale)
+                    if (!pinSkinnedHipJoints || (bone !== leftLeg && bone !== rightLeg)) {
+                        local.translate(p.x/scale,p.y/scale,p.z/scale)
+                    }
                     val r = bone.animRot
                     val rotation = Quaternionf()
                     if (bone === rightArm) rotation.rotateZ(r.z)
