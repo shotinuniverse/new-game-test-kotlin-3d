@@ -1,4 +1,0 @@
-ALTER TABLE players ADD COLUMN city_x REAL;
-ALTER TABLE players ADD COLUMN city_y REAL;
-ALTER TABLE players ADD COLUMN city_z REAL;
-ALTER TABLE players ADD COLUMN city_yaw REAL;
