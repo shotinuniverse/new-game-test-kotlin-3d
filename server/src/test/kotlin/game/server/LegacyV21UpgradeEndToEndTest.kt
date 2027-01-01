@@ -81,7 +81,7 @@ class LegacyV21UpgradeEndToEndTest {
                     "$outfitName $col")
             }
         }
-        assertEquals(6, jt.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE LOWER(table_name) = 'players'", Int::class.java))
+        assertEquals(10, jt.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE LOWER(table_name) = 'players'", Int::class.java))
         assertEquals(11, jt.queryForObject(
             "SELECT COUNT(*) FROM information_schema.columns WHERE LOWER(table_name) = 'player_equipment' AND LOWER(column_name) <> 'player_id'", Int::class.java,
         ))

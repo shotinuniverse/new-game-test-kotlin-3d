@@ -11,6 +11,7 @@ internal class CityLandscape : AutoCloseable {
     private data class Tile(val list: Int, var visibility: Float = 0f)
     private val tiles = mutableMapOf<CityKey, Tile>()
     private val size = CityTerrain.CHUNK_SIZE.toFloat()
+    fun isLoaded(x: Float,z: Float) = tiles[CityKey.at(x,z)]?.visibility?.let { it>0f } == true
 
     fun draw(camera: Vector3f, dt: Float) {
         val center = CityKey.at(camera.x, camera.z)
@@ -92,6 +93,9 @@ internal class CityLandscape : AutoCloseable {
             vertex(x+1,z); vertex(x,z+1); vertex(x+1,z+1)
         }
         glEnd()
+        CityPlazaSurface.draw(key)
+        CityStreetSurface.draw(key)
+        CityDecorRenderer.draw(key)
         // Ground above water naturally occludes the water plane.
         glColor3f(.26f,.47f,.51f)
         glBegin(GL_QUADS)

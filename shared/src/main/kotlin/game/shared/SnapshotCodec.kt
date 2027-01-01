@@ -36,6 +36,12 @@ internal object SnapshotCodec {
         require(snapshot.players.any { it.id == snapshot.selfId }) { "Missing own player in snapshot" }
         require(snapshot.players.map { it.id }.toSet().size == snapshot.players.size) { "Duplicate player id" }
         require(snapshot.entities != null && snapshot.entities.none { it == null || it.type == null || it.weapon == null || !finite(it.x, it.y, it.z, it.yaw, it.attackProgress) })
+        require(snapshot.cityOverview?.none { it == null || it.type == null || !finite(it.x,it.z) } != false)
+        require(snapshot.cityOverview == null || snapshot.cityOverview.map { it.id }.toSet().size == snapshot.cityOverview.size)
+        require(snapshot.entities.none { e -> e.vehicle?.let { v ->
+            v.body == null || v.horse == null ||
+                !finite(v.body.x,v.body.z,v.body.yaw,v.horse.x,v.horse.z,v.horse.yaw,v.wheelAngle,v.speed,v.cargo)
+        } ?: false })
         require(snapshot.shop != null && snapshot.shop.none { it == null || it.type == null || it.name == null })
         require(snapshot.inventory != null && snapshot.inventory.none { it == null })
         require(snapshot.equippedInventory?.none { it == null } != false)

@@ -76,7 +76,13 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         if (stream != null && snapshot.combatStream == stream) acknowledgedCombat = CombatAck(stream, eventId)
     }
 
-    private fun readFrame(body: String): WorldSnapshot = GameProtocol.parseSnapshot(body).copy(shop = shopCatalog)
+    @Volatile var cityOverviewEnabled=false
+    private var overviewRequestedAt=0L
+    private fun readFrame(body: String): WorldSnapshot {
+        val frame=GameProtocol.parseSnapshot(body)
+        return frame.copy(shop=shopCatalog,cityOverview=if (cityOverviewEnabled)
+            frame.cityOverview ?: (if (::snapshot.isInitialized) snapshot.cityOverview else null) else null)
+    }
 
     @Volatile
     lateinit var snapshot: WorldSnapshot
@@ -350,6 +356,11 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
             .header("Authorization", GameApi.authorization(token))
             .header("Content-Type", "text/plain; charset=UTF-8")
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())
+        val now=System.nanoTime()
+        if (cityOverviewEnabled && selfId>0 && now-overviewRequestedAt>=1_000_000_000L) {
+            builder.header("X-City-Overview","1")
+            overviewRequestedAt=now
+        }
         if (!message.startsWith("JOIN")) acknowledgedCombat?.let {
             builder.header(GameProtocol.COMBAT_ACK_HEADER, it.eventId.toString())
             builder.header(GameProtocol.COMBAT_STREAM_HEADER, it.stream)

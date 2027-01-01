@@ -33,6 +33,7 @@ internal class Residents {
         internal val lastGuardPosition = Vector3f()
         internal var movingUntil = 0.0
         internal var stridePhase = 0f
+        internal var fullDetail = false
         var weapon = Weapon.HOLSTERED
         var previousWeapon = Weapon.HOLSTERED
         var weaponChangedAt = 0.0
@@ -45,7 +46,7 @@ internal class Residents {
         private var next = 0
         fun reply() = "$name — " + lines[next++ % lines.size]
     }
-    val people = listOf(
+    private val basePeople = listOf(
         Citizen("Илья, звонарь", listOf("Колокол сняли за долги.", "А к утру он снова звонит.")),
         Citizen("Фёдор, писарь", listOf("Я веду список воскресших.", "Вчера нашёл там свою подпись.")),
         Citizen("Марк, аптекарь", listOf("Лавка под бордовой вывеской.", "Спросите, почём нынче забвение.")),
@@ -55,12 +56,34 @@ internal class Residents {
         Citizen("Андрей, городской стражник", listOf("Порядок на улице — забота канцелярии.")).apply { guard = true },
         Citizen("Михаил, городской стражник", listOf("Держите оружие в ножнах.")).apply { guard = true }
     )
+    private val cityPeople by lazy {
+        basePeople.take(6) + List(CityPopulation.COUNT-6) { i ->
+            Citizen("Горожанин ${i+7}", listOf("Доброго дня.", "У каждого своя служба."))
+        } + basePeople.drop(6) + List(CityRoutes.guards.size-2) {
+            Citizen("Городской стражник", listOf("Порядок на улице — забота канцелярии.")).apply { guard=true }
+        }
+    }
+    val people get() = if (cityWorld) cityPeople else basePeople
+    private val guardIndex get() = if (cityWorld) CityPopulation.COUNT else 6
+    private val civilianId get() = if (cityWorld) CityPopulation.FIRST_ID else 2200L
     private var lastWeaponAlarm = Double.NEGATIVE_INFINITY
     private var serverGuards = false
     private var serverCivilians = false
+    internal var lastDrawn = 0
+        private set
+    private val civilianIndices=linkedSetOf<Int>()
+    private val guardIndices=linkedSetOf<Int>()
+    internal fun actorIndices(): Iterable<Int> =
+        if (cityWorld && serverCivilians && serverGuards) sequence {
+            yieldAll(civilianIndices)
+            yieldAll(guardIndices)
+        }.asIterable()
+        else people.indices
     fun clearSnapshots() {
         serverGuards = false
         serverCivilians = false
+        civilianIndices.clear()
+        guardIndices.clear()
         previousUpdate = null
         people.forEach {
             it.receivedPosition = false
@@ -72,10 +95,14 @@ internal class Residents {
     }
     fun applyCivilians(saved: List<EntitySnapshot>) {
         serverCivilians = true
-        val ids = saved.mapTo(hashSetOf()) { it.id }
-        people.forEachIndexed { i,p -> if (!p.guard && 2200L+i !in ids) p.receivedPosition = false }
+        val next=saved.asSequence().map { (it.id-civilianId).toInt() }
+            .filter { people.getOrNull(it)?.guard==false }.toSet()
+        civilianIndices.filter { it !in next }.forEach { people[it].receivedPosition=false }
+        civilianIndices.retainAll(next)
         saved.forEach { state ->
-            people.getOrNull((state.id - 2200L).toInt())?.takeIf { !it.guard }?.let { p ->
+            val index=(state.id-civilianId).toInt()
+            people.getOrNull(index)?.takeIf { !it.guard }?.let { p ->
+                civilianIndices.add(index)
                 if (!p.receivedPosition) p.pos.set(state.x,state.y,state.z)
                 p.receivedPosition = true
                 p.guardTarget.set(state.x,state.y,state.z)
@@ -85,8 +112,8 @@ internal class Residents {
                 p.speaking = when (state.maxHp) {
                     1 -> if (p.fleeing) "Уберите оружие!" else null
                     2 -> if (p.fleeing) "Выстрел! Берегитесь!" else null
-                    3 -> gossip[(state.id - 2200L).toInt()/2].first
-                    4 -> gossip[(state.id - 2200L).toInt()/2].second
+                    3 -> gossip.getOrNull((state.id - civilianId).toInt()/2)?.first
+                    4 -> gossip.getOrNull((state.id - civilianId).toInt()/2)?.second
                     else -> null
                 }
             }
@@ -94,11 +121,15 @@ internal class Residents {
     }
     fun applyGuards(guards: List<EntitySnapshot>, seconds: Double = System.currentTimeMillis()/1000.0) {
         serverGuards = true
-        val ids = guards.mapTo(hashSetOf()) { it.id }
         val firstId = if (cityWorld) 2300L else 2100L
-        people.forEachIndexed { i,p -> if (p.guard && firstId+i-6 !in ids) p.receivedPosition = false }
+        val next=guards.asSequence().map { guardIndex+(it.id-firstId).toInt() }
+            .filter { people.getOrNull(it)?.guard==true }.toSet()
+        guardIndices.filter { it !in next }.forEach { people[it].receivedPosition=false }
+        guardIndices.retainAll(next)
         guards.forEach { saved ->
-            people.getOrNull(6+(saved.id-firstId).toInt())?.takeIf { it.guard }?.let {
+            val index=guardIndex+(saved.id-firstId).toInt()
+            people.getOrNull(index)?.takeIf { it.guard }?.let {
+                guardIndices.add(index)
                 if (!it.receivedPosition) {
                     it.pos.set(saved.x,saved.y,saved.z)
                 } else if (it.lastGuardPosition.distanceSquared(saved.x,saved.y,saved.z) > 0.000001f) {
@@ -125,13 +156,15 @@ internal class Residents {
     }
     fun reactToWeapon(seconds: Double, player: Vector3f, armed: Boolean) {
         if (!armed || seconds - lastWeaponAlarm < 15.0) return
-        val witnesses = people.filter { it.pos.distanceSquared(player) < 36f }
+        val witnesses = actorIndices().asSequence().map { people[it] }
+            .filter { visible(it) && it.pos.distanceSquared(player) < 36f }.toList()
         if (witnesses.isEmpty()) return
         lastWeaponAlarm = seconds
         witnesses.forEach { it.alarmUntil = seconds + 4.0; it.alarmText = if (it.guard) "По приказу канцелярии, уберите оружие!" else "Уберите оружие!" }
     }
     fun reactToShot(seconds: Double, x: Float, y: Float, z: Float) {
-        people.filter { it.pos.distanceSquared(x,y,z) < 144f }.forEach {
+        actorIndices().asSequence().map { people[it] }
+            .filter { visible(it) && it.pos.distanceSquared(x,y,z) < 144f }.forEach {
             it.alarmUntil = seconds + 5.0
             it.alarmText = if (it.guard) "Выстрел! Прекратить стрельбу!" else "Выстрел! Берегитесь!"
             if (!it.guard && !serverCivilians && it.civilianInitialized) {
@@ -153,17 +186,20 @@ internal class Residents {
         if (cityWorld) {
             val (x,z) = interpolateCityActor(p.pos.x,p.pos.z,p.guardTarget.x,p.guardTarget.z,fraction)
             p.pos.x = x; p.pos.z = z
+            p.pos.y += (p.guardTarget.y-p.pos.y)*fraction
         } else {
             p.pos.x += (p.guardTarget.x - p.pos.x) * fraction
             p.pos.z += (p.guardTarget.z - p.pos.z) * fraction
+            p.pos.y = ground(p.pos.x,p.pos.z)
         }
-        p.pos.y = ground(p.pos.x,p.pos.z)
     }
 
     fun update(seconds: Double, listener: Vector3f? = null, armedPlayers: List<Vector3f> = emptyList()) {
         val dt = previousUpdate?.let { (seconds - it).toFloat().coerceIn(0f, 0.1f) } ?: 0f
         previousUpdate = seconds
-        people.forEachIndexed { i, p ->
+        for (i in actorIndices()) {
+            val p=people[i]
+            if (cityWorld && !visible(p)) continue
             if (p.guard) {
                 if (serverGuards) {
                     val beforeX = p.pos.x
@@ -173,11 +209,11 @@ internal class Residents {
                         p.pos.x = p.guardTarget.x
                         p.pos.z = p.guardTarget.z
                     }
-                    p.pos.y = ground(p.pos.x,p.pos.z)
+                    if (!cityWorld) p.pos.y = ground(p.pos.x,p.pos.z)
                     p.walking = seconds < p.movingUntil
                     if (p.walking) p.stridePhase += hypot(p.pos.x-beforeX,p.pos.z-beforeZ) * 6f
                     p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
-                    return@forEachIndexed
+                    continue
                 }
                 val phase = ((seconds + (i-6)*34) % 68).toFloat()
                 val progress = if (phase < 34f) phase/34f else (68f-phase)/34f
@@ -188,13 +224,13 @@ internal class Residents {
                 p.walking = true
                 p.stridePhase += dt * 8f
                 p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
-                return@forEachIndexed
+                continue
             }
             if (serverCivilians) {
                 val beforeX = p.pos.x; val beforeZ = p.pos.z
                 approachSnapshot(p,dt)
                 if (p.walking) p.stridePhase += hypot(p.pos.x-beforeX,p.pos.z-beforeZ)*6f
-                return@forEachIndexed
+                continue
             }
             val side = if (i%2 == 0) -1f else 1f
             val t = ((seconds + i/2*24) % 72).toFloat().coerceAtMost(71.99999f)
@@ -241,7 +277,7 @@ internal class Residents {
                     } else p.walking = false
                 } else p.walking = false
                 p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
-                return@forEachIndexed
+                continue
             }
             p.fleeing = false
             if (p.returningToRoute) {
@@ -254,7 +290,7 @@ internal class Residents {
                     p.pos.set(nx,Terrain.walkingHeight(nx,nz),nz)
                     p.stridePhase += moved*6f
                     p.speaking = if (seconds < p.alarmUntil) p.alarmText else null
-                    return@forEachIndexed
+                    continue
                 }
                 p.returningToRoute = false
                 p.navigation.reset()
@@ -279,7 +315,8 @@ internal class Residents {
     private fun visible(p: Citizen) = if (p.guard) !serverGuards || p.receivedPosition
         else !serverCivilians || p.receivedPosition
 
-    fun nearest(eye: Vector3f, cityWorld: Boolean = false) = people.filter(::visible).minByOrNull { it.pos.distanceSquared(eye) }
+    fun nearest(eye: Vector3f, cityWorld: Boolean = false) = actorIndices().asSequence()
+        .map { people[it] }.filter(::visible).minByOrNull { it.pos.distanceSquared(eye) }
         ?.takeIf { it.pos.distanceSquared(eye) < 5f && (1..5).none { step ->
             val f = step/6f
             val x = eye.x+(it.pos.x-eye.x)*f
@@ -287,15 +324,26 @@ internal class Residents {
             if (cityWorld) !CityBuildings.canStand(x,z,0f) else WorldCollision.blocked(x,0f,z)
         } }
 
-    fun draw(time: Float, drawCivilians: Boolean = true, view: org.joml.Matrix4f? = null) {
-        people.forEachIndexed { i, p ->
-            if (!visible(p)) return@forEachIndexed
-            if (view!=null && !view.testSphere(p.pos.x,p.pos.y+1f,p.pos.z,1.65f)) return@forEachIndexed
-            if (!p.guard && !drawCivilians) return@forEachIndexed
+    fun draw(time: Float, drawCivilians: Boolean = true, view: org.joml.Matrix4f? = null,
+             eye: Vector3f? = null, loaded: (Float,Float)->Boolean = { _,_ -> true }) {
+        lastDrawn=0
+        for (i in actorIndices()) {
+            val p=people[i]
+            if (!visible(p)) continue
+            val distanceSquared=eye?.distanceSquared(p.pos) ?: 0f
+            val range=CityActorDetail.range(RenderQuality.current)
+            if (cityWorld && (distanceSquared>range.far*range.far || !loaded(p.pos.x,p.pos.z))) continue
+            p.fullDetail=CityActorDetail.full(p.fullDetail, sqrt(distanceSquared),range.full)
+            if (view!=null && !view.testSphere(p.pos.x,p.pos.y+1f,p.pos.z,1.65f)) continue
+            if (!p.guard && !drawCivilians) continue
+            lastDrawn++
             glPushMatrix()
             glTranslatef(p.pos.x,p.pos.y,p.pos.z)
             glRotatef(p.yaw,0f,1f,0f)
-            if (p.guard) drawGuard(p,time) else drawPerson(i,p.walking,time,p.fleeing,p.stridePhase)
+            if (p.guard && cityWorld && !p.fullDetail) {
+                CityCrowdModels.draw(cityGuardModel, 6, p.walking, false, p.stridePhase, true)
+            } else if (p.guard) drawGuard(p,time,cityWorld) else drawPerson(i,p.walking,time,p.fleeing,p.stridePhase,
+                cityWorld, !p.fullDetail)
             glPopMatrix()
         }
     }
@@ -309,11 +357,24 @@ internal class Residents {
                 if (i%3 != 2) wardrobe = wardrobe.toggle(WearSlot.SHOULDERS)
             }
         }
-        private val guardModel = SkeletalModel().apply {
+        private val cityModels = List(6) { i ->
+            SkeletalModel().apply {
+                investigatorEnabled=false
+                if (i%3==1) wardrobe=wardrobe.toggle(WearSlot.HEAD)
+                if (i%3!=0) wardrobe=wardrobe.toggle(WearSlot.SHOULDERS)
+                if (i%3==2) wardrobe=wardrobe.toggle(WearSlot.CHEST)
+            }
+        }
+        private val cityGuardModel = SkeletalModel().apply {
+            investigatorEnabled = false
+            wardrobe = wardrobe.select(Outfit.DAILY)
+        }
+        private val legacyGuardModel = SkeletalModel().apply {
             wardrobe = wardrobe.select(Outfit.DAILY)
             investigatorResource = "/meshes/hero_investigator.glb"
         }
-        private fun drawGuard(guard: Citizen, time: Float) {
+        private fun drawGuard(guard: Citizen, time: Float, city: Boolean) {
+            val guardModel = if (city) cityGuardModel else legacyGuardModel
             SkeletalAnimator.animate(guardModel,if (guard.walking) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE,if (guard.walking) guard.stridePhase else time*2f,0f)
             val elapsed = (System.currentTimeMillis()/1000.0 - guard.weaponChangedAt).toFloat()
             val progress = (elapsed / Flintlock.DRAW_SECONDS).coerceIn(0f, 1f)
@@ -340,13 +401,24 @@ internal class Residents {
             }
         }
 
-        fun drawPerson(i: Int, moving: Boolean = false, time: Float = 0f, fleeing: Boolean = false, stride: Float = 0f) {
-            val model = models[i % models.size]
+        fun drawPerson(i: Int, moving: Boolean = false, time: Float = 0f, fleeing: Boolean = false,
+                       stride: Float = 0f, city: Boolean = false, distant: Boolean = false) {
+            val choices=if (city) cityModels else models
+            val model = choices[i % choices.size]
+            if (city) {
+                glPushMatrix()
+                glScalef(1f,.93f+.024f*(i%6),1f)
+                try {
+                    CityCrowdModels.draw(model,i%choices.size,moving,fleeing,
+                        if (moving) stride else time*2f+i,distant)
+                } finally { glPopMatrix() }
+                return
+            }
             val state = if (moving && fleeing) SkeletalAnimator.State.SPRINT else if (moving) SkeletalAnimator.State.WALK else SkeletalAnimator.State.IDLE
             SkeletalAnimator.animate(model,state,if (fleeing && moving) stride else time*(if (moving) 8f else 2f)+i,0f)
             model.head.animRot.x += 0.17f
             glPushMatrix()
-            glScalef(1f,.93f+.024f*i,1f)
+            glScalef(1f,.93f+.024f*(i%6),1f)
             try {
                 model.draw()
             } finally { glPopMatrix() }
@@ -357,9 +429,17 @@ internal class Residents {
 /** Snap across a corner or a distant correction to the authoritative position.
  * Rendering must never run the simulation's A* search on the GL thread. */
 internal fun interpolateCityActor(x: Float, z: Float, tx: Float, tz: Float, fraction: Float): Pair<Float,Float> {
-    if (!CityBuildings.canStand(tx,tz)) return x to z
     val dx=tx-x
     val dz=tz-z
-    if (hypot(dx,dz)>4f || !CityRoutes.clearLine(CityPoint(x,z),CityPoint(tx,tz))) return tx to tz
+    val distanceSquared=dx*dx+dz*dz
+    if (distanceSquared<.000001f) return x to z
+    // Normal snapshot steps are short. Avoid geometry queries on every rendered frame.
+    if (distanceSquared<=.25f) {
+        val f=fraction.coerceIn(0f,1f)
+        return (x+dx*f) to (z+dz*f)
+    }
+    if (!CityBuildings.canStand(tx,tz)) return x to z
+    if (distanceSquared>16f || (distanceSquared>.25f &&
+        !CityRoutes.clearLine(CityPoint(x,z),CityPoint(tx,tz)))) return tx to tz
     return (x+dx*fraction.coerceIn(0f,1f)) to (z+dz*fraction.coerceIn(0f,1f))
 }

@@ -14,12 +14,12 @@ object CityRoutes {
         val steps = ceil(hypot(b.x-a.x,b.z-a.z)).toInt().coerceAtLeast(1)
         return (0..steps).all {
             val t = it.toFloat()/steps
-            CityBuildings.canStand(a.x+(b.x-a.x)*t,a.z+(b.z-a.z)*t)
+            CityDecor.canStand(a.x+(b.x-a.x)*t,a.z+(b.z-a.z)*t)
         }
     }
 
     /** A* on a local grid, followed by line-of-sight simplification. */
-    fun path(start: CityPoint, end: CityPoint): List<CityPoint> {
+    fun path(start: CityPoint, end: CityPoint, maxSearch: Int = 20000): List<CityPoint> {
         if (clearLine(start,end)) return listOf(start,end)
         fun heuristic(c: Cell) = hypot(c.x*4f-end.x,c.z*4f-end.z)
         val open = PriorityQueue(compareBy<Node> { it.score }.thenBy { it.cell.x }.thenBy { it.cell.z })
@@ -35,7 +35,7 @@ object CityRoutes {
             open.add(Node(c,cost,cost+heuristic(c)))
         }
         val offsets = listOf(-1 to 0,1 to 0,0 to -1,0 to 1,-1 to -1,-1 to 1,1 to -1,1 to 1)
-        repeat(20000) {
+        repeat(maxSearch) {
             val node = open.poll() ?: return emptyList()
             if (node.cost != costs[node.cell]) return@repeat
             val c = node.cell
@@ -70,7 +70,8 @@ object CityRoutes {
         return emptyList()
     }
 
-    data class Route(val points: List<CityPoint>, val speed: Float = 1.3f) {
+    data class Route(val points: List<CityPoint>, val speed: Float = 1.3f,
+        val phase: Double = 0.0, val relief: Int = -1) {
         private val lengths = points.zipWithNext { a,b -> hypot(b.x-a.x,b.z-a.z) }
         val distance = lengths.sum()
         /** Out and back, with a pause at both ends. */
@@ -79,7 +80,13 @@ object CityRoutes {
             if (distance <= 0f) return points.first() to 0f
             val travel = distance/speed
             val pause = 8f
-            val t = ((seconds % (2f*(travel+pause)) + 2f*(travel+pause)) % (2f*(travel+pause))).toFloat()
+            val period = 2f*(travel+pause)
+            val cycle = if (relief >= 0) period*2f else period
+            val clock = (((seconds+phase) % cycle + cycle) % cycle).toFloat()
+            // A relief partner waits at the starting post until the patrol returns.
+            if (relief >= 0 && (clock >= period) != (relief == 1))
+                return points.first() to atan2(points[1].x-points[0].x,points[1].z-points[0].z)
+            val t = clock % period
             val reverse = t >= travel+pause
             val elapsed = if (reverse) t-travel-pause else t
             var d = (elapsed.coerceIn(0f,travel)*speed).coerceIn(0f,distance)
@@ -123,20 +130,49 @@ object CityRoutes {
         )
     }
     val guards: List<Route> by lazy {
-        listOf(
+        val bridges = listOf(
             make(crossing(2,-1f),crossing(2,1f),1.4f),
-            make(CityPoint(CitySites.lab.worldX-12f,CitySites.lab.worldZ+14f),
-                CityPoint(CitySites.lab.worldX+15f,CitySites.lab.worldZ+15f),1.4f),
+            make(crossing(6,-1f),crossing(6,1f),1.4f)
         )
+        val kinds = listOf(CityPlaces.Kind.TOWN_HALL,CityPlaces.Kind.OFFICE,
+            CityPlaces.Kind.FISH,CityPlaces.Kind.BAKERY,CityPlaces.Kind.CATHEDRAL,
+            CityPlaces.Kind.ACADEMY,CityPlaces.Kind.FORGE,CityPlaces.Kind.TAVERN)
+        val segments = CityStreets.streets.flatMap { street ->
+            street.points.zipWithNext().flatMap { (a,b) ->
+                val length=hypot(b.x-a.x,b.z-a.z)
+                if (length<24f) emptyList() else (1..(length/16f).toInt().coerceAtLeast(1)).map { n ->
+                    val t=n.toFloat()/((length/16f).toInt().coerceAtLeast(1)+1)
+                    val dx=(b.x-a.x)/length*7f; val dz=(b.z-a.z)/length*7f
+                    CityPoint(a.x+(b.x-a.x)*t-dx,a.z+(b.z-a.z)*t-dz) to
+                        CityPoint(a.x+(b.x-a.x)*t+dx,a.z+(b.z-a.z)*t+dz)
+                }
+            }
+        }.filter { clearLine(it.first,it.second) }
+        val used=mutableSetOf<Pair<CityPoint,CityPoint>>()
+        val targets=kinds.map { kind -> CityPlaces.all.first { it.kind==kind }.door } +
+            listOf(CityPoint(CitySites.lab.worldX,CitySites.lab.worldZ),CityPoint(650f,420f))
+        val local=targets.map { target ->
+            val segment=segments.filter { it !in used }.minByOrNull {
+                hypot((it.first.x+it.second.x)/2-target.x,(it.first.z+it.second.z)/2-target.z)
+            } ?: error("No patrol segment")
+            used.add(segment)
+            Route(listOf(segment.first,segment.second),1.4f)
+        }
+        (bridges+local).flatMapIndexed { i,r ->
+            listOf(r.copy(phase=i*13.7,relief=0),r.copy(phase=i*13.7,relief=1))
+        }
     }
+
 }
 
 /** Reuses a path while an actor returns to a moving patrol destination. */
-class CityWalker {
+class CityWalker(private val maxSearch: Int = 20000) {
     private var path = emptyList<CityPoint>()
     private var index = 0
     private var goal: CityPoint? = null
-    fun reset() { path = emptyList(); index = 0; goal = null }
+    private var retryDistance = 0f
+    private var direct = false
+    fun reset() { path = emptyList(); index = 0; goal = null; retryDistance = 0f; direct = false }
     fun canReach(x: Float, z: Float, tx: Float, tz: Float) =
         CityRoutes.clearLine(CityPoint(x,z),CityPoint(tx,tz))
 
@@ -144,20 +180,39 @@ class CityWalker {
         if (distance <= 0f) return x to z
         val start = CityPoint(x,z)
         val target = CityPoint(tx,tz)
-        if (CityRoutes.clearLine(start,target)) {
+        val previous = goal
+        if (direct && previous == target) return advance(start,target,distance)
+        if (direct && previous!=null && hypot(tx-x,tz-z)<=2f && hypot(tx-previous.x,tz-previous.z)<=.5f) {
+            val next=advance(start,target,distance)
+            val clear=if (hypot(next.first-x,next.second-z)<=.3f)
+                CityDecor.canStand(next.first,next.second) else
+                CityRoutes.clearLine(start,CityPoint(next.first,next.second))
+            if (clear) { goal=target; return next }
+        }
+        val sameGoal = previous != null && kotlin.math.hypot(previous.x-tx,previous.z-tz) <= 6f
+        if (sameGoal && retryDistance > 0f) {
+            retryDistance = (retryDistance-distance).coerceAtLeast(0f)
+            return x to z
+        }
+        if ((!sameGoal || index >= path.size) && CityRoutes.clearLine(start,target)) {
             reset()
+            goal=target
+            direct=true
             return advance(start,target,distance)
         }
-        val previous = goal
-        if (previous == null || kotlin.math.hypot(previous.x-tx,previous.z-tz) > 6f || index >= path.size) {
-            path = CityRoutes.path(start,target)
+        if (!sameGoal || index >= path.size) {
+            direct=false
+            path = CityRoutes.path(start,target,maxSearch)
             index = 1
             goal = target
+            if (path.isEmpty()) {
+                retryDistance = 4f
+                return x to z
+            }
         }
         while (index < path.size && kotlin.math.hypot(path[index].x-x,path[index].z-z) < .05f) index++
         if (index >= path.size) return x to z
         val next = path[index]
-        if (!CityRoutes.clearLine(start,next)) { reset(); return x to z }
         return advance(start,next,distance)
     }
 

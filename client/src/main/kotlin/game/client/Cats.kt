@@ -64,7 +64,8 @@ internal class Cats {
     internal fun all(): Collection<View> = views.values
 
     fun applySnapshot(entities: List<EntitySnapshot>) {
-        val cats = entities.filter { it.type == WorldRules.CAT_TYPE }
+        val cats = entities.filter { it.type == WorldRules.CAT_TYPE ||
+            it.type == WorldRules.DOG_TYPE || it.type == WorldRules.CHICKEN_TYPE }
         for (cat in cats) {
             val view = views.getOrPut(cat.id) { View(cat) }
             if (hypot(view.x - cat.x, view.z - cat.z) > 8f) {
@@ -89,15 +90,21 @@ internal class Cats {
         }
     }
 
-    fun draw(frustum: Matrix4f? = null) {
+    fun draw(frustum: Matrix4f? = null, eye: org.joml.Vector3f? = null,
+             loaded: (Float,Float)->Boolean = { _,_ -> true }) {
         for (view in views.values) {
+            if (!loaded(view.x,view.z)) continue
+            val distance=eye?.let { hypot(it.x-view.x,it.z-view.z) } ?: 0f
+            val range=CityActorDetail.range(RenderQuality.current)
+            if (distance>range.far) continue
             if (frustum != null && !frustum.testSphere(view.x, view.y + .15f, view.z, .5f)) continue
             glPushMatrix()
             try {
                 glTranslatef(view.x, view.y, view.z)
                 // The model's face points along +Z, as does a zero server yaw.
                 glRotatef(view.yaw * 180f / PI.toFloat(), 0f, 1f, 0f)
-                view.drawModel()
+                if (view.target.type == WorldRules.CAT_TYPE && distance<range.full) view.drawModel()
+                else drawCourtyardAnimal(view.target.type, if (distance>range.full) 0f else view.time)
             } finally {
                 glPopMatrix()
             }

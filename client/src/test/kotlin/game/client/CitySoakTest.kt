@@ -40,7 +40,8 @@ class CitySoakTest {
         val seconds = (System.getenv("CITY_SOAK_SECONDS")?.toIntOrNull() ?: 1200).coerceAtLeast(5)
         val width = System.getenv("CITY_SOAK_WIDTH")?.toIntOrNull() ?: 1280
         val height = System.getenv("CITY_SOAK_HEIGHT")?.toIntOrNull() ?: 720
-        val dir = File("build/reports/city-soak").apply { mkdirs() }
+        val liveProfile=System.getenv("CITY_SOAK_LOCAL")=="1"
+        val dir = File(if (liveProfile) "build/reports/city-soak-live" else "build/reports/city-soak").apply { mkdirs() }
         val marker = File(dir,"render.pid")
         check(glfwInit())
         glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE)
@@ -54,8 +55,20 @@ class CitySoakTest {
         var stream=CityStream("city-full")
         var legacy: TerrainChunks? = null
         val sites=CitySiteRenderer()
-        val people=CityResidents()
+        // Exercise the full schedule even while the game is configured to force daytime.
+        val people=CityResidents(forceDay=false)
         val actors=Residents().apply { cityWorld=true }
+        val animals=Cats()
+        val traffic=CityCarriageRenderer()
+        val live=if (liveProfile) LocalCitySimulation() else null
+        val market=if (liveProfile) CityPlaces.all.first { it.kind==CityPlaces.Kind.FISH }.door else null
+        fun routePosition(t: Double): Pair<Float,Float> = if (market==null) routeAt(t) else
+            (market.x+sin(t*.2).toFloat()*12f) to (market.z+cos(t*.2).toFloat()*12f)
+        var lastSimulation=0.0
+        var lastTickMs=0.0
+        var states=emptyList<EntitySnapshot>()
+        val populationLog=File(dir,"population.csv").bufferedWriter()
+        populationLog.write("seconds,simulation_ms,active_residents,drawn_residents,near_entities,snapshot_bytes\n")
         val cpu=ManagementFactory.getThreadMXBean()
         val heap=ManagementFactory.getMemoryMXBean()
         val buffers=ManagementFactory.getPlatformMXBeans(java.lang.management.BufferPoolMXBean::class.java)
@@ -121,12 +134,14 @@ class CitySoakTest {
                         "rapid" -> route[(t*3).toInt()%route.size]
                         "idle" -> 0f to 0f
                         "legacy" -> 0f to -4f
-                        else -> routeAt(t)
+                        else -> routePosition(t)
                     }
-                    val eye=Vector3f(pos.first,if(phase=="legacy") 2.15f else 18f+4f*sin(t*.1).toFloat(),pos.second)
-                    val ahead=routeAt(t+.5)
+                    val eye=Vector3f(pos.first,if(phase=="legacy") 2.15f else if (liveProfile)
+                        CityTerrain.walkingHeight(pos.first,pos.second)+2.3f else 18f+4f*sin(t*.1).toFloat(),pos.second)
+                    val ahead=routePosition(t+.5)
                     val target=if(phase=="legacy") Vector3f(0f,1.25f,0f)
                         else if(phase=="rapid" || phase=="idle") Vector3f(eye.x+5,5f,eye.z+10)
+                        else if (market!=null) Vector3f(market.x,CityTerrain.walkingHeight(market.x,market.z)+1.5f,market.z)
                         else Vector3f(ahead.first,4f,ahead.second)
                     val view=Matrix4f().lookAt(eye,target,Vector3f(0f,1f,0f))
                     val dt=((now-last)/1e9).toFloat().coerceIn(.001f,.1f)
@@ -159,16 +174,40 @@ class CitySoakTest {
                         lighting.end()
                         sites.draw(eye)
                         afterSites=System.nanoTime()
-                        val wall=System.currentTimeMillis()/1000.0
-                        people.update(now,wall,dt,emptyList())
-                        actors.applyCivilians(people.snapshots())
-                        actors.applyGuards(CityRoutes.guards.mapIndexed { i, route ->
-                            val (p,yaw)=route.sample(wall)
-                            EntitySnapshot(2300L+i,p.x,CityTerrain.walkingHeight(p.x,p.z),p.z,yaw,
-                                WorldRules.CITY_GUARD_TYPE,0,3)
-                        },wall)
-                        actors.update(wall)
-                        actors.draw(t.toFloat(),true,Matrix4f(projection).mul(view))
+                        live?.setObserver(eye.x,eye.z,emptyList())
+                        if (live!=null && live.snapshots!==states) {
+                            states=live.snapshots
+                            actors.applyCivilians(states.filter { it.type==WorldRules.TOWN_RESIDENT_TYPE })
+                            actors.applyGuards(CityRoutes.guards.mapIndexed { i, route ->
+                                val (p,yaw)=route.sample(System.currentTimeMillis()/1000.0)
+                                EntitySnapshot(2300L+i,p.x,CityTerrain.walkingHeight(p.x,p.z),p.z,yaw,
+                                    WorldRules.CITY_GUARD_TYPE,0,3)
+                            })
+                            animals.applySnapshot(states); traffic.apply(states)
+                        } else if (live==null && (t-lastSimulation>=.1 || states.isEmpty())) {
+                            val tickStart=System.nanoTime()
+                            val wall=t
+                            people.update(now,wall,(t-lastSimulation).toFloat().coerceIn(0f,.2f),
+                                emptyList(),listOf(CityPoint(eye.x,eye.z)))
+                            states=people.snapshots(CityPoint(eye.x,eye.z))
+                            actors.applyCivilians(states.filter { it.type==WorldRules.TOWN_RESIDENT_TYPE })
+                            actors.applyGuards(CityRoutes.guards.mapIndexed { i, route ->
+                                val (p,yaw)=route.sample(wall)
+                                EntitySnapshot(2300L+i,p.x,CityTerrain.walkingHeight(p.x,p.z),p.z,yaw,
+                                    WorldRules.CITY_GUARD_TYPE,0,3)
+                            },wall)
+                            animals.applySnapshot(states)
+                            traffic.apply(states)
+                            lastTickMs=(System.nanoTime()-tickStart)/1e6
+                            lastSimulation=t
+                        }
+                        actors.update(if (liveProfile) System.currentTimeMillis()/1000.0 else t)
+                        animals.update(dt)
+                        val loaded: (Float,Float)->Boolean = { x,z -> stream.isLoaded(x,z) && landscape.isLoaded(x,z) }
+                        val vp=Matrix4f(projection).mul(view)
+                        actors.draw(t.toFloat(),true,vp,eye,loaded)
+                        animals.draw(vp,eye,loaded)
+                        traffic.draw(eye,vp,loaded)
                         afterActors=System.nanoTime()
                     }
                     scene.finish()
@@ -204,6 +243,12 @@ class CitySoakTest {
                         val used=heap.heapMemoryUsage.used
                         maxHeap=max(maxHeap,used)
                         val direct=buffers.filter { it.name=="direct" }.sumOf { it.memoryUsed.coerceAtLeast(0) }
+                        val bytes=GameProtocol.encodeSnapshot(WorldSnapshot(1L,
+                            listOf(PlayerSnapshot(1L,eye.x,eye.y,eye.z,0f)),entities=states)).toByteArray().size
+                        populationLog.write(listOf(fmt(t),if (liveProfile) "-1" else fmt(lastTickMs),
+                            if (liveProfile) -1 else people.activeCount(),
+                            actors.lastDrawn,states.size,bytes).joinToString(",")+"\n")
+                        populationLog.flush()
                         csv.write(listOf(fmt(t),phase,frameTimes.size,fmt(frameTimes.average()),
                             fmt(percentile(frameTimes,.5)),fmt(percentile(frameTimes,.95)),
                             fmt(percentile(frameTimes,.99)),fmt(frameTimes.maxOrNull()?:0.0),
@@ -223,11 +268,13 @@ class CitySoakTest {
             println("City soak completed frames="+count+" maxLoaded="+maxLoaded+" maxDetailed="+maxDetailed+" maxHeap="+maxHeap)
         } finally {
             slow.close()
+            populationLog.close()
+            live?.close()
             marker.delete()
             if(query!=0) glDeleteQueries(query)
             legacy?.dispose()
             stream.close(); landscape.close(); lighting.close()
-            scene.dispose(); Materials.dispose(); GlbModels.dispose(); ObjModels.dispose(); Ui.dispose()
+            scene.dispose(); CityCrowdModels.dispose(); Materials.dispose(); GlbModels.dispose(); ObjModels.dispose(); Ui.dispose()
             RenderQuality.current=previous
             glfwDestroyWindow(window); GL.setCapabilities(null); glfwTerminate()
         }

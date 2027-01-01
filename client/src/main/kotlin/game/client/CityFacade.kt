@@ -401,6 +401,17 @@ internal object CityFacade {
         val chimneyX=if (hash(plot.id) and 1 == 0) w*.27f else -w*.27f
         box(chimneyX,h+rise*.68f,0f,.65f,1.45f,.70f,0x806653)
         box(chimneyX,h+rise*.68f+1.32f,0f,.82f,.17f,.87f,base)
+        // Rainwater pipes on exposed fronts, kept clear of door bays.
+        if (Side.FRONT in plot.exposed) {
+            val x=w/2-.32f
+            if (plot.allows(Side.FRONT,x,w,.22f)) {
+                val z=-d/2-.15f
+                val metal=0x635B4D
+                box(x,.30f,z,.12f,h-.30f,.12f,metal)
+                box(x,h-.15f,z-.05f,.18f,.22f,.23f,metal)
+                box(x,.22f,z-.12f,.14f,.14f,.34f,metal)
+            }
+        }
         return Model(faces)
     }
 }

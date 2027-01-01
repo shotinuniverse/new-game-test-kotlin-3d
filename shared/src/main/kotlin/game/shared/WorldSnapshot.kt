@@ -74,7 +74,15 @@ data class EntitySnapshot(
     val weapon: Weapon = Weapon.SWORD,
     val attackProgress: Float = -1f,
     val animalState: AnimalState? = null,
+    val vehicle: CityCarriages.VehiclePose? = null,
 )
+
+/** Compact map markers, sent only while the overview is open. */
+data class CityMapActor(val id: Long,val x: Float,val z: Float,val type: String) {
+    companion object {
+        fun from(entity: EntitySnapshot) = CityMapActor(entity.id,entity.x,entity.z,entity.type)
+    }
+}
 
 data class ChestSnapshot(val id: Long, val x: Float, val y: Float, val z: Float, val isOpen: Boolean)
 
@@ -115,5 +123,6 @@ data class WorldSnapshot(
     /** Надетые экземпляры оружия для владельца: они не входят в рюкзак inventory, но доступны по invId. */
     val equippedInventory: List<InventoryEntry>? = emptyList(),
     val siteProfile: SiteProfile = SiteProfile.LEGACY,
+    val cityOverview: List<CityMapActor>? = null,
 )
 

@@ -188,6 +188,7 @@ class GameWindow(
         residents.nearest(player.position,liveCity) else null
 
     private var mapOpen = false
+    private val cityWorldMap=CityWorldMap()
     private var mapDragging = false
     private val camera = FollowCamera()
     private val debugCamera = DebugFlight()
@@ -202,6 +203,7 @@ class GameWindow(
         }
     }
     private var cityPreview: CityStream? = null
+    private val cityCarriages = CityCarriageRenderer()
     private var cityLandscape: CityLandscape? = null
     private val cityLighting = CityLighting()
     private var cityFacades = true
@@ -211,11 +213,17 @@ class GameWindow(
     private var liveCity = false
     private var localCity = false
     private val localPositions = mutableMapOf<Boolean, Pair<Vector3f,Float>>()
-    private val cityPreviewPeople by lazy { game.shared.CityResidents() }
+    private var localCitySimulation: LocalCitySimulation? = null
+    private var lastLocalCityActors: List<game.shared.EntitySnapshot>? = null
+    private var citySimulationNs = 0L
     private var cityLastFrame = 0f
     private fun selectLocalWorld(city: Boolean) {
         localPositions[localCity] = Vector3f(player.position) to player.yaw
         localCity = city
+        localCitySimulation?.close()
+        localCitySimulation=if (city) LocalCitySimulation() else null
+        lastLocalCityActors=null
+        citySimulationNs = 0L
         liveCity = city
         player.cityWorld = city
         residents.cityWorld = city
@@ -402,7 +410,7 @@ class GameWindow(
                 if (physical == GLFW_KEY_F7 && action == GLFW_PRESS && !mainMenu && link == null &&
                     !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
                     selectLocalWorld(!localCity)
-                    cityDebugLight = null
+                    cityDebugLight=null
                     if (debugCamera.active) debugCamera.toggle(player.position,player.yaw)
                     showNotice(if (localCity) "Городской мир" else "Старая карта",3f)
                     return@glfwSetKeyCallback
@@ -421,7 +429,7 @@ class GameWindow(
                     showNotice("Качество: ${RenderQuality.current.label}",3f)
                     return@glfwSetKeyCallback
                 }
-                if (liveCity && physical == GLFW_KEY_F3 && action == GLFW_PRESS &&
+                if (!game.shared.WorldTime.FORCE_DAY && liveCity && physical == GLFW_KEY_F3 && action == GLFW_PRESS &&
                     !isOverlayOpen && !mapOpen && uiMode == UiMode.NONE) {
                     cityDebugLight=when (cityDebugLight) { null -> 1f; 1f -> 0f; else -> null }
                     showNotice(when (cityDebugLight) { 1f -> "День"; 0f -> "Ночь"; else -> "Игровое время" },3f)
@@ -517,7 +525,13 @@ class GameWindow(
                     setMapOpen(!mapOpen)
                     return@glfwSetKeyCallback
                 }
-                if (mapOpen) return@glfwSetKeyCallback
+                if (mapOpen) {
+                    if (liveCity && action==GLFW_PRESS && physical in listOf(GLFW_KEY_EQUAL,GLFW_KEY_KP_ADD,GLFW_KEY_MINUS,GLFW_KEY_KP_SUBTRACT)) {
+                        val step=if (physical==GLFW_KEY_EQUAL || physical==GLFW_KEY_KP_ADD) 1f else -1f
+                        withWindowSize { w,h -> cityWorldMap.zoom(step,w,h,w/2,h/2) }
+                    }
+                    return@glfwSetKeyCallback
+                }
                 if (action == GLFW_PRESS || action == GLFW_REPEAT) {
                     when (key) {
                         GLFW_KEY_W -> input = input.copy(forward = true)
@@ -606,7 +620,8 @@ class GameWindow(
                 val y = ypos.toFloat()
                 if (uiMode == UiMode.INVENTORY && dressing.dragging) dressing.angle += (x-cursorX)*0.65f
                 if (mapOpen && mapDragging) withWindowSize { w, h ->
-                    worldMap.pan(x - cursorX, y - cursorY, w, h)
+                    if (liveCity) cityWorldMap.pan(x-cursorX,y-cursorY,w,h)
+                    else worldMap.pan(x - cursorX, y - cursorY, w, h)
                 }
                 cursorX = x
                 val dy = y - cursorY
@@ -628,6 +643,12 @@ class GameWindow(
                 }
                 if (bindings.action(physical) == ATTACK) attackInput(action)
                 if (mapOpen) {
+                    if (liveCity && button==GLFW_MOUSE_BUTTON_LEFT && action==GLFW_PRESS) {
+                        var handled=false
+                        withWindowSize { w,h -> handled=cityWorldMap.click(cursorX,cursorY,w,h,
+                            game.shared.CityPoint(player.position.x,player.position.z)) }
+                        if (handled) return@glfwSetMouseButtonCallback
+                    }
                     if (button == GLFW_MOUSE_BUTTON_LEFT) mapDragging = action == GLFW_PRESS
                     return@glfwSetMouseButtonCallback
                 }
@@ -651,7 +672,8 @@ class GameWindow(
             glfwSetScrollCallback(window) { _, _, yoffset ->
                 if (isOverlayOpen) return@glfwSetScrollCallback
                 if (mapOpen) {
-                    withWindowSize { w, h -> worldMap.zoom(yoffset.toFloat(), w, h, cursorX, cursorY) }
+                    withWindowSize { w, h -> if (liveCity) cityWorldMap.zoom(yoffset.toFloat(),w,h,cursorX,cursorY)
+                        else worldMap.zoom(yoffset.toFloat(), w, h, cursorX, cursorY) }
                     return@glfwSetScrollCallback
                 }
                 if (uiMode == UiMode.INVENTORY) {
@@ -702,7 +724,7 @@ class GameWindow(
                     }
                 }
                 horses.update(dt)
-                if (link == null && !mainMenu) {
+                if (link == null && !mainMenu && !localCity) {
                     offlineAnimals.update(dt)
                     cats.applySnapshot(offlineAnimals.snapshots())
                 }
@@ -795,15 +817,23 @@ class GameWindow(
                 }
                 if (localCity) {
                     val seconds=System.currentTimeMillis()/1000.0
-                    val people=cityPreviewPeople
-                    people.update(System.nanoTime(),seconds,dt,
+                    val now=System.nanoTime()
+                    localCitySimulation?.setObserver(player.position.x,player.position.z,
                         if (player.weapon != Weapon.HOLSTERED) listOf(player.feet()) else emptyList())
-                    residents.applyCivilians(people.snapshots())
-                    residents.applyGuards(game.shared.CityRoutes.guards.mapIndexed { i, route ->
-                        val (p,yaw)=route.sample(seconds)
-                        game.shared.EntitySnapshot(2300L+i,p.x,game.shared.CityTerrain.walkingHeight(p.x,p.z),
-                            p.z,yaw,WorldRules.CITY_GUARD_TYPE,0,3)
-                    },seconds)
+                    val cityActors=localCitySimulation?.snapshots
+                    if (cityActors!=null && cityActors!==lastLocalCityActors) {
+                        lastLocalCityActors=cityActors
+                        residents.applyCivilians(cityActors)
+                        cats.applySnapshot(cityActors)
+                    }
+                    if (citySimulationNs==0L || now-citySimulationNs>=100_000_000L) {
+                        citySimulationNs=now
+                        residents.applyGuards(game.shared.CityRoutes.guards.mapIndexed { i, route ->
+                            val (p,yaw)=route.sample(seconds)
+                            game.shared.EntitySnapshot(2300L+i,p.x,game.shared.CityTerrain.walkingHeight(p.x,p.z),
+                                p.z,yaw,WorldRules.CITY_GUARD_TYPE,0,3)
+                        },seconds)
+                    }
                     residents.update(seconds)
                 } else if (!mainMenu) {
                     val armed = if (!session.isOnline && !player.isDead && player.weapon != Weapon.HOLSTERED)
@@ -816,7 +846,8 @@ class GameWindow(
                     night = 1f-daylight(), leaves = if (nearTrees) 1f else 0f,
                     swimming = swimming && WaterAudio.inWater(player.position.x, player.position.y, player.position.z),
                     lake = WaterAudio.lakeProximity(player.position.x, player.position.z),
-                    npcSteps = residents.people.mapIndexedNotNull { index,npc ->
+                    npcSteps = residents.actorIndices().mapNotNull { index ->
+                        val npc=residents.people[index]
                         val distance = player.position.distance(npc.pos)
                         if (!npc.walking || distance >= 10f) null
                         else index to (0.7f*(1f-distance/10f)*(1f-distance/10f))
@@ -909,8 +940,11 @@ class GameWindow(
                 glfwPollEvents()
             }
         } finally {
+            localCitySimulation?.close()
+            localCitySimulation=null
             GameAudio.stop()
             if (window != 0L) {
+                cityWorldMap.dispose()
                 scenePass.dispose()
                 cityLighting.close()
                 facadeGallery?.close()
@@ -922,6 +956,7 @@ class GameWindow(
                 terrain.dispose()
                 TownRenderer.dispose()
                 SkeletalModel.disposeClothing()
+                CityCrowdModels.dispose()
                 battleFeedback.dispose()
                 worldMap.dispose()
                 Materials.dispose()
@@ -1238,7 +1273,7 @@ class GameWindow(
         }
     }
 
-    private fun skyState(): SkyState = SkyCycle.state(worldView.worldMillis())
+    private fun skyState(): SkyState = SkyCycle.state(game.shared.WorldTime.displayMillis(worldView.worldMillis()))
     private fun daylight(): Float = skyState().daylight
 
     private fun drawScene(cameraPos: Vector3f, viewProjection: Matrix4f) {
@@ -1250,7 +1285,7 @@ class GameWindow(
             org.lwjgl.opengl.GL20.glUseProgram(0)
             glDisable(GL_TEXTURE_2D)
             glDisable(GL_LIGHTING)
-            cityLighting.begin(cityDaylight(),RenderQuality.current)
+            cityLighting.begin(cityDaylight(),RenderQuality.current,cameraPos)
             val dt = (glfwGetTime().toFloat() - cityLastFrame).coerceIn(0f,.1f)
             it.draw(cameraPos, dt)
             if (liveCity) {
@@ -1265,8 +1300,16 @@ class GameWindow(
                 cityLighting.end()
                 glDisable(GL_FOG)
                 citySites.draw(cameraPos,labStage)
+                cityCarriages.apply(if (localCity) lastLocalCityActors.orEmpty()
+                    else lastServerSnapshot?.entities.orEmpty())
+                val actorChunkLoaded: (Float,Float)->Boolean = { x,z ->
+                    cityPreview?.isLoaded(x,z)==true && cityLandscape?.isLoaded(x,z)==true
+                }
+                cityCarriages.draw(cameraPos,viewProjection,actorChunkLoaded)
                 player.drawBody()
-                residents.draw(glfwGetTime().toFloat(),drawCivilians = true,view = viewProjection)
+                residents.draw(glfwGetTime().toFloat(),drawCivilians = true,view = viewProjection,eye = cameraPos,
+                    loaded = actorChunkLoaded)
+                cats.draw(viewProjection,cameraPos,actorChunkLoaded)
                 remotePlayers.values.filter { !it.isDead }.forEach { it.drawBody() }
                 serverCreeps.values.forEach { it.drawBody() }
                 if (localCity) entities.forEach { it.drawBody() }
@@ -1393,7 +1436,13 @@ class GameWindow(
         }
 
         if (!mainMenu && !isOverlayOpen) {
-            if (mapOpen) worldMap.drawFull(w, h, mapMarkers())
+            if (mapOpen) {
+                if (liveCity) cityWorldMap.draw(w,h,(localCitySimulation?.overview
+                    ?: link?.snapshot?.cityOverview.orEmpty()).filter {
+                        it.type==WorldRules.TOWN_RESIDENT_TYPE || it.type==WorldRules.CITY_GUARD_TYPE
+                    },game.shared.CityPoint(player.position.x,player.position.z))
+                else worldMap.drawFull(w, h, mapMarkers())
+            }
             else if (uiMode == UiMode.INVENTORY) {
                 dressing.draw(w,h,cursorX,cursorY,player,lastServerSnapshot, {
                     player.wardrobe = it
@@ -1636,7 +1685,9 @@ class GameWindow(
         input = PlayerInput()
         isCrouching = false
         player.isCrouching = false
-        if (open) worldMap.reset()
+        if (open) { worldMap.reset(); cityWorldMap.reset() }
+        localCitySimulation?.overviewEnabled=open
+        link?.cityOverviewEnabled=open && liveCity
         glfwSetInputMode(windowHandle, GLFW_CURSOR, if (open) GLFW_CURSOR_NORMAL else GLFW_CURSOR_DISABLED)
     }
 
