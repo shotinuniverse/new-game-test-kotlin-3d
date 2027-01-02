@@ -14,6 +14,7 @@ internal class PlayerPresence(
 
     private data class ActiveSession(val token: String, val expiresAt: Instant)
     private val sessionByPlayer = HashMap<Long, ActiveSession>()
+    private val departedByPlayer = HashMap<Long, ActiveSession>()
 
     fun isJoined(playerId: Long): Boolean = players[playerId]?.let { sessionIsActive(it, clock.nanoTime()) } ?: false
 
@@ -55,7 +56,18 @@ internal class PlayerPresence(
     }
 
     fun attach(playerId: Long, token: String, expiresAt: Instant) {
+        departedByPlayer.remove(playerId)
         sessionByPlayer[playerId] = ActiveSession(token, expiresAt)
+    }
+
+    fun depart(playerId: Long) {
+        sessionByPlayer.remove(playerId)?.let { departedByPlayer[playerId] = it }
+    }
+
+    fun authorizeDeparted(token: String?, playerId: Long): Boolean {
+        val expected = departedByPlayer[playerId] ?: return false
+        if (token == null) return false
+        return expected.expiresAt.isAfter(clock.instant()) && sameSecret(expected.token, token)
     }
 
     fun ownerOf(token: String): Long? =
@@ -63,7 +75,11 @@ internal class PlayerPresence(
 
     fun remove(playerId: Long) {
         sessionByPlayer.remove(playerId)
+        departedByPlayer.remove(playerId)
     }
 
-    fun clear() = sessionByPlayer.clear()
+    fun clear() {
+        sessionByPlayer.clear()
+        departedByPlayer.clear()
+    }
 }

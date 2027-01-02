@@ -10,6 +10,38 @@ class SkeletalModel {
     companion object {
         private const val JUMP_CLIP_DURATION = 20f / 24f
         private const val NATIVE_BLEND_SEC = 0.24f
+        // v83 Carry_Long Weapon socket relative to the posed wrist node, column-major.
+        private val CARRY_SOCKET_REL = floatArrayOf(
+            -0.53731805f, 0.83872987f, -0.08842957f, 0f,
+            0.71068076f, 0.50673723f, 0.48800557f, 0f,
+            0.45411549f, 0.19936878f, -0.86834921f, 0f,
+            -0.02680217f, 0.11122522f, -0.00193626f, 1f,
+        )
+        internal fun carryClip(modelKey: String) = when (modelKey) {
+            "H2", "K3" -> "Ready_Short"
+            else -> "WeaponStance"
+        }
+
+        internal fun shortGrip(modelKey: String) = modelKey == "H2" || modelKey == "K3"
+
+        internal fun attackClip(modelKey: String, stage: Int): String? = when (modelKey) {
+            "T1" -> "T1_Chop"
+            "K3" -> when (stage) {
+                2 -> "K3_Abdomen"
+                3 -> "K3_Slice"
+                else -> "K3_High"
+            }
+            "H2" -> if (stage == 2) "H2_Abdomen" else "H2_High"
+            else -> null
+        }
+
+        // v78 H2 and K3 share the same wrist-relative socket in glTF coordinates.
+        private val SHORT_SOCKET_REL = floatArrayOf(
+            -0.6083f, 0.3184f, 0.7271f, 0f,
+            0.7860f, 0.3693f, 0.4958f, 0f,
+            -0.1107f, 0.8731f, -0.4749f, 0f,
+            -0.0280f, 0.1079f, 0.0025f, 1f,
+        )
         private var clothingContext: org.lwjgl.opengl.GLCapabilities? = null
         private val clothingLists = mutableMapOf<Pair<Int,String>,Int>()
         internal fun disposeClothing() {
@@ -69,6 +101,9 @@ class SkeletalModel {
     private var lastNativeDrawNs = 0L
     internal var nativeLocomotionClip: String? = null
     internal var nativeLocomotionPhase: Float = 0f
+    internal var attackOverlay: String? = null
+    internal var attackPhase = 0f
+    internal var meleeModelKey: String = game.shared.WeaponRules.DEFAULT_MODEL_KEY
     internal var investigatorResource = when {
         java.lang.Boolean.getBoolean("game.hero.investigator") -> "/meshes/hero_investigator.glb"
         java.lang.Boolean.getBoolean("game.hero.nobleman") -> "/meshes/hero-nobleman-preview.glb"
@@ -103,6 +138,7 @@ class SkeletalModel {
 
     fun reset() {
         nativeLocomotionClip = null
+        attackOverlay = null
         for (bone in bones) {
             bone.animRot.zero()
             bone.animPos.zero()
@@ -172,13 +208,11 @@ class SkeletalModel {
     private fun drawInvestigator(drawRightHand: (() -> Unit)?, resource: String,
                                  gripX: Float, gripY: Float, gripZ: Float, swordGrip: Boolean = false,
                                  pistolGrip: Boolean = false) {
-        // In bind space the hilt runs from the little finger towards the index.
         val gripFrame = Quaternionf().rotateY(-.419f).rotateX(1.5707963f)
         val byName = bones.associateBy { it.name }
         val scale = .716f
         val nativeClip = nativeLocomotionClip
-        if (resource == "/meshes/hero-nobleman-underwear-preview.glb" && nativeClip != null &&
-            drawRightHand == null && !swordGrip && !pistolGrip) {
+        if (resource == "/meshes/hero-nobleman-underwear-preview.glb" && nativeClip != null) {
             val nowNs = System.nanoTime()
             val dt = if (lastNativeDrawNs == 0L) 0.016f else ((nowNs - lastNativeDrawNs) / 1e9).toFloat().coerceIn(0.005f, 0.1f)
             lastNativeDrawNs = nowNs
@@ -196,22 +230,45 @@ class SkeletalModel {
                 lastNativeClip = nativeClip
             }
             nativeBlendElapsedSec += dt
-            val phaseNorm = if (nativeClip == "Jump") {
-                jumpElapsedSec += dt
-                (jumpElapsedSec / JUMP_CLIP_DURATION).coerceIn(0f, 1f)
-            } else {
-                ((nativeLocomotionPhase / (2f * Math.PI.toFloat())) % 1f + 1f) % 1f
+            val phaseNorm = when (nativeClip) {
+                "Jump" -> {
+                    jumpElapsedSec += dt
+                    (jumpElapsedSec / JUMP_CLIP_DURATION).coerceIn(0f, 1f)
+                }
+                "WeaponStance", "Ready_Short" -> 0f
+                else -> ((nativeLocomotionPhase / (2f * Math.PI.toFloat())) % 1f + 1f) % 1f
             }
             lastNativePhaseNorm = phaseNorm
+            var bindPose: List<Matrix4f>? = null
+            val attachWeapon: (List<GlbPose.Node>, List<Matrix4f>) -> Unit = { nodes, world ->
+                if (drawRightHand != null) {
+                    val joint = nodes.indexOfFirst { it.name == "wrist" }
+                    if (joint >= 0) {
+                        if (swordGrip && !pistolGrip) {
+                            glPushMatrix()
+                            try {
+                                glMultMatrixf(world[joint].get(FloatArray(16)))
+                                glMultMatrixf(if (shortGrip(meleeModelKey)) SHORT_SOCKET_REL else CARRY_SOCKET_REL)
+                                drawRightHand()
+                            } finally { glPopMatrix() }
+                        } else {
+                            val bind = bindPose ?: GlbPose.evaluate(nodes, null, 0f).also { bindPose = it }
+                            drawWeaponAtJoint(world[joint], bind[joint], gripX, gripY, gripZ, swordGrip, pistolGrip, drawRightHand)
+                        }
+                    }
+                }
+            }
             glPushMatrix()
             try {
                 glScalef(scale, scale, scale)
                 val from = nativeBlendFromClip
                 if (from != null && nativeBlendElapsedSec < NATIVE_BLEND_SEC) {
                     val w = (1f - nativeBlendElapsedSec / NATIVE_BLEND_SEC).coerceIn(0f, 1f)
-                    GlbModels.drawCycle(resource, nativeClip, phaseNorm, "root", from, nativeBlendFromPhase, w) { _, _ -> }
+                    GlbModels.drawCycle(resource, nativeClip, phaseNorm, "root", from, nativeBlendFromPhase, w,
+                        attackOverlay, attackPhase, rightArmFlush, attachWeapon)
                 } else {
-                    GlbModels.drawCycle(resource, nativeClip, phaseNorm, "root", null, 0f, 0f) { _, _ -> }
+                    GlbModels.drawCycle(resource, nativeClip, phaseNorm, "root", null, 0f, 0f,
+                        attackOverlay, attackPhase, rightArmFlush, attachWeapon)
                 }
             } finally {
                 glPopMatrix()
@@ -225,35 +282,10 @@ class SkeletalModel {
             GlbModels.poseHierarchy(resource, armFlush = rightArmFlush, afterPose = { world, bind, indices ->
                 if (drawRightHand != null) {
                     val joint = checkNotNull(indices["wrist"])
-                    val delta = Matrix4f(world[joint]).mul(Matrix4f(bind[joint]).invert())
-                    glPushMatrix()
-                    try {
-                        glMultMatrixf(delta.get(FloatArray(16)))
-                        if (swordGrip || pistolGrip) {
-                            val origin = bind[joint].getTranslation(Vector3f())
-                            glTranslatef(origin.x + .022f, origin.y - .077f, origin.z + .010f)
-                            if (swordGrip) {
-                                glMultMatrixf(Matrix4f().rotation(gripFrame).rotateY(blade.animRot.y).get(FloatArray(16)))
-                            } else {
-                                // PistolModel's grip is below and behind its origin.
-                                glScalef(1f/scale,1f/scale,1f/scale)
-                                glTranslatef(0f,.15f,.04f)
-                                drawRightHand()
-                            }
-                        } else {
-                        glTranslatef(gripX,gripY,gripZ)
-                        val gripRotation = Quaternionf().rotationTo(
-                            Vector3f(0f,1f,0f),Vector3f(-.407f,0f,.914f).normalize())
-                        glMultMatrixf(Matrix4f().rotation(gripRotation).get(FloatArray(16)))
-                        }
-                        if (!pistolGrip) {
-                            glScalef(1f/scale,1f/scale,1f/scale)
-                            drawRightHand()
-                        }
-                    } finally { glPopMatrix() }
+                    drawWeaponAtJoint(world[joint], bind[joint], gripX, gripY, gripZ, swordGrip, pistolGrip, drawRightHand)
                 }
             }, bindMotion = { name, local, bind ->
-                val bone = byName[name]
+                val bone = if (name == "ForearmBase_R") elbow else byName[name]
                 if (bone != null) {
                     // The study's bone rolls differ from the rigid game's axes.
                     val orientation = bind.getUnnormalizedRotation(Quaternionf())
@@ -292,6 +324,38 @@ class SkeletalModel {
                     local.rotate(Quaternionf().rotationAxis(bend,axis))
                 }
             }) { _, _ -> }
+        } finally { glPopMatrix() }
+    }
+
+    private fun drawWeaponAtJoint(worldJoint: Matrix4f, bindJoint: Matrix4f, gripX: Float, gripY: Float, gripZ: Float,
+                                  swordGrip: Boolean, pistolGrip: Boolean, drawRightHand: () -> Unit) {
+        val scale = .716f
+        val gripRotationFrame = Quaternionf().rotateY(-.419f).rotateX(1.5707963f)
+        val delta = Matrix4f(worldJoint).mul(Matrix4f(bindJoint).invert())
+        glPushMatrix()
+        try {
+            glMultMatrixf(delta.get(FloatArray(16)))
+            if (swordGrip || pistolGrip) {
+                val origin = bindJoint.getTranslation(Vector3f())
+                glTranslatef(origin.x + .022f, origin.y - .077f, origin.z + .010f)
+                if (swordGrip) {
+                    glMultMatrixf(Matrix4f().rotation(gripRotationFrame).rotateY(blade.animRot.y).get(FloatArray(16)))
+                } else {
+                    // PistolModel's grip is below and behind its origin.
+                    glScalef(1f/scale,1f/scale,1f/scale)
+                    glTranslatef(0f,.15f,.04f)
+                    drawRightHand()
+                }
+            } else {
+                glTranslatef(gripX,gripY,gripZ)
+                val gripRotation = Quaternionf().rotationTo(
+                    Vector3f(0f,1f,0f),Vector3f(-.407f,0f,.914f).normalize())
+                glMultMatrixf(Matrix4f().rotation(gripRotation).get(FloatArray(16)))
+            }
+            if (!pistolGrip) {
+                glScalef(1f/scale,1f/scale,1f/scale)
+                drawRightHand()
+            }
         } finally { glPopMatrix() }
     }
 

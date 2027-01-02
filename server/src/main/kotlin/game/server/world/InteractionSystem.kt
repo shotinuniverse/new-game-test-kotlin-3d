@@ -61,7 +61,7 @@ internal class InteractionSystem(
         }
         creeps.firstOrNull { it.slot.id == targetId }?.let { corpse ->
             if (!corpse.isDead) return Outcome.Refused("Противник ещё жив")
-            if (player.distanceSquaredTo(corpse.x, corpse.ground(),corpse.z) > WorldRules.INTERACTION_RANGE)
+            if (player.distanceSquaredTo(corpse.x, corpse.ground(),corpse.z) > WorldRules.INTERACTION_RANGE * WorldRules.INTERACTION_RANGE)
                 return Outcome.Refused("Тело слишком далеко")
             if (corpse.looted) return Outcome.Refused("Тело уже обыскано")
             val type = if (corpse.bandit) GameItems.PISTOL_AMMO else GameItems.POTION

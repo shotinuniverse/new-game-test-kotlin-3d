@@ -21,7 +21,7 @@ internal class GlbAnimatedMesh(
         require(meshNode in nodes.indices)
         require(joints.size == mesh.positions.size / 3 * 4 && weights.size == joints.size)
         buffer = GlbMeshBuffer(mesh)
-        if (skeleton.joints.size <= 48) buffer.configureSkin(joints,weights)
+        if (skeleton.joints.size <= 64) buffer.configureSkin(joints,weights)
     }
 
     fun update(animation: GlbAnimationLoader.Animation?, time: Float): Matrix4f {
@@ -42,7 +42,7 @@ internal class GlbAnimatedMesh(
         fun matrices(): List<Matrix4f> = matrixCache?.getOrPut(meshNode to skeleton) {
             skeleton.jointMatrices(world[meshNode],world)
         } ?: skeleton.jointMatrices(world[meshNode],world)
-        if (Materials.available && Materials.gpuSkinning && skeleton.joints.size <= 48) {
+        if (Materials.available && Materials.gpuSkinning && skeleton.joints.size <= 64) {
             if (cpuGeometry) {
                 buffer.updateGeometry(mesh.positions,mesh.normals)
                 cpuGeometry = false

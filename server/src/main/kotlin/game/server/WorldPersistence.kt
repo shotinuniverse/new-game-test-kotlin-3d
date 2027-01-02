@@ -142,15 +142,18 @@ internal class WorldPersistence(
             ownerWriters?.shutdown()
             thread
         }
-        writer?.join(5_000)
-        check(writer?.isAlive != true) { "Persistence writer did not stop" }
-        check(ownerWriters?.awaitTermination(5, TimeUnit.SECONDS) != false) { "Owner writers did not stop" }
         try {
+            writer?.join(5_000)
+            if (writer?.isAlive == true) writer.interrupt()
+            check(writer?.isAlive != true) { "Persistence writer did not stop" }
+            check(ownerWriters?.awaitTermination(5, TimeUnit.SECONDS) != false) { "Owner writers did not stop" }
+            checkpointPositions()
             flushPersistence()
         } finally {
             synchronized(signal) {
-                thread = null
-                ownerWriters = null
+                if (writer?.isAlive != true) thread = null
+                val writers = ownerWriters
+                if (writers == null || writers.isTerminated) ownerWriters = null
                 requested = false
             }
         }
@@ -158,7 +161,7 @@ internal class WorldPersistence(
 
     fun request() {
         synchronized(signal) {
-            if (thread != null) {
+            if (thread?.isAlive == true) {
                 check(running) { "Persistence writer is stopping" }
                 requested = true
                 signal.notifyAll()
@@ -172,7 +175,7 @@ internal class WorldPersistence(
     fun await(owner: Long? = null) {
         val completion = synchronized(signal) {
             when {
-                thread == null -> null
+                thread?.isAlive != true -> null
                 !running -> error("Persistence writer is stopping")
                 else -> CompletableFuture<Unit>().also {
                     waiters.getOrPut(owner) {

@@ -35,6 +35,7 @@ class Updater(private val install: Install, private val api: GameApi) {
 
     /** Сверяет версию с сервером и ставит новую сборку, если она отличается. */
     fun checkAndInstall(progress: (done: Long, total: Long) -> Unit = { _, _ -> }): UpdateOutcome = try {
+        install.recoverInterruptedInstall()
         val manifest = api.manifest()
         // Контрольная сумма тоже участвует: та же версия, пересобранная заново, обновлением считается
         val current = install.currentVersion()
@@ -67,7 +68,10 @@ class Updater(private val install: Install, private val api: GameApi) {
             validateLibraries(staging.resolve("lib"))
             Files.writeString(staging.resolve(Install.BUILD), manifest.sha256.lowercase())
             // При повторной публикации номера не трогаем старую сборку до полной проверки.
-            if (Files.exists(target)) Files.move(target, previous)
+            if (Files.exists(target)) {
+                Files.writeString(target.resolve(Install.RECOVER_VERSION), "$version\n")
+                Files.move(target, previous)
+            }
             var moved = false
             try {
                 Files.move(staging, target)

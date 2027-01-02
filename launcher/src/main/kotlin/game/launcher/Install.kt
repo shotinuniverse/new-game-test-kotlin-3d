@@ -1,5 +1,6 @@
 package game.launcher
 
+import game.shared.UpdateManifest
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -27,6 +28,44 @@ class Install(val root: Path) {
     /** Версия, которую запускают; null, если установка ещё пуста. */
     fun currentVersion(): String? =
         runCatching { Files.readString(root.resolve(CURRENT)).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Если переустановка той же версии оборвалась после переноса старого каталога,
+     * возвращает его на место до очистки `.update-*`.
+     * Вызывается и из `launcher.bat`/`launcher.sh` до загрузки классов, и из самого лаунчера.
+     */
+    fun recoverInterruptedInstall() {
+        val current = currentVersion()?.takeIf(::safeVersion) ?: return
+        val versions = versionsDir.toAbsolutePath().normalize()
+        if (!Files.isDirectory(versions)) return
+        val target = versions.resolve(current).normalize()
+        if (target.parent != versions) return
+        if (Files.isDirectory(target.resolve("lib"))) return
+        val previous = matchingBackup(versions, current) ?: return
+        if (Files.exists(target)) {
+            if (Files.isDirectory(target.resolve("lib"))) return
+            deleteQuietly(target)
+            if (Files.exists(target)) return
+        }
+        Files.move(previous, target)
+    }
+
+    private fun matchingBackup(versions: Path, current: String): Path? {
+        val backups = Files.list(versions).use { dirs ->
+            dirs.map { dir ->
+                val previous = dir.resolve("previous").toAbsolutePath().normalize()
+                if (!previous.startsWith(versions) || !Files.isDirectory(previous.resolve("lib"))) null
+                else previous to backupVersion(previous)
+            }.toList().filterNotNull()
+        }
+        val marked = backups.filter { it.second == current }.map { it.first }
+        if (marked.size == 1) return marked.single()
+        if (marked.size > 1) return null
+        return backups.filter { it.second.isNullOrEmpty() }.map { it.first }.singleOrNull()
+    }
+
+    private fun backupVersion(previous: Path): String? =
+        runCatching { Files.readString(previous.resolve(RECOVER_VERSION)).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
 
     /** Делает [version] той, которую запускает `launcher.bat`. */
     fun activate(version: String) = writeAtomically(root.resolve(CURRENT), version)
@@ -61,6 +100,15 @@ class Install(val root: Path) {
 
         /** В каталоге версии: контрольная сумма архива, из которого она поставлена. */
         const val BUILD = "build.sha256"
+
+        /** В резервной копии: версия, которой принадлежит `previous`. */
+        const val RECOVER_VERSION = "recover.version"
+
+        fun safeVersion(version: String): Boolean =
+            UpdateManifest.SAFE_NAME.matches(version) &&
+                version != "." && version != ".." &&
+                !version.contains("..") &&
+                !version.endsWith('.')
     }
 }
 

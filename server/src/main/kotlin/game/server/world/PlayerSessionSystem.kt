@@ -188,9 +188,12 @@ internal class PlayerSessionSystem(
         horseSystem.releaseHorse(player)
         persistence.markDeparted(player)
         inventories.remove(playerId)
-        presence.remove(playerId)
+        presence.depart(playerId)
         return true
     }
+
+    fun confirmDepartedLeave(playerId: Long, token: String?): Boolean =
+        players[playerId] == null && presence.authorizeDeparted(token, playerId)
 
     /** Сохранённая координата, если она конечна и в пределах карты; иначе начало координат. */
     private fun stored(value: Float, fallback: Float = 0f) =

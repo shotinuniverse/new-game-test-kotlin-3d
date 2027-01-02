@@ -1120,6 +1120,7 @@ class Player {
         } else {
             val attackProgress = getAttackAnimProgress()
             animateSkeleton(attackProgress)
+            model.meleeModelKey = meleeModelKey
             model.rightArmFlush = woundArmFlush()
             if (isDead) {
                 glTranslatef(0f, 0.12f, 0f)
@@ -1328,6 +1329,9 @@ class Player {
         val rise = if (remote) { if (rising) 1f else 0f } else (0.5f + velocity.y / 9f).coerceIn(0f,1f)
         SkeletalAnimator.animate(model, state, if (remote) animTime * 4f else animTime, crouchAmount, landing, rise,
             legWounded = !isDead && wounds.hasLeg)
+        val gait = model.nativeLocomotionClip
+        val idleMelee = attackProgress <= 0.0001f && !blocking && parryLeft <= 0f &&
+            combo.cooldown <= 0f && !isDead && dodgePose() == null
         if (weapon == Weapon.SWORD) {
             if (parryLeft > 0f && !isDead) {
                 SkeletalAnimator.block(model)
@@ -1335,7 +1339,7 @@ class Player {
                 model.rightArm.animRot.y += sweep * 0.65f
                 model.blade.animRot.z -= sweep * 0.85f
             } else if (blocking && !isDead) SkeletalAnimator.block(model)
-            else SkeletalAnimator.swordAttack(model, attackProgress, swordSkill,
+            else if (!idleMelee) SkeletalAnimator.swordAttack(model, attackProgress, swordSkill,
                 if (remote) remoteSwingStage else combo.stage,
                 if (remote) remoteSwingLinked else combo.linkedFromPrevious,
                 if (remote) remoteSwingLinking else combo.linking)
@@ -1355,5 +1359,28 @@ class Player {
         if (!isDead) dodgePose()?.let { dodge ->
             SkeletalAnimator.dodge(model, dodge.progress, dodge.forward, dodge.strafe)
         }
+        if (weapon == Weapon.SWORD && weaponReady && !isDead && !blocking && parryLeft <= 0f &&
+            dodgePose() == null && gait != null && (attackProgress > 0f || combo.cooldown > 0f)) {
+            SkeletalModel.attackClip(meleeModelKey, if (remote) remoteSwingStage else combo.stage)?.let {
+                model.nativeLocomotionClip = if (gait == "Idle") SkeletalModel.carryClip(meleeModelKey) else gait
+                model.attackOverlay = it
+                model.attackPhase = attackProgress.coerceIn(0f, 1f)
+            }
+        } else if (idleMelee && weapon == Weapon.SWORD && stance == game.shared.CombatStance.NEUTRAL) {
+            if (state == SkeletalAnimator.State.IDLE) model.nativeLocomotionClip = SkeletalModel.carryClip(meleeModelKey)
+            else if (model.nativeLocomotionClip == null && !dodging && !wounds.hasLeg) {
+                model.nativeLocomotionClip = when (state) {
+                    SkeletalAnimator.State.WALK -> "Walk"
+                    SkeletalAnimator.State.SPRINT -> "Sprint"
+                    SkeletalAnimator.State.JUMP, SkeletalAnimator.State.FALL -> "Jump"
+                    else -> null
+                }
+            }
+        }
+    }
+
+    internal fun currentLocomotionClip(): String? {
+        animateSkeleton(0f)
+        return model.nativeLocomotionClip
     }
 }

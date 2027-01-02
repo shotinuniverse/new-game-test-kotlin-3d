@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableDelayedExpansion
 rem Stable launcher entry. It is unpacked once and never updated: it reads current.txt
 rem and starts the launcher from versions\<version>\lib.
 set "ROOT=%~dp0"
@@ -10,6 +10,23 @@ if not exist "%ROOT%\current.txt" (
     exit /b 1
 )
 set /p VERSION=<"%ROOT%\current.txt"
+echo %VERSION%| findstr /r /c:"^[A-Za-z0-9._-][A-Za-z0-9._-]*$" >nul || (
+    echo current.txt has an unsafe version name.
+    pause
+    exit /b 1
+)
+echo %VERSION%| findstr /c:".." >nul && (
+    echo current.txt has an unsafe version name.
+    pause
+    exit /b 1
+)
+if "%VERSION:~-1%"=="." (
+    echo current.txt has an unsafe version name.
+    pause
+    exit /b 1
+)
+if not exist "%ROOT%\versions\%VERSION%\lib\" call :recover
+if /i "%LAUNCHER_RECOVER_ONLY%"=="1" exit /b 0
 
 rem The launcher and the game need Java 21 or newer.
 set "JAVA_EXE="
@@ -47,4 +64,38 @@ for /f "tokens=1,2 delims=." %%a in ("%JV%") do (
 if not defined MAJOR exit /b 0
 echo %MAJOR%| findstr /r "^[0-9][0-9]*$" >nul || exit /b 0
 if %MAJOR% GEQ 21 set "JAVA_EXE=%~1"
+exit /b 0
+
+:recover
+rem Restore the interrupted same-version install before any launcher class is loaded.
+set "PREV="
+set "MARKED=0"
+set "UNMARKED=0"
+set "UNMARKED_PREV="
+pushd "%ROOT%\versions" >nul 2>&1
+for /d %%d in (.update-*) do (
+    if exist "%%d\previous\lib\" (
+        set "MARK="
+        if exist "%%d\previous\recover.version" set /p MARK=<"%%d\previous\recover.version"
+        if "!MARK!"=="!VERSION!" (
+            set /a MARKED+=1
+            set "PREV=%ROOT%\versions\%%d\previous"
+        )
+        if not defined MARK (
+            set /a UNMARKED+=1
+            set "UNMARKED_PREV=%ROOT%\versions\%%d\previous"
+        )
+    )
+)
+popd >nul 2>&1
+if %MARKED% GTR 1 exit /b 0
+if %MARKED% EQU 0 (
+    if %UNMARKED% NEQ 1 exit /b 0
+    set "PREV=%UNMARKED_PREV%"
+)
+if not defined PREV exit /b 0
+if exist "%ROOT%\versions\%VERSION%\lib\" exit /b 0
+if exist "%ROOT%\versions\%VERSION%\" rmdir /s /q "%ROOT%\versions\%VERSION%"
+if exist "%ROOT%\versions\%VERSION%\" exit /b 0
+move "%PREV%" "%ROOT%\versions\%VERSION%" >nul
 exit /b 0

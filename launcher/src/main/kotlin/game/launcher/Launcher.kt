@@ -27,6 +27,7 @@ fun main(args: Array<String>) {
     Log.init(log)
     val install = Install(root)
     val settings = Settings.load(root)
+    install.recoverInterruptedInstall()
     // Прежние версии больше не запускаются — убираем, пока никто не держит их файлы
     install.currentVersion()?.let(install::clean)
     SwingUtilities.invokeAndWait {

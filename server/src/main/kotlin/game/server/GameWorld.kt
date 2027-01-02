@@ -549,6 +549,9 @@ class GameWorld(
 
     fun leave(playerId: Long): Boolean = locked { sessions.leave(playerId) }
 
+    fun confirmDepartedLeave(playerId: Long, token: String?): Boolean =
+        locked { sessions.confirmDepartedLeave(playerId, token) }
+
     fun awaitJoinPersistence(playerId: Long, token: String?): Long? =
         sessions.awaitJoinPersistence(playerId, token)
 
