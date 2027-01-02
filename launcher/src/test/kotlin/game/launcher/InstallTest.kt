@@ -321,6 +321,79 @@ class InstallTest {
     }
 
     @Test
+    fun `interrupted same-version replace restores the previous install`() {
+        publish("1.0")
+        updater.checkAndInstall()
+        val crashDir = install.versionsDir.resolve(".update-crash")
+        Files.createDirectories(crashDir)
+        Files.move(install.versionsDir.resolve("1.0"), crashDir.resolve("previous"))
+        Files.writeString(tmp.resolve("current.txt"), "1.0")
+
+        install.recoverInterruptedInstall()
+
+        assertEquals("1.0", install.currentVersion())
+        assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
+        assertTrue(Files.isDirectory(install.lib("1.0")))
+    }
+
+    @Test
+    fun `recovery ignores a backup that belongs to another version`() {
+        publish("1.0")
+        updater.checkAndInstall()
+        val other = install.versionsDir.resolve(".update-other")
+        Files.createDirectories(other.resolve("previous").resolve("lib"))
+        Files.writeString(other.resolve("previous").resolve("recover.version"), "2.0")
+        Files.move(install.versionsDir.resolve("1.0"), install.versionsDir.resolve(".update-crash").also { Files.createDirectories(it) }.resolve("previous"))
+        Files.writeString(install.versionsDir.resolve(".update-crash").resolve("previous").resolve("recover.version"), "1.0")
+
+        install.recoverInterruptedInstall()
+
+        assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
+        assertTrue(Files.isDirectory(other.resolve("previous").resolve("lib")))
+    }
+
+    @Test
+    fun `unsafe current version does not restore or escape the versions folder`() {
+        publish("1.0")
+        updater.checkAndInstall()
+        val crashDir = install.versionsDir.resolve(".update-crash")
+        Files.createDirectories(crashDir)
+        Files.move(install.versionsDir.resolve("1.0"), crashDir.resolve("previous"))
+        Files.writeString(tmp.resolve("current.txt"), "..\\escape")
+        Files.createDirectories(tmp.resolve("escape").resolve("lib"))
+
+        install.recoverInterruptedInstall()
+
+        assertTrue(Files.isDirectory(crashDir.resolve("previous").resolve("lib")))
+        assertTrue(Files.isDirectory(tmp.resolve("escape").resolve("lib")))
+        assertFalse(Files.isDirectory(install.lib("1.0")))
+    }
+
+    @Test
+    fun `windows launcher restores an interrupted install before loading classes`() {
+        assumeTrue(System.getProperty("os.name").lowercase().contains("win"))
+        publish("1.0")
+        updater.checkAndInstall()
+        val crashDir = install.versionsDir.resolve(".update-crash")
+        Files.createDirectories(crashDir)
+        Files.move(install.versionsDir.resolve("1.0"), crashDir.resolve("previous"))
+        Files.writeString(crashDir.resolve("previous").resolve("recover.version"), "1.0")
+        Files.writeString(tmp.resolve("current.txt"), "1.0")
+        val script = tmp.resolve("launcher.bat")
+        val source = listOf(Path.of("distribution/launcher.bat"), Path.of("launcher/distribution/launcher.bat"))
+            .first { Files.exists(it) }
+        Files.copy(source, script)
+        val process = ProcessBuilder("cmd", "/c", script.toString())
+            .directory(tmp.toFile())
+            .apply { environment()["LAUNCHER_RECOVER_ONLY"] = "1" }
+            .start()
+        assertTrue(process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(0, process.exitValue())
+        assertEquals("jar of 1.0", jarContent("1.0", "game.jar"))
+        assertTrue(Files.isDirectory(install.lib("1.0")))
+    }
+
+    @Test
     fun `clean removes other versions and unfinished downloads`() {
         Files.createDirectories(install.lib("1.0"))
         Files.createDirectories(install.lib("2.0"))

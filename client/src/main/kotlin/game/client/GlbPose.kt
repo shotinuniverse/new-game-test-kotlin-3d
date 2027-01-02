@@ -17,7 +17,13 @@ internal object GlbPose {
 
     fun evaluate(nodes: List<Node>, animation: GlbAnimationLoader.Animation?, time: Float,
                  blend: GlbAnimationLoader.Animation? = null, blendTime: Float = 0f,
-                 weight: Float = 0f): List<Matrix4f> {
+                 weight: Float = 0f): List<Matrix4f> =
+        evaluateLayered(nodes, animation, time, blend, blendTime, weight, null, 0f)
+
+    fun evaluateLayered(nodes: List<Node>, animation: GlbAnimationLoader.Animation?, time: Float,
+                        blend: GlbAnimationLoader.Animation? = null, blendTime: Float = 0f,
+                        weight: Float = 0f, upper: GlbAnimationLoader.Animation?,
+                        upperTime: Float): List<Matrix4f> {
         require(time.isFinite())
         val translations = nodes.map { Vector3f(it.translation) }
         val rotations = nodes.map { Quaternionf(it.rotation) }
@@ -51,6 +57,21 @@ internal object GlbPose {
                 translations[i].lerp(t[i], weight)
                 rotations[i].slerp(r[i], weight)
                 scales[i].lerp(s[i], weight)
+            }
+        }
+        // Keep the gait on the pelvis and legs while the weapon follows the authored swing.
+        if (upper != null) {
+            val mask = BooleanArray(nodes.size)
+            fun mark(index: Int) {
+                if (mask[index]) return
+                mask[index] = true
+                for (child in nodes[index].children) mark(child)
+            }
+            mark(nodes.indexOfFirst { it.name == "spine" }.also { require(it >= 0) })
+            for (channel in upper.channels) {
+                if (!mask[channel.node] || channel.path != "rotation") continue
+                val q = channel.sample(upperTime)
+                rotations[channel.node].set(q[0], q[1], q[2], q[3])
             }
         }
         val parents = IntArray(nodes.size) { -1 }

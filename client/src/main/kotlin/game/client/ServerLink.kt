@@ -42,6 +42,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         try {
             snapshot = readFrame(post("DRESS $selfId ${request.value.code}"))
         } catch (error: GameResponseException) {
+            if (error.status == 503) {
+                notice.set("Смена одежды ещё сохраняется")
+                return
+            }
             if (error.status != 400) throw error
             notice.set("Сервер отклонил смену одежды")
         }
@@ -130,7 +134,7 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     fun equipWeapon(weapon: game.shared.Weapon) {
-        enqueue(Action(GameProtocol.equipRequest(selfId, weapon), ownRespawnCount()))
+        enqueue(Action(GameProtocol.equipRequest(selfId, weapon), ownRespawnCount(), retryable = true))
     }
 
     fun reloadPistol() {
@@ -169,7 +173,10 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     }
 
     fun interact(targetId: Long, respawnCount: Int) {
-        enqueue(Action(GameProtocol.interactRequest(selfId, targetId), respawnCount))
+        enqueue(Action(
+            GameProtocol.interactRequest(selfId, targetId), respawnCount,
+            retryable = true, tradeKey = newRequestKey(),
+        ))
     }
 
     private fun enqueue(action: Action) {
@@ -200,8 +207,14 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
     fun drop(invId: Long): Boolean = trade("Drop") { GameProtocol.dropRequest(selfId, invId) }
 
     /** Ставит сделку в очередь потока синхронизации. Игровой поток отсюда сеть не вызывает. */
-    fun offer(request: String, successNote: String, failureNote: String, retryable: Boolean = false): Boolean =
-        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable))
+    fun offer(
+        request: String,
+        successNote: String,
+        failureNote: String,
+        retryable: Boolean = false,
+        tradeKey: String? = if (retryable) newRequestKey() else null,
+    ): Boolean =
+        actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable, tradeKey))
 
     fun offerInventoryTrade(request: String, successNote: String, failureNote: String): Boolean =
         actions.offer(Action(request, ownRespawnCount(), successNote, failureNote, retryable = true, tradeKey = newRequestKey()))
@@ -315,6 +328,12 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
                 if (error.status != 400) throw error
                 inflight = null
                 action.failureNote?.let(notice::set)
+            } catch (error: Exception) {
+                if (action.retryable) {
+                    notice.set("Сделка ещё обрабатывается")
+                    return
+                }
+                throw error
             }
         }
     }
@@ -325,11 +344,24 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
 
     private fun leave() {
         if (selfId < 0) return
-        try {
-            post(GameProtocol.leaveRequest(selfId))
-            selfId = -1
-        } catch (error: Exception) {
-            System.err.println("Leave failed: ${error.message}")
+        repeat(5) { attempt ->
+            try {
+                post(GameProtocol.leaveRequest(selfId))
+                selfId = -1
+                return
+            } catch (error: GameResponseException) {
+                if (error.status != 503 || attempt == 4) {
+                    System.err.println("Leave failed: ${error.message}")
+                    return
+                }
+                if (!pauseLeaveRetry()) return
+            } catch (error: Exception) {
+                if (attempt == 4) {
+                    System.err.println("Leave failed: ${error.message}")
+                    return
+                }
+                if (!pauseLeaveRetry()) return
+            }
         }
     }
 
@@ -350,9 +382,25 @@ class ServerLink(private val endpoint: URI, private val token: String) : AutoClo
         }
     }
 
+    private fun pauseLeaveRetry(): Boolean = try {
+        Thread.sleep(200)
+        true
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
+    }
+
+    private fun persistTimeout(message: String, tradeKey: String?): Boolean =
+        tradeKey != null ||
+            message.startsWith("LEAVE") || message.startsWith("DRESS") ||
+            message.startsWith("EQUIP") || message.startsWith("RAISE") ||
+            message.startsWith("INTERACT") || message.startsWith("BUY") ||
+            message.startsWith("USE") || message.startsWith("SELL") ||
+            message.startsWith("DROP") || message.startsWith("REPAIR")
+
     private fun post(message: String, tradeKey: String? = null): String {
         val builder = HttpRequest.newBuilder(endpoint)
-            .timeout(Duration.ofSeconds(if (tradeKey == null) 5 else 8))
+            .timeout(Duration.ofSeconds(if (persistTimeout(message, tradeKey)) 8 else 5))
             .header("Authorization", GameApi.authorization(token))
             .header("Content-Type", "text/plain; charset=UTF-8")
             .header(GameProtocol.VERSION_HEADER, GameProtocol.VERSION.toString())

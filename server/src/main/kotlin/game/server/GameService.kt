@@ -60,6 +60,8 @@ class GameService(private val world: GameWorld) {
             is ClientCommand.Sell -> "sell"
             is ClientCommand.Drop -> "drop"
             is ClientCommand.Repair -> "repair"
+            is ClientCommand.Interact -> "interact"
+            is ClientCommand.EquipItem -> "equipitem"
             else -> null
         }
         val inventoryKey = if (operation != null && tradeKey != null) "$operation:$tradeKey" else null
@@ -79,12 +81,18 @@ class GameService(private val world: GameWorld) {
         }
         world.requestPersistence()
         return when (handled) {
-            is Handled.Raw -> handled.response
+            is Handled.Raw -> {
+                if (request is ClientCommand.Leave) world.awaitPersistence(request.playerId)
+                handled.response
+            }
             is Handled.Snapshot -> {
-                // Предмет в ответе должен получить настоящий id: клиент сразу шлёт USE/SELL/DROP
+                // Предмет в ответе должен получить настоящий id: клиент сразу шлёт USE/SELL/DROP.
+                // Награда, одежда, атрибут и экипировка тоже ждут запись: иначе HTTP 200 не значит сохранение.
                 if (request is ClientCommand.Buy || request is ClientCommand.Use ||
                     request is ClientCommand.Sell || request is ClientCommand.Drop ||
-                    request is ClientCommand.Repair
+                    request is ClientCommand.Repair || request is ClientCommand.RaiseAttribute ||
+                    request is ClientCommand.Dress || request is ClientCommand.Equip ||
+                    request is ClientCommand.EquipItem || request is ClientCommand.Interact
                 ) {
                     world.awaitPersistence((request as ClientCommand.OfPlayer).playerId)
                 }
@@ -169,7 +177,7 @@ class GameService(private val world: GameWorld) {
                 is ClientCommand.Drop -> outcome(request.playerId, world.drop(request.playerId, request.invId))
                 is ClientCommand.Repair -> outcome(request.playerId, world.repair(request.playerId, request.invId))
                 is ClientCommand.Leave -> {
-                    if (!world.leave(request.playerId)) {
+                    if (!world.leave(request.playerId) && !world.confirmDepartedLeave(request.playerId, secret)) {
                         return@locked Handled.Raw(Reply.Text(HttpStatus.BAD_REQUEST, "Unknown player"))
                     }
                     Handled.Raw(Reply.Text(HttpStatus.OK, "OK"))

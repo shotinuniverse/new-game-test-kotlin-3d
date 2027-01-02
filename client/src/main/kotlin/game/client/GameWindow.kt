@@ -1023,7 +1023,7 @@ class GameWindow(
         } ?: return false
         surrenderGold = selfSnapshot?.gold ?: 0
         if (!server.offer(GameProtocol.interactRequest(server.selfId,guard.id),
-                "Вы сдались стражнику", "Не удалось сдаться стражнику")) {
+                "Вы сдались стражнику", "Не удалось сдаться стражнику", retryable = true)) {
             surrenderGold = null
             showNotice("Не удалось отправить запрос")
         }

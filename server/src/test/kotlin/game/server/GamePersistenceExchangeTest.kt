@@ -22,6 +22,20 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 
 class GamePersistenceExchangeTest : GameExchangeFixture() {
     @Test
+    fun `a graceful stop saves the latest position without waiting for the next checkpoint`() {
+        val id = snapshot(exchange("JOIN")).selfId
+        clock.addAndGet(500_000_000L)
+        val moved = snapshot(exchange("POSE $id 2 0 0 0.5 0")).players.single { it.id == id }
+        assertNotEquals(0f, moved.x)
+        assertEquals(0f, dbPlayers.getValue(id).x)
+
+        world.startPersistenceWriter()
+        world.stopPersistenceWriter()
+        world.clearPlayersForTest()
+        assertEquals(moved.x, snapshot(joinAs(id)).players.single { it.id == id }.x)
+    }
+
+    @Test
     fun `a position checkpoint survives a crash before leave`() {
         val id = snapshot(exchange("JOIN")).selfId
         clock.addAndGet(500_000_000L)
@@ -378,5 +392,45 @@ class GamePersistenceExchangeTest : GameExchangeFixture() {
         clock.addAndGet(600_000_000_000L)
         exchange(GameProtocol.moveRequest(me, 0, 0, 0))
         assertEquals(2, logPrunes.size)
+    }
+
+    @Test
+    fun `repeated leave after a successful exit is acknowledged`() {
+        val id = snapshot(exchange("JOIN")).selfId
+        exchange("LEAVE $id")
+        perform("LEAVE $id").andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk)
+    }
+
+    @Test
+    fun `loot interact replay returns the first outcome`() {
+        val id = joinWithProgress()
+        val creep = snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.single { it.id == 1000L }
+        approach(id, creep.x, creep.y, creep.z + 1.2f)
+        fun strike() = snapshot(exchange(GameProtocol.attackRequest(id, creep.id))).entities.single { it.id == 1000L }
+        while (!strike().isDead) clock.addAndGet(500_000_000L)
+        val key = "loot-replay-key"
+        fun send() = mvc.perform(
+            gamePost("INTERACT $id ${creep.id}")
+                .header(GameProtocol.SESSION_HEADER, tokens.getValue(id))
+                .header(GameProtocol.TRADE_KEY_HEADER, key),
+        )
+        val first = snapshot(send().andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk)
+            .andReturn().response.contentAsString)
+        val replay = snapshot(send().andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk)
+            .andReturn().response.contentAsString)
+        assertEquals(first.inventory.size, replay.inventory.size)
+        assertEquals(first.players.single { it.id == id }.gold, replay.players.single { it.id == id }.gold)
+    }
+
+    @Test
+    fun `corpse loot uses the same interaction range on the server`() {
+        val id = joinWithProgress()
+        val creep = snapshot(exchange(GameProtocol.snapshotRequest(id))).entities.single { it.id == 1000L }
+        approach(id, creep.x, creep.y, creep.z + 1.2f)
+        fun strike() = snapshot(exchange(GameProtocol.attackRequest(id, creep.id))).entities.single { it.id == 1000L }
+        while (!strike().isDead) clock.addAndGet(500_000_000L)
+        approach(id, creep.x, creep.y, creep.z + 2.0f)
+        val looted = snapshot(exchange("INTERACT $id ${creep.id}"))
+        assertTrue(looted.inventory.isNotEmpty() || looted.players.single { it.id == id }.gold > 0)
     }
 }

@@ -53,11 +53,11 @@ internal object Materials {
                 val shader = glCreateShader(type)
                 try {
                     var src = checkNotNull(javaClass.getResourceAsStream("/landscape/material.$ext")).bufferedReader().use { it.readText() }
-                    if (ext == "vert" && glGetInteger(GL_MAX_VERTEX_UNIFORM_COMPONENTS) < 1400) {
+                    if (ext == "vert" && glGetInteger(GL_MAX_VERTEX_UNIFORM_COMPONENTS) < 1800) {
                         gpuSkinning = false
                         src = src.replace("uniform int skinEnabled;", "uniform int skinEnabled;")
-                            .replace("uniform mat4 jointTransform[48];", "")
-                            .replace("uniform mat3 jointNormal[48];", "")
+                            .replace("uniform mat4 jointTransform[64];", "")
+                            .replace("uniform mat3 jointNormal[64];", "")
                         val start = src.indexOf("    if (skinEnabled != 0) {")
                         val end = src.indexOf("    vec4 eye =", start)
                         src = src.removeRange(start,end)

@@ -80,6 +80,13 @@ internal object GlbModels {
 
     fun drawCycle(resource: String, clip: String, phase: Float, socket: String,
                   blend: String? = null, blendPhase: Float = 0f, weight: Float = 0f,
+                  adjust: (List<GlbPose.Node>, List<org.joml.Matrix4f>) -> Unit): org.joml.Vector3f =
+        drawCycle(resource, clip, phase, socket, blend, blendPhase, weight, null, 0f, 0f, adjust)
+
+    fun drawCycle(resource: String, clip: String, phase: Float, socket: String,
+                  blend: String?, blendPhase: Float, weight: Float,
+                  upperClip: String?, upperPhase: Float,
+                  armFlush: Float = 0f,
                   adjust: (List<GlbPose.Node>, List<org.joml.Matrix4f>) -> Unit): org.joml.Vector3f {
         val model = model(resource)
         val asset = model.asset
@@ -87,10 +94,12 @@ internal object GlbModels {
         fun duration(animation: GlbAnimationLoader.Animation) = animation.channels.maxOf { it.times.last() }
         val primary = animation(clip)
         val secondary = blend?.takeIf { weight > 0f }?.let(::animation)
-        val world = GlbPose.evaluate(asset.nodes, primary, phase * duration(primary),
-            secondary, blendPhase * (secondary?.let(::duration) ?: 0f), weight)
+        val upper = upperClip?.let(::animation)
+        val world = GlbPose.evaluateLayered(asset.nodes, primary, phase * duration(primary),
+            secondary, blendPhase * (secondary?.let(::duration) ?: 0f), weight,
+            upper, upperPhase * (upper?.let(::duration) ?: 0f))
         adjust(asset.nodes, world)
-        model.drawPose(world)
+        model.drawPose(world, armFlush)
         val index = asset.nodes.indexOfFirst { it.name == socket }
         require(index >= 0) { "Missing attachment $socket in $resource" }
         return world[index].getTranslation(org.joml.Vector3f())

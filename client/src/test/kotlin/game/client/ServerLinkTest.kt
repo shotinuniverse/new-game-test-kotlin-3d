@@ -28,7 +28,10 @@ class ServerLinkTest {
     private val requests = CopyOnWriteArrayList<String>()
     private var failSnapshots = 0
     private var failBuys = 0
+    private var failInteracts = 0
+    private var failLeaves = 0
     private val inventoryKeys = CopyOnWriteArrayList<String>()
+    private val interactKeys = CopyOnWriteArrayList<String>()
     @Volatile private var dressStarted: CountDownLatch? = null
     @Volatile private var dressRelease: CountDownLatch? = null
 
@@ -44,6 +47,21 @@ class ServerLinkTest {
                     exchange.close()
                     return@createContext
                 }
+            }
+            if (body.startsWith("INTERACT ")) {
+                interactKeys += exchange.requestHeaders.getFirst(GameProtocol.TRADE_KEY_HEADER).orEmpty()
+                if (failInteracts > 0) {
+                    failInteracts--
+                    exchange.sendResponseHeaders(503, -1)
+                    exchange.close()
+                    return@createContext
+                }
+            }
+            if (body.startsWith("LEAVE") && failLeaves > 0) {
+                failLeaves--
+                exchange.sendResponseHeaders(503, -1)
+                exchange.close()
+                return@createContext
             }
             if (body.startsWith("DRESS ")) {
                 val started = dressStarted
@@ -152,6 +170,38 @@ class ServerLinkTest {
                 writes(),
             )
         } finally {
+            stub.stop(0)
+        }
+    }
+
+    @Test
+    fun `a timed out interact is retried with the same key`() {
+        failInteracts = 1
+        try {
+            link().use { link ->
+                link.join()
+                link.interact(1001, respawnCount = 0)
+                link.startSync()
+                await { interactKeys.size == 2 }
+                assertTrue(interactKeys.first().isNotBlank())
+                assertEquals(interactKeys.first(), interactKeys.last())
+            }
+        } finally {
+            failInteracts = 0
+            stub.stop(0)
+        }
+    }
+
+    @Test
+    fun `leave retries a persistence timeout and then succeeds`() {
+        failLeaves = 1
+        try {
+            link().use { link ->
+                link.join()
+            }
+            assertEquals(2, requests.count { it.startsWith("LEAVE") })
+        } finally {
+            failLeaves = 0
             stub.stop(0)
         }
     }

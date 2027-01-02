@@ -1,8 +1,8 @@
 #version 430 compatibility
 uniform mat4 inverseView;
 uniform int skinEnabled;
-uniform mat4 jointTransform[48];
-uniform mat3 jointNormal[48];
+uniform mat4 jointTransform[64];
+uniform mat3 jointNormal[64];
 in vec4 skinJoints;
 in vec4 skinWeights;
 out vec3 pos, norm, local;

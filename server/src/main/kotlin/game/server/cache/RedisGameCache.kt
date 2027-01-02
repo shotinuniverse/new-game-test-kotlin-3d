@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -25,6 +26,7 @@ class RedisGameCache(
 ) : GameCache {
     private val unavailableUntil = AtomicLong(0)
     private val outageReported = AtomicBoolean(false)
+    private val pendingImageRemovals = ConcurrentHashMap.newKeySet<String>()
 
     override fun sessionByToken(token: String): CachedSession? =
         read(SESSION_PREFIX + token)?.let(CacheCodec::decodeSession)
@@ -45,16 +47,31 @@ class RedisGameCache(
     override fun putShopCatalog(items: List<CachedShopItem>) =
         write(CATALOG_KEY, CacheCodec.encodeShop(items), catalogTtl)
 
-    override fun staticImage(key: String): CachedImage? =
-        read(IMAGE_PREFIX + key)?.let(CacheCodec::decodeImage)
+    override fun staticImage(key: String): CachedImage? {
+        flushPendingImageRemovals()
+        if (key in pendingImageRemovals) return null
+        return read(IMAGE_PREFIX + key)?.let(CacheCodec::decodeImage)
+    }
 
-    override fun putStaticImage(key: String, image: CachedImage) =
+    override fun putStaticImage(key: String, image: CachedImage) {
+        flushPendingImageRemovals()
+        if (key in pendingImageRemovals) return
         write(IMAGE_PREFIX + key, CacheCodec.encodeImage(image), imageTtl)
+    }
 
     override fun removeStaticImage(key: String) {
-        useRedis { template ->
-            template.delete(IMAGE_PREFIX + key)
-            true
+        if (!enabled || redis == null) return
+        pendingImageRemovals += key
+        flushPendingImageRemovals()
+    }
+
+    private fun flushPendingImageRemovals() {
+        for (key in pendingImageRemovals.toList()) {
+            val deleted = useRedis { template ->
+                template.delete(IMAGE_PREFIX + key)
+                true
+            }
+            if (deleted == true) pendingImageRemovals.remove(key)
         }
     }
 
@@ -94,7 +111,7 @@ class RedisGameCache(
 
     private companion object {
         const val SESSION_PREFIX = "game:session:"
-        const val CATALOG_KEY = "game:shop:catalog:v23"
+        const val CATALOG_KEY = "game:shop:catalog:v24"
         const val IMAGE_PREFIX = "game:static-image:"
         const val MANIFEST_KEY = "game:updates:manifest"
         const val OUTAGE_COOLDOWN_NANOS = 10_000_000_000L

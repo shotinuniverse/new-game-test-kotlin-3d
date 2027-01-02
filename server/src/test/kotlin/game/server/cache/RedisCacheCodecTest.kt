@@ -4,6 +4,9 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
+import org.mockito.Mockito
+import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.data.redis.core.ValueOperations
 import java.time.Duration
 
 class RedisCacheCodecTest {
@@ -44,6 +47,43 @@ class RedisCacheCodecTest {
         assertNull(cache.updateManifest())
         cache.putSession("token", CachedSession(1, "Guest"))
         cache.removeSession("token")
+        cache.removeStaticImage("hotbar-saber")
+        val pending = RedisGameCache::class.java.getDeclaredField("pendingImageRemovals").apply { isAccessible = true }
+        assertEquals(0, (pending.get(cache) as Set<*>).size)
+    }
+
+    @Test
+    fun `failed static image invalidation is retried after redis recovers`() {
+        val redis = Mockito.mock(StringRedisTemplate::class.java)
+        @Suppress("UNCHECKED_CAST")
+        val values = Mockito.mock(ValueOperations::class.java) as ValueOperations<String, String>
+        Mockito.`when`(redis.opsForValue()).thenReturn(values)
+        val stale = CacheCodec.encodeImage(CachedImage("image/png", byteArrayOf(1, 2, 3)))
+        var stored: String? = stale
+        Mockito.`when`(values.get("game:static-image:hotbar-saber")).thenAnswer { stored }
+        Mockito.`when`(redis.delete("game:static-image:hotbar-saber"))
+            .thenThrow(RuntimeException("redis down"))
+            .thenAnswer {
+                stored = null
+                true
+            }
+        val cache = RedisGameCache(
+            redis = redis,
+            enabled = true,
+            sessionTtl = Duration.ofHours(1),
+            catalogTtl = Duration.ofHours(24),
+            imageTtl = Duration.ofHours(24),
+            manifestTtl = Duration.ofSeconds(30),
+        )
+
+        cache.removeStaticImage("hotbar-saber")
+        assertNull(cache.staticImage("hotbar-saber"))
+
+        val cooldown = RedisGameCache::class.java.getDeclaredField("unavailableUntil").apply { isAccessible = true }
+        (cooldown.get(cache) as java.util.concurrent.atomic.AtomicLong).set(0)
+
+        assertNull(cache.staticImage("hotbar-saber"))
+        Mockito.verify(redis, Mockito.times(2)).delete("game:static-image:hotbar-saber")
     }
 
     @Test
